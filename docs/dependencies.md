@@ -19,10 +19,15 @@ server's own HTTP client, not native code or a library's own client. So:
    and the words of telemetry and update checks, diffs the findings against this page, and
    runs the server and the receipt worker in a network namespace with no interfaces through a
    receipt read, a price refresh against the stubs, a backup and a pass of the tasks, failing
-   on any socket opened to a non-loopback address.
-2. **`web/check` only checks that the audit happened**: the hashes above must match the
-   files, which costs nothing. The audit itself runs when a dependency changes, not on every
-   test cycle.
+   on any socket opened to a non-loopback address. There a call out fails at once and leaves
+   nothing to find afterwards, so the run is traced by `strace` through every process it
+   starts, and every connect and send (`connect`, `sendto`, `sendmsg`, `sendmmsg`) is judged by
+   its destination: one that is neither a Unix socket nor loopback, by Python or native code,
+   fails the run. The audit needs `strace` and an unprivileged user namespace on the machine
+   (`unshare -U -n`, which some distributions turn off).
+2. **`web/check` only checks that the audit happened**: the hashes in `web/audit.json` must
+   match the files, which costs nothing, and that check is the gate. The audit itself is run
+   by hand, on a developer's machine, when a dependency changes; no CI job runs it.
 3. **A finding is recorded here, with its switch.** A library that *can* reach out is marked
    **egress** in its Risks column with what turns it off and where MoolaKata does so; a
    library that is *known* to send telemetry is marked **telemetry** as well, and is the first
@@ -43,7 +48,7 @@ for amd64 and arm64 (S17.8.1). *Direct* means named in `pyproject.toml`.
 | sqlalchemy | 2.1.4 | Core tables mapped onto dataclasses (S14.1) | Core without the ORM's models keeps the schema free of logic; SQLModel rejected (rejected ideas 8) | none known; greenlet for its async bits, unused | — |
 | alembic | 1.20.0 | numbered schema revisions (S14.1.3) | SQLAlchemy's own migration tool | none known | — |
 | argon2-cffi | 25.1.0 | password hashes, argon2id (S13.7.3) | the reference binding | none known | — |
-| cryptography | 50.0.2 | AES-GCM, HKDF, Ed25519 for links, X25519 for receipts and copies (S15.3, S11.9.6) | the one maintained Python crypto library with these primitives; Rust and OpenSSL inside | none known | on every OpenSSL advisory it carries |
+| cryptography | 50.0.2 | AES-GCM, HKDF, Ed25519 for links and the connector, X25519 for receipts, copies and sealed boxes (S15.3, S11.9.6, S18.4.5) | the one maintained Python crypto library with these primitives; Rust and OpenSSL inside | none known | on every OpenSSL advisory it carries |
 | httpx | 0.28.1 | the one outbound client, behind the egress guard (S13.5) | sync and async, HTTP/2, a transport the guard can wrap | **the** egress path, by design: every call goes through the guard | — |
 | sqlcipher3 | 0.6.3 | SQLCipher for the main database and the linked copies (S14.1, S11.9.11) | the wheel that bundles SQLCipher, so the image compiles nothing | few maintainers; a stale wheel would pin SQLCipher's version | each release: is its SQLCipher current, and does the arm64 wheel exist |
 | ofxtools | 1.1.1 | reading OFX and QFX (S1.3.2) | the only maintained parser; pure Python; GPL-3.0-only, compatible | slow releases | if an institution's file it refuses can't be worked around |
@@ -83,7 +88,7 @@ for amd64 and arm64 (S17.8.1). *Direct* means named in `pyproject.toml`.
 | ruff | from `uv.lock` | lint and format | — |
 | mutmut, libcst, textual, click, setproctitle, linkify-it-py, mdit-py-plugins | from `uv.lock`, group `mutation` | mutation runs (`web/dev.sh mutate`, S17.5.12), installed only in the run's scratch copy, never by `setup` | none; their files name only documentation hosts (textual's include its docs' and example apps'), with no telemetry words; setproctitle renames mutmut's workers (`mutmut: <change>`), so the run measures memory by process tree |
 | coverage | from `uv.lock` | what the tests reach, in `web/check` and `web/dev.sh coverage` (S17.5.8) | none; its files name only its documentation |
-| playwright | from `uv.lock` | browser tests; downloads its Chromium (`web/pins`) | **egress** at `web/dev.sh setup` only |
+| playwright | from `uv.lock` | browser tests, on its headless Chromium, which `web/dev.sh setup` fetches from Playwright's CDN itself and refuses unless the archive's SHA-256 is `web/pins`' (amd64; the revision and version are the ones this playwright runs) | **egress** at `web/dev.sh setup` only |
 | sigstore | from `uv.lock` | verifying npm provenance in `vendor add` (S17.3.1) | **egress** at `vendor add` only |
 | uv | 0.12.5 | the build stage's installer (`install/build-requirements.txt`, hashed), and the development environment's: `web/dev.sh setup` installs it from the same file into its own venv in `web/.tools` (`web/uv-path`) | fetches wheels at image build and at setup only |
 | Deno | 2.9.7 | type-check, lint and format of the browser app (`web/pins`) | **egress** at `setup` only |
@@ -125,7 +130,7 @@ the commit its release tag named; a release is adopted after 14 days, as a brows
 | actions/upload-artifact | 7.0.2 (2026-10-07) | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | the coverage reports (S17.5.8) and the generated mockup (S12.9, the file itself) of each `check` run, kept 30 days, and each test job's coverage data for the coverage job, kept a day; the `mutate` run's test map (a week) and each of its jobs' outcomes and survivors (90 days, for `web/dev.sh mutate gather`) | none known: it writes to the run's own storage with the job's token | when its major version changes |
 | actions/upload-pages-artifact | 5.0.0 (2026-04-10) | `fc324d3547104276b827a68afc52ff2a11cc49c9` | the coverage site (S17.5.8), with the mockups (S12.9), packed for publishing, after a passing `check` on `main` | none known: it packs the folder with `tar` and hands it to actions/upload-artifact, pinned by commit in its own steps | when its major version changes |
 | actions/deploy-pages | 5.0.1 (2026-09-01) | `368f82528645a54fb793d4d04e342629a3f51346` | publishes the coverage site to the repository's GitHub Pages | it publishes, by design: its job alone holds `pages: write` and `id-token: write`, in the `github-pages` environment, which takes `main` only | when its major version changes |
-| actions/attest-build-provenance | 4.2.2 (2026-08-06) | `4d101475d8b20a2381f78447822ac1eab6504dd8` | the build-provenance attestation of each released image (Sigstore's public instance) | **egress** to Sigstore and the registry, by design, in the release's last job only, which alone holds `id-token: write` | when its major version changes |
+| actions/attest-build-provenance | 4.2.2 (2026-08-06) | `4d101475d8b20a2381f78447822ac1eab6504dd8` | the build-provenance attestation of each released image (Sigstore's public instance) | **egress** to Sigstore and the registry, by design, in the release's joining and attesting job (`publish`) only, which alone holds `id-token: write` | when its major version changes |
 | GitHub-hosted runners | `ubuntu-24.04`, `ubuntu-24.04-arm` | — | the checks; the amd64 and arm64 builds and smoke runs | the images are GitHub's; free for a public repository | if GitHub's terms for public repositories change |
 
 ## JavaScript (the browser app)

@@ -67,9 +67,11 @@ The rule holds from 0.1.0 on, with no exception for 0.x. The first upgrade that 
 is 1.0.0, unless 1.0.0 is released earlier by choice. What marks a release for testers is
 being a pre-release on GitHub (§8) and the README's **Release** line, not its number.
 
-**Tags.** Each image gets exactly its version's tag on both registries (`0.2.0`), plus the
-build's per-architecture tags on ghcr.io. There is no `latest`, and no tag that moves to a
-newer release. A server starts locked after every update (S15.4), so an automatic update
+**Tags.** Each image gets exactly its version's tag on both registries (`0.2.0`), the one
+installs name. ghcr.io also holds the build's own per-architecture tags (`0.2.0-amd64`,
+`0.2.0-arm64`), which the version's tag is joined from (§6) and no install names. A build run
+again after a failure replaces them only until `0.2.0` exists (§11). There is no `latest`, and
+once the version's tag exists no tag moves. A server starts locked after every update (S15.4), so an automatic update
 would leave it waiting for its phrase. Every upgrade should be someone's decision.
 
 A version is never reused. Browsers keep the app's files for a year under `/ui/v/<version>/`,
@@ -245,11 +247,13 @@ and tagged again under the same version (§11). Once published, the release is i
 can still change. GitHub's **Draft a new release** form isn't used at any point, because a
 tag it makes carries no signature.
 
-`web/release.sh sign 0.2.0` does the three steps below. It checks that `web/VERSION` says
-`0.2.0` on the commit it tags (MojoKata's `main`) and that no `v0.2.0` exists yet, shows the
-commit, the tagger and the key, and asks before signing and again before pushing. To tag
-another commit (step 1), give it as well: `web/release.sh sign 0.2.0 <commit>`. Run it where your own GPG key and
-your own push access are, since the tag carries the signature of whoever runs it.
+`web/release.sh sign 0.2.0` does the three steps below. It tags the head of MojoKata's
+`main`, or the commit given after the version (`web/release.sh sign 0.2.0 <commit>`, step 1).
+It checks that the commit is on `main` and that `main`'s `check` passed on it, as
+`release.yml` does before it builds, that `web/VERSION` says `0.2.0` there, and that no
+`v0.2.0` exists yet. It shows the commit, its check run, the tagger and the key, and asks
+before signing and again before pushing. Run it where your own GPG key and your own push
+access are, since the tag carries the signature of whoever runs it.
 
 1. **Find the release's commit**:
 
@@ -291,15 +295,17 @@ Five jobs. The first three took about two minutes in all at 0.1.0:
 
 1. **build and smoke (amd64)** and **build and smoke (arm64)**, side by side, on runners
    of their own architecture. Each first checks that the tag names `web/VERSION`, then runs
-   `smoke.sh`, then pushes its images as `0.2.0-amd64` or `0.2.0-arm64`.
+   `smoke.sh`, then pushes its images as `0.2.0-amd64` or `0.2.0-arm64`. It refuses to push
+   once `0.2.0` exists on ghcr.io, since a rebuild would move it to new digests.
 2. **one tag per image, attested**, once both have passed. It joins each image's two
-   architectures under `0.2.0` and attests each joined image.
+   architectures under `0.2.0` and attests each joined image. It refuses when `0.2.0` already
+   names another index than the one the two builds make.
 3. **the images copied to Docker Hub**, after that. It copies both joined images to
    `docker.io/mojokata/…:0.2.0` as they are, and checks that each copy's digest is the
-   original's. The attestations were made for those digests, so they verify the copies too.
-   It runs in the `docker-hub` environment, the only place Docker Hub's token can be read
-   (GENESIS.md §5). If Docker Hub isn't set up yet, the job copies nothing and leaves a
-   warning on the run.
+   original's. It refuses a Docker Hub tag that already names another digest. The
+   attestations were made for those digests, so they verify the copies too. It runs in the
+   `docker-hub` environment, the only place Docker Hub's token can be read (GENESIS.md §5).
+   If Docker Hub isn't set up yet, the job copies nothing and leaves a warning on the run.
 4. **the release drafted, with the tag's install files**, beside the copy. It drafts the
    release *MoolaKata 0.2.0* and attaches, from the tagged commit:
    1. the four `compose*.yaml` files;
@@ -357,8 +363,9 @@ docker logout docker.io && docker pull docker.io/mojokata/moolakata:0.2.0
 Once §7's checks pass, publish the draft that §6 made, with the notes from §4 saved as
 `notes-0.2.0.md`. Then check what GitHub attested. `web/release.sh publish 0.2.0
 notes-0.2.0.md` does all of it: it first checks that the draft holds exactly the tag's
-install files, then asks for the tag to be typed back before publishing, and verifies the
-release and each of its files afterwards. By hand:
+install files, each by its name and its SHA-256, so a file replaced on the draft under the
+same name is caught before publishing locks it. It then asks for the tag to be typed back
+before publishing, and verifies the release and each of its files afterwards. By hand:
 
 ```sh
 gh release edit v0.2.0 -R MojoKata/MoolaKata --draft=false --prerelease \
@@ -442,8 +449,15 @@ images:
 ## 11. When something goes wrong
 
 Before §8 there is only a draft, so a version can still be tagged again. The next run's
-draft replaces any draft an earlier run made. A wrong tag is deleted by a maintainer, because
-the ruleset (GENESIS.md §3 step 2) lets only them:
+draft replaces any draft an earlier run made. **Re-run failed jobs** is for a run that
+failed; a run that finished is never run again. Its builds refuse once the version's tag
+exists, and nothing a rerun makes may move that tag (§2). Before writing a version's tag, the
+build, the join and the Docker Hub copy (and `web/release.sh copy`) ask the registry whether
+it exists (`web/tag-guard.sh`). Only the registry's own *not found* lets them write a new one:
+any other answer, such as the registry down or a sign-in refused, stops the step with the
+registry's words and writes nothing. Once the registry answers again, use **Re-run failed
+jobs**. A wrong tag is deleted by a maintainer, because the ruleset (GENESIS.md §3 step 2)
+lets only them:
 
 ```sh
 git push upstream :refs/tags/v0.2.0      # GitHub's tag
@@ -462,7 +476,9 @@ git tag -d v0.2.0                        # your own copy
 - **The Docker Hub job fails** (Docker Hub down, or the token expired): renew the token if
   it has expired (§12), then **Re-run failed jobs**. The copy can run again on its own, and
   ghcr.io and the draft don't depend on it. If it still can't run, `web/release.sh copy
-  0.2.0` makes the same copy from your terminal, signed in to Docker Hub as `mojokata`.
+  0.2.0` makes the same copy from your terminal. It signs in to Docker Hub as `mojokata` in a
+  throwaway Docker configuration, removed afterwards, so the shared account's sign-in isn't
+  left in yours. Like the job, it refuses a tag that already names another digest.
 - **The drafting job fails**: **Re-run failed jobs**. It deletes any draft for the tag before
   making its own, so a rerun never leaves two. A draft that ends up without all its files
   takes them from the tag with `web/release.sh attach 0.2.0`.
@@ -475,10 +491,10 @@ git tag -d v0.2.0                        # your own copy
 ## 12. Upkeep
 
 What keeps releases working between them. `web/release.sh setup` checks everything
-`GENESIS.md` set up: immutable releases, the tag ruleset and its bypass list, the
-`docker-hub` environment with its secret and variable, and both registries' repositories
-being public (GENESIS.md §7). Some of these only an admin can read, so run it signed in to
-`gh` as a maintainer: before each release, and after any change below.
+`GENESIS.md` set up: immutable releases, the tag ruleset and its bypass list, the `main`
+branch's ruleset, the `docker-hub` environment with its secret and variable, and both
+registries' repositories being public (GENESIS.md §7). Some of these only an admin can read,
+so run it signed in to `gh` as a maintainer: before each release, and after any change below.
 
 - **Docker Hub's token, every year.** The token stops working on the expiry date set in
   GENESIS.md §5 step 3, and then only the Docker Hub copy fails (§11). Before that date, make

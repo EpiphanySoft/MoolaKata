@@ -33,7 +33,8 @@ web/dev.sh <command>
   mocks        fake bitcoin backends (Esplora, Electrum, Bitcoin node) on local ports
   audit [--accept]
                the egress audit after a dependency change: the scan, the
-               no-network run; --accept records it (docs/dependencies.md)
+               no-network run under strace; --accept records it
+               (docs/dependencies.md)
   base-update [--packages]
                move the base image's digest to the current one
   codegen      regenerate the generated code: the OpenAPI document, the browser's
@@ -95,15 +96,56 @@ setup_deno() {
   rm -f "$zip"
 }
 
+# Playwright's headless Chromium, fetched here rather than by `playwright install`, so its
+# archive is checked against web/pins before anything unpacks or runs it (S17.6), then put where
+# Playwright looks for the revision it runs.
 setup_playwright() {
-  (cd "$SERVER" && uv run --frozen playwright install chromium-headless-shell >/dev/null)
-  local dir="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
-  if [[ ! -d "$dir/chromium_headless_shell-$PLAYWRIGHT_CHROMIUM_REVISION" ]]; then
-    echo "Playwright installed a Chromium other than revision $PLAYWRIGHT_CHROMIUM_REVISION;" \
-      "update PLAYWRIGHT_CHROMIUM_REVISION in web/pins" >&2
+  local runs want dir part zip
+  runs="$(cd "$SERVER" && uv run --frozen python -c 'import json, pathlib, playwright
+p = pathlib.Path(playwright.__file__).parent / "driver/package/browsers.json"
+(b,) = [b for b in json.loads(p.read_text())["browsers"] if b["name"] == "chromium-headless-shell"]
+print(b["revision"], b["browserVersion"])')"
+  if [[ $runs != "$PLAYWRIGHT_CHROMIUM_REVISION $PLAYWRIGHT_CHROMIUM_VERSION" ]]; then
+    echo "Playwright runs Chromium $runs (revision, version); web/pins names" \
+      "$PLAYWRIGHT_CHROMIUM_REVISION $PLAYWRIGHT_CHROMIUM_VERSION: move its three" \
+      "PLAYWRIGHT_CHROMIUM_ pins together" >&2
     return 1
   fi
+  case "$(uname -m)" in
+    x86_64) want="$PLAYWRIGHT_CHROMIUM_SHA256_x86_64" ;;
+    *) echo "no pinned Chromium for $(uname -m): web/pins holds amd64's" >&2; return 1 ;;
+  esac
+  dir="${PLAYWRIGHT_BROWSERS_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/ms-playwright}"
+  dir="$dir/chromium_headless_shell-$PLAYWRIGHT_CHROMIUM_REVISION"
+  # The archive's checked hash, kept beside what it unpacked: a copy that didn't come from
+  # here (an earlier `playwright install`) is replaced.
+  [[ "$(cat "$dir/SHA256" 2>/dev/null)" == "$want" ]] && return 0
+  part="$dir.part"
+  rm -rf "$part" && mkdir -p "$part"
+  zip="$part/chrome-headless-shell-linux64.zip"
+  curl -fsSL -o "$zip" \
+    "https://cdn.playwright.dev/builds/cft/$PLAYWRIGHT_CHROMIUM_VERSION/linux64/chrome-headless-shell-linux64.zip" ||
+    { rm -rf "$part"; return 1; }
+  if ! echo "$want  $zip" | sha256sum -c --quiet - >/dev/null 2>&1; then
+    echo "the headless Chromium's archive isn't the one web/pins names" \
+      "($(sha256sum "$zip" | cut -d' ' -f1)): nothing unpacked" >&2
+    rm -rf "$part"
+    return 1
+  fi
+  # zipfile sets no file modes, so each file takes the archive's own (the browser runs).
+  python3 -c 'import os, sys, zipfile
+for f in (z := zipfile.ZipFile(sys.argv[1])).infolist():
+    path, mode = z.extract(f, sys.argv[2]), f.external_attr >> 16 & 0o777
+    if mode and not f.is_dir():
+        os.chmod(path, mode)' "$zip" "$part"
+  rm -f "$zip"
+  echo "$want" >"$part/SHA256"
+  touch "$part/INSTALLATION_COMPLETE"
+  rm -rf "$dir" && mv "$part" "$dir"
 }
+
+# Sourced (by the tests), it only defines its functions.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
 cmd="${1:-}"
 [[ $# -gt 0 ]] && shift
@@ -150,15 +192,16 @@ case "$cmd" in
     ;;
   audit)
     # The egress audit (S17.2.1): what the wheels and vendored files could reach, and the
-    # server run with no network. --accept records the scan and the files' hashes.
+    # server run with no network, traced by strace and judged by every destination it tried.
+    # --accept records the scan and the files' hashes.
     cd "$SERVER"
     if [[ "${1:-}" == "--accept" ]]; then
       exec uv run --frozen python -m moolakata.dev.audit accept
     fi
     uv run --frozen python -m moolakata.dev.audit scan || true
     echo
-    echo "== the server with no network (unshare -U -n)"
-    unshare -U -n uv run --frozen pytest -q -m audit tests/test_no_network.py
+    echo "== the server with no network (unshare -U -n), traced"
+    exec uv run --frozen python -m moolakata.dev.audit run
     ;;
   base-update)
     # Move the base image's digest to the current one (S17.8.5); --packages diffs Debian's.

@@ -1,0 +1,646 @@
+"""The release's workflow and scripts (S17.8.2, S17.10.2, docs/RELEASE.md), run against fake
+`docker` and `gh` on PATH and a throwaway repository: nothing here reaches GitHub or a registry
+(R3.5). The fake registry keeps each tag's digest, so a test reads what a step moved."""
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from moolakata import paths
+
+WORKFLOW = yaml.safe_load((paths.ROOT / ".github" / "workflows" / "release.yml").read_text())
+GHCR = "ghcr.io/mojokata"
+HUB = "docker.io/mojokata"
+IMAGES = ("moolakata", "moolakata-connector")
+GUARD = paths.WEB / "tag-guard.sh"
+
+# A registry and a Docker CLI in one: each tag's digest in a JSON file, every call logged with
+# the Docker config it ran under. A pushed image's digest is new for each build (FAKE_BUILD),
+# as a real rebuild's is; a joined index's is the hash of the index `--dry-run` prints.
+FAKE_DOCKER = r"""
+import hashlib, json, os, sys
+
+path = os.environ["FAKE_DOCKER"]
+state = json.loads(open(path).read())
+refs = state["refs"]
+args = sys.argv[1:]
+config = os.environ.get("DOCKER_CONFIG", "")
+plugins = os.path.isdir(os.path.join(config, "cli-plugins")) if config else None
+state["log"].append({"args": args, "config": config, "plugins": plugins})
+code = 0
+
+def sha(text):
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+
+if args[0] == "login":
+    if "--password-stdin" in args:
+        sys.stdin.read()
+elif args[0] == "push":
+    ref = args[-1]
+    refs[ref] = sha(ref + os.environ.get("FAKE_BUILD", "1"))
+elif args[0] in ("tag", "pull"):
+    code = 0 if args[0] == "tag" or args[-1] in refs else 1
+elif args[:3] == ["buildx", "imagetools", "inspect"]:
+    ref, form = args[3], args[args.index("--format") + 1] if "--format" in args else ""
+    if ref in state.get("fail", {}):
+        print(state["fail"][ref], file=sys.stderr)
+        code = 1
+    elif ref not in refs:
+        print(f"ERROR: {ref}: not found", file=sys.stderr)
+        code = 1
+    elif "json .Manifest" in form:
+        print(json.dumps({"digest": refs[ref]}))
+    elif ".Platform" in form:
+        print("linux/amd64 linux/arm64 ", end="")
+    else:
+        print(refs[ref])
+elif args[:3] == ["buildx", "imagetools", "create"]:
+    rest = [a for a in args[3:] if a != "--dry-run"]
+    to = rest[rest.index("-t") + 1]
+    sources = [a for i, a in enumerate(rest) if a != "-t" and rest[i - 1] != "-t"]
+    if any(s not in refs for s in sources):
+        print("ERROR: not found", file=sys.stderr)
+        code = 1
+    elif len(sources) == 1:
+        refs[to] = refs[sources[0]]
+    else:
+        index = json.dumps({"manifests": [refs[s] for s in sources]}, indent=2)
+        if "--dry-run" in args:
+            print(index)
+        else:
+            refs[to] = sha(index)
+else:
+    print("fake docker: " + " ".join(args), file=sys.stderr)
+    code = 99
+open(path, "w").write(json.dumps(state))
+sys.exit(code)
+"""
+
+# `gh` answering from rules: the first whose words all appear in the call. A rule's JSON goes
+# through the real jq with the call's --jq, as gh's own does; a call no rule answers fails.
+FAKE_GH = r"""
+import json, os, subprocess, sys
+
+path = os.environ["FAKE_GH"]
+state = json.loads(open(path).read())
+args = sys.argv[1:]
+state["log"].append(args)
+open(path, "w").write(json.dumps(state))
+line = " ".join(args)
+for rule in state["rules"]:
+    if all(word in line for word in rule["when"]):
+        if "json" in rule:
+            data = json.dumps(rule["json"])
+            if "--jq" in args:
+                data = subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=data,
+                                      capture_output=True, text=True, check=True).stdout
+            print(data, end="" if data.endswith("\n") else "\n")
+        sys.exit(rule.get("exit", 0))
+print("fake gh: no rule for " + line, file=sys.stderr)
+sys.exit(99)
+"""
+
+
+class Fakes:
+    """The fake tools' bin directory, their state, and an environment that puts them first."""
+
+    def __init__(self, tmp: Path):
+        self.tmp = tmp
+        self.bin = tmp / "bin"
+        self.bin.mkdir()
+        self.docker_state = tmp / "docker.json"
+        self.gh_state = tmp / "gh.json"
+        self.docker_state.write_text(json.dumps({"refs": {}, "log": []}))
+        self.gh_state.write_text(json.dumps({"rules": [], "log": []}))
+        for name, source in (("docker", FAKE_DOCKER), ("gh", FAKE_GH)):
+            tool = self.bin / name
+            tool.write_text(f"#!{sys.executable}\n{source}")
+            tool.chmod(0o755)
+        home = tmp / "home"
+        home.mkdir()
+        (tmp / "gitconfig").write_text("[init]\n\tdefaultBranch = main\n")
+        self.env = {
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "HOME": str(home),
+            "LANG": "C.UTF-8",
+            "FAKE_DOCKER": str(self.docker_state),
+            "FAKE_GH": str(self.gh_state),
+            # A throwaway repository's own identity, apart from anyone's git config.
+            "GIT_CONFIG_GLOBAL": str(tmp / "gitconfig"),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "Tester",
+            "GIT_AUTHOR_EMAIL": "tester@example.invalid",
+            "GIT_COMMITTER_NAME": "Tester",
+            "GIT_COMMITTER_EMAIL": "tester@example.invalid",
+        }
+
+    @property
+    def refs(self) -> dict[str, str]:
+        return json.loads(self.docker_state.read_text())["refs"]
+
+    @refs.setter
+    def refs(self, refs: dict[str, str]):
+        state = json.loads(self.docker_state.read_text())
+        state["refs"] = refs
+        self.docker_state.write_text(json.dumps(state))
+
+    def fail(self, ref: str, error: str):
+        """The registry answers this error for ref's inspect."""
+        state = json.loads(self.docker_state.read_text())
+        state.setdefault("fail", {})[ref] = error
+        self.docker_state.write_text(json.dumps(state))
+
+    def docker_calls(self) -> list[dict]:
+        return json.loads(self.docker_state.read_text())["log"]
+
+    def gh(self, *rules: dict):
+        state = json.loads(self.gh_state.read_text())
+        state["rules"] = list(rules)
+        self.gh_state.write_text(json.dumps(state))
+
+    def gh_calls(self) -> list[list[str]]:
+        return json.loads(self.gh_state.read_text())["log"]
+
+    def run(self, args, cwd: Path, stdin: str = "", **env) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            args, cwd=cwd, input=stdin, capture_output=True, text=True, timeout=60,
+            env={**self.env, **env},
+        )  # fmt: skip
+
+
+@pytest.fixture
+def fakes(tmp_path) -> Fakes:
+    return Fakes(tmp_path)
+
+
+def _sha(text: str) -> str:
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+
+
+# --- release.yml's steps, run as a runner runs them (bash -e, pipefail) -----------------------
+
+
+def _step(job: str, name: str) -> str:
+    (step,) = [s for s in WORKFLOW["jobs"][job]["steps"] if s.get("name", "").startswith(name)]
+    return step["run"].replace("${{ matrix.arch }}", "amd64")
+
+
+def _run_step(fakes: Fakes, job: str, name: str, build: str = "1") -> subprocess.CompletedProcess:
+    checkout = fakes.tmp / "checkout"
+    (checkout / "web").mkdir(parents=True, exist_ok=True)
+    (checkout / "web" / "VERSION").write_text("0.2.0\n")
+    shutil.copy(GUARD, checkout / "web")
+    return fakes.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", _step(job, name)],
+        cwd=checkout, FAKE_BUILD=build, GITHUB_REF_NAME="v0.2.0",
+        GITHUB_REPOSITORY_OWNER="MojoKata", GITHUB_ACTOR="releaser",
+        GITHUB_OUTPUT=str(fakes.tmp / "output"), TOKEN="t", HUB_USER="mojokata", HUB_TOKEN="h",
+        GITHUB_ACTIONS="true",
+    )  # fmt: skip
+
+
+def _push(fakes, build="1"):
+    return _run_step(fakes, "build", "push the smoke-tested images", build)
+
+
+def _join(fakes):
+    return _run_step(fakes, "publish", "join the architectures")
+
+
+def _copy(fakes):
+    return _run_step(fakes, "docker-hub", "copy both images")
+
+
+def _per_arch(build: str) -> dict[str, str]:
+    return {
+        f"{GHCR}/{image}:0.2.0-{arch}": _sha(f"{GHCR}/{image}:0.2.0-{arch}{build}")
+        for image in IMAGES
+        for arch in ("amd64", "arm64")
+    }
+
+
+def test_a_build_pushes_its_architecture_until_the_version_is_joined(fakes):
+    """S17.8.2: a failed build's rerun replaces its per-architecture tags; once the version's
+    tag exists, a rerun refuses before it pushes anything, so no tag moves (RELEASE §11)."""
+    assert _push(fakes, build="1").returncode == 0
+    first = fakes.refs
+    assert set(first) == {f"{GHCR}/{image}:0.2.0-amd64" for image in IMAGES}
+    assert _push(fakes, build="2").returncode == 0, "before the join, a rerun may replace them"
+    assert fakes.refs != first
+    fakes.refs = {**fakes.refs, f"{GHCR}/moolakata-connector:0.2.0": _sha("joined")}
+    before, calls = fakes.refs, len(fakes.docker_calls())
+    done = _push(fakes, build="3")
+    assert done.returncode == 1
+    assert (
+        f"::error::{GHCR}/moolakata-connector:0.2.0 is already {_sha('joined')}: a version's tag "
+        "never moves"
+    ) in done.stdout
+    assert fakes.refs == before
+    assert [c["args"][0] for c in fakes.docker_calls()[calls:]] == ["login", "buildx", "buildx"]
+
+
+def test_the_join_writes_the_version_once_and_a_rerun_only_writes_it_again(fakes):
+    """The joining job's rerun after a failed attestation joins the same digests and passes;
+    per-architecture images that moved since are refused, the version's tag kept."""
+    fakes.refs = _per_arch("1")
+    assert _join(fakes).returncode == 0
+    joined = {image: fakes.refs[f"{GHCR}/{image}:0.2.0"] for image in IMAGES}
+    output = (fakes.tmp / "output").read_text()
+    assert f"moolakata={joined['moolakata']}" in output
+    assert f"moolakata_connector={joined['moolakata-connector']}" in output
+    again = _join(fakes)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert {image: fakes.refs[f"{GHCR}/{image}:0.2.0"] for image in IMAGES} == joined
+    fakes.refs = {**fakes.refs, **_per_arch("2")}
+    moved = _join(fakes)
+    assert moved.returncode == 1
+    assert f"{GHCR}/moolakata:0.2.0 is already {joined['moolakata']}" in moved.stdout
+    assert {image: fakes.refs[f"{GHCR}/{image}:0.2.0"] for image in IMAGES} == joined
+
+
+def test_the_docker_hub_copy_never_replaces_another_digest(fakes):
+    """The copy is made, made again the same, and refused over a tag with another digest."""
+    fakes.refs = {f"{GHCR}/{image}:0.2.0": _sha(image) for image in IMAGES}
+    assert _copy(fakes).returncode == 0
+    assert all(fakes.refs[f"{HUB}/{image}:0.2.0"] == _sha(image) for image in IMAGES)
+    assert _copy(fakes).returncode == 0
+    fakes.refs = {**fakes.refs, f"{HUB}/moolakata-connector:0.2.0": _sha("another")}
+    refused = _copy(fakes)
+    assert refused.returncode == 1
+    assert f"{HUB}/moolakata-connector:0.2.0 is already {_sha('another')}" in refused.stdout
+    assert fakes.refs[f"{HUB}/moolakata-connector:0.2.0"] == _sha("another")
+
+
+def test_an_unset_docker_hub_copies_nothing(fakes):
+    done = fakes.run(["bash", "-eo", "pipefail", "-c", _step("docker-hub", "copy both images")],
+                     cwd=fakes.tmp, HUB_USER="", HUB_TOKEN="")  # fmt: skip
+    assert done.returncode == 0 and "Docker Hub isn't set up" in done.stdout
+    assert fakes.docker_calls() == []
+
+
+NOT_FOUND = f"ERROR: {GHCR}/moolakata:0.2.0: not found"
+DOWN = 'ERROR: failed to do request: Head "https://ghcr.io/v2/": dial tcp: i/o timeout'
+UNKNOWN = "ERROR: denied: permission_denied: the token can't read it"
+
+
+@pytest.mark.parametrize(
+    ("answer", "digest", "ok", "says"),
+    [
+        (None, "", True, ""),
+        (None, _sha("joined"), True, ""),
+        (_sha("joined"), _sha("joined"), True, ""),
+        (_sha("joined"), "", False, f"is already {_sha('joined')}: a version's tag never moves"),
+        (_sha("joined"), _sha("x"), False, f"is already {_sha('joined')}, not {_sha('x')}"),
+        (DOWN, "", False, "didn't say whether ghcr.io/mojokata/moolakata:0.2.0 exists"),
+        (UNKNOWN, _sha("joined"), False, UNKNOWN),
+        (f"{DOWN}\n{NOT_FOUND}", "", True, ""),
+        (f"{NOT_FOUND}\n{DOWN}", "", False, DOWN),
+    ],
+    ids=["no tag", "no tag, a digest to write", "the same digest", "a tag that must be absent",
+         "another digest", "the registry down", "words it doesn't know",
+         "not found, said last", "not found, then an error"],
+)  # fmt: skip
+def test_the_guard_goes_ahead_only_on_no_tag_or_the_same_digest(fakes, answer, digest, ok, says):
+    """S17.8.2, failing closed: only the registry's own "not found" counts as no tag; any
+    other answer stops with the command's own words, and the step is run again (§11)."""
+    ref = f"{GHCR}/moolakata:0.2.0"
+    if answer and answer.startswith("sha256:"):
+        fakes.refs = {ref: answer}
+    elif answer:
+        fakes.fail(ref, answer)
+    done = fakes.run(["bash", str(GUARD), ref, *([digest] if digest else [])], fakes.tmp)
+    assert (done.returncode == 0) is ok, done.stderr
+    assert says in done.stderr and (ok or done.stderr.startswith("tag-guard.sh: "))
+    assert fakes.refs == ({ref: answer} if answer and answer.startswith("sha256:") else {})
+
+
+@pytest.mark.parametrize(
+    ("step", "ref", "refs"),
+    [
+        (_push, f"{GHCR}/moolakata:0.2.0", {}),
+        (_join, f"{GHCR}/moolakata:0.2.0", _per_arch("1")),
+        (_copy, f"{HUB}/moolakata:0.2.0", {f"{GHCR}/{i}:0.2.0": _sha(i) for i in IMAGES}),
+    ],
+    ids=["build", "join", "docker hub"],
+)
+def test_a_registry_that_doesn_t_answer_stops_the_step_before_it_writes(fakes, step, ref, refs):
+    fakes.refs = refs
+    fakes.fail(ref, DOWN)
+    done = step(fakes)
+    assert done.returncode == 1
+    assert f"::error::the registry didn't say whether {ref} exists" in done.stdout
+    assert DOWN in done.stdout
+    assert fakes.refs == refs, "nothing pushed, joined or copied"
+
+
+def _copied(dockerfile: Path, context: str) -> set[str]:
+    """What a Dockerfile copies from its build context, as paths from the repository's root."""
+    found = set()
+    for line in dockerfile.read_text().splitlines():
+        words = line.split()
+        if words[:1] in (["COPY"], ["ADD"]) and not any(w.startswith("--from") for w in words):
+            found |= {f"{context}{w}".rstrip("/") for w in words[1:-1] if not w.startswith("--")}
+    return found
+
+
+def test_a_pull_request_that_changes_what_goes_into_the_images_builds_them():
+    """S17.10.2: the pull-request paths cover each Dockerfile, its smoke run and everything it
+    copies, so a break only the image shows fails the pull request that makes it."""
+    watched = WORKFLOW[True]["pull_request"]["paths"]  # YAML reads the key `on` as True
+
+    def covered(path: str) -> bool:
+        return any(path == p or (p.endswith("/**") and path.startswith(p[:-2])) for p in watched)
+
+    server = _copied(paths.WEB / "install" / "Dockerfile", "")
+    connector = _copied(paths.ROOT / "connector" / "Dockerfile", "connector/")
+    assert {"web/server/src", "web/ui", "connector/moolakata_connector"} <= server | connector
+    workflow = ".github/workflows/release.yml"
+    for path in [*sorted(server | connector), "web/install/smoke.sh", "connector/Dockerfile"]:
+        assert covered(path) or covered(path + "/x"), f"a change to {path} isn't smoke-run"
+    assert covered("web/install/Dockerfile") and covered(workflow)
+
+
+# --- web/release.sh, in a throwaway clone whose `upstream` is a local MojoKata/MoolaKata ------
+
+INSTALL_FILES = {
+    "web/install/compose.yaml": "services: {}\n",
+    "web/install/compose.tls.yaml": "services: {tls: {}}\n",
+    "web/install/moolakata.toml": "mode = 'proxy'\n",
+    "web/install/proxy/Caddyfile": "moolakata.home {}\n",
+}
+
+
+class Clone:
+    """A clone with web/release.sh, its main at a release's commit, pushed to `upstream`."""
+
+    def __init__(self, fakes: Fakes):
+        self.fakes = fakes
+        self.dir = fakes.tmp / "clone"
+        upstream = fakes.tmp / "hub" / "MojoKata" / "MoolaKata.git"
+        upstream.mkdir(parents=True)
+        self.git("init", "-q", "--bare", str(upstream), cwd=upstream)
+        self.dir.mkdir()
+        self.git("init", "-q")
+        for name in ("release.sh", "tag-guard.sh", "uv-path", "install/build-requirements.txt"):
+            (self.dir / "web" / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(paths.WEB / name, self.dir / "web" / name)
+        self.commit("Release 0.2.0 (#9)", {"web/VERSION": "0.2.0\n", **INSTALL_FILES})
+        self.git("remote", "add", "upstream", str(upstream))
+        self.git("push", "-q", "upstream", "main")
+
+    def git(self, *args: str, cwd: Path | None = None) -> str:
+        done = self.fakes.run(["git", *args], cwd=cwd or self.dir)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    def commit(self, subject: str, files: dict[str, str]) -> str:
+        for name, text in files.items():
+            (self.dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.dir / name).write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", "-m", subject)
+        return self.git("rev-parse", "HEAD")
+
+    def release(self, *args: str, stdin: str = "") -> subprocess.CompletedProcess:
+        return self.fakes.run(
+            ["bash", str(self.dir / "web" / "release.sh"), *args], self.dir, stdin
+        )
+
+
+@pytest.fixture
+def clone(fakes) -> Clone:
+    return Clone(fakes)
+
+
+def _check_runs(*ids: int) -> dict:
+    return {"when": ["run list", "--workflow check", "--branch main"],
+            "json": [{"databaseId": i} for i in ids]}  # fmt: skip
+
+
+def test_sign_shows_main_s_passing_check_and_asks_before_signing(clone):
+    """§5: the release's commit on main, its check passed: the commit, the run, and a question;
+    answered no, nothing is signed."""
+    head = clone.git("rev-parse", "HEAD")
+    clone.fakes.gh(_check_runs(4242))
+    done = clone.release("sign", "0.2.0", stdin="n\n")
+    assert done.returncode == 1 and "nothing done" in done.stderr
+    assert f"commit  {head[:7]} Release 0.2.0 (#9)" in done.stdout
+    assert "check   passed on main: https://github.com/MojoKata/MoolaKata/actions/runs/4242" in (
+        done.stdout
+    )
+    (call,) = clone.fakes.gh_calls()
+    assert call[call.index("--commit") + 1] == head and "success" in call
+    assert clone.git("tag", "-l") == ""
+
+
+def test_sign_refuses_a_commit_that_isn_t_on_main(clone):
+    """S17.10.2.1: a tag pushed on a commit no pull request merged would upload it with the tag
+    and build code nobody reviewed; refused before gh is asked or anything signed."""
+    clone.git("switch", "-q", "-c", "fix")
+    commit = clone.commit("an unpushed fix", {"web/server.py": "pass\n"})
+    clone.fakes.gh(_check_runs(4242))
+    for target in ("HEAD", commit, "fix"):
+        done = clone.release("sign", "0.2.0", target, stdin="y\ny\n")
+        assert done.returncode == 1
+        assert f"{commit[:12]} isn't on MojoKata/MoolaKata's main" in done.stderr
+    assert clone.fakes.gh_calls() == [] and clone.git("tag", "-l") == ""
+
+
+def test_sign_refuses_a_commit_main_s_check_hasn_t_passed(clone):
+    """release.yml would stop at the screenshots step; sign stops first, before signing."""
+    clone.fakes.gh(_check_runs())
+    done = clone.release("sign", "0.2.0", stdin="y\ny\n")
+    assert done.returncode == 1
+    assert "main's check hasn't passed on" in done.stderr
+    assert clone.git("tag", "-l") == ""
+
+
+def test_sign_takes_an_earlier_commit_of_main(clone):
+    """§5 step 1: something merged after the release's pull request; its commit is still on
+    main, and is the one shown."""
+    release = clone.git("rev-parse", "HEAD")
+    clone.commit("Something else (#10)", {"web/other.txt": "x\n"})
+    clone.git("push", "-q", "upstream", "main")
+    clone.fakes.gh(_check_runs(7))
+    done = clone.release("sign", "0.2.0", release[:10], stdin="n\n")
+    assert f"commit  {release[:7]} Release 0.2.0 (#9)" in done.stdout
+    assert "nothing done" in done.stderr
+
+
+def _draft(clone: Clone, assets: dict[str, str]):
+    """The tag on upstream, and a draft holding these files (name: SHA-256 digest)."""
+    clone.git("tag", "v0.2.0")
+    clone.git("push", "-q", "upstream", "v0.2.0")
+    clone.fakes.gh(
+        {"when": ["release view v0.2.0", "isDraft"], "json": {"isDraft": True}},
+        {"when": ["release view v0.2.0", "assets"],
+         "json": {"assets": [{"name": n, "digest": d} for n, d in assets.items()]}},
+        {"when": ["release edit v0.2.0"]},
+        {"when": ["release verify"]},
+        {"when": ["release download v0.2.0"]},
+    )  # fmt: skip
+
+
+def _tag_files() -> dict[str, str]:
+    return {Path(p).name: _sha(text) for p, text in INSTALL_FILES.items()}
+
+
+def _publish(clone: Clone, typed: str) -> subprocess.CompletedProcess:
+    notes = clone.fakes.tmp / "notes-0.2.0.md"
+    notes.write_text("For testers.\n")
+    return clone.release("publish", "0.2.0", str(notes), stdin=typed)
+
+
+def test_publish_takes_a_draft_whose_files_are_the_tag_s(clone):
+    """§8: each file the tag's by name and SHA-256; published once typed back, then each file
+    verified by its name."""
+    _draft(clone, _tag_files())
+    done = _publish(clone, "v0.2.0\n")
+    assert done.returncode == 0, done.stderr
+    calls = clone.fakes.gh_calls()
+    (edit,) = [c for c in calls if c[:2] == ["release", "edit"]]
+    assert "--draft=false" in edit and "--prerelease" in edit
+    checked = sorted(Path(c[3]).name for c in calls if c[:2] == ["release", "verify-asset"])
+    assert checked == sorted(_tag_files())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda files: {**files, "compose.yaml": _sha("pinned elsewhere")},
+                     id="a file replaced under its name"),
+        pytest.param(lambda files: {n: d for n, d in files.items() if n != "Caddyfile"},
+                     id="a file missing"),
+        pytest.param(lambda files: {**files, "extra.yaml": _sha("x")}, id="a file added"),
+        pytest.param(lambda files: {**files, "moolakata.toml": None}, id="a file with no digest"),
+    ],
+)  # fmt: skip
+def test_publish_refuses_a_draft_whose_files_aren_t_the_tag_s(clone, change):
+    """CR3-316: a draft's compose.yaml swapped for one of the same name would be locked for
+    good by publishing and vouched for by verify-asset; refused before the tag is asked for."""
+    _draft(clone, change(_tag_files()))
+    done = _publish(clone, "v0.2.0\n")
+    assert done.returncode == 1
+    assert "the draft's files aren't the tag's install files, by name and SHA-256" in done.stderr
+    assert "Type v0.2.0" not in done.stdout + done.stderr
+    assert not [c for c in clone.fakes.gh_calls() if c[:2] == ["release", "edit"]]
+
+
+def test_publish_refuses_two_install_files_of_one_name(clone):
+    """A release's files go by name, so the tag's proxy/compose.yaml and compose.yaml would
+    stand for each other: refused outright."""
+    clone.commit("a proxy file named as a compose file", {"web/install/proxy/compose.yaml": "x\n"})
+    clone.git("push", "-q", "upstream", "main")
+    _draft(clone, _tag_files())
+    done = _publish(clone, "v0.2.0\n")
+    assert done.returncode == 1
+    assert "the tag's install files have one name twice: compose.yaml" in done.stderr
+
+
+@pytest.mark.parametrize("plugins", [True, False], ids=["with buildx in yours", "without"])
+def test_copy_signs_in_through_a_throwaway_docker_config(clone, plugins):
+    """§11's copy, §12's care: the shared account's sign-in goes to a Docker config made for
+    the copy and removed after it, never yours; your plugins (buildx) are still found."""
+    yours = Path(clone.fakes.env["HOME"]) / ".docker"
+    if plugins:
+        (yours / "cli-plugins").mkdir(parents=True)
+    clone.fakes.refs = {f"{GHCR}/{image}:0.2.0": _sha(image) for image in IMAGES}
+    done = clone.release("copy", "0.2.0")
+    assert done.returncode == 0, done.stderr
+    assert {i: clone.fakes.refs[f"{HUB}/{i}:0.2.0"] for i in IMAGES} == {i: _sha(i) for i in IMAGES}
+    calls = clone.fakes.docker_calls()
+    (login,) = [c for c in calls if c["args"][0] == "login"]
+    assert login["args"] == ["login", "docker.io", "-u", "mojokata"]
+    after = calls[calls.index(login) :]
+    assert all(c["config"] == login["config"] for c in after), "the copy runs signed in there"
+    assert login["config"] and not login["config"].startswith(str(yours))
+    assert login["plugins"] is plugins
+    assert not Path(login["config"]).exists(), "removed when the script ends"
+    assert not (yours / "config.json").exists()
+
+
+def test_copy_refuses_a_docker_hub_tag_of_another_digest(clone):
+    """S17.8.2: a version's tag never moves; refused before the sign-in is asked for. A copy
+    already made the same is made again."""
+    clone.fakes.refs = {
+        **{f"{GHCR}/{image}:0.2.0": _sha(image) for image in IMAGES},
+        f"{HUB}/moolakata:0.2.0": _sha("moolakata"),
+        f"{HUB}/moolakata-connector:0.2.0": _sha("another"),
+    }
+    done = clone.release("copy", "0.2.0")
+    assert done.returncode == 1
+    assert f"{HUB}/moolakata-connector:0.2.0 is already {_sha('another')}" in done.stderr
+    made = [c["args"] for c in clone.fakes.docker_calls()]
+    assert not [a for a in made if a[0] == "login" or "create" in a]
+
+
+def test_copy_stops_when_docker_hub_doesn_t_answer(clone):
+    clone.fakes.refs = {f"{GHCR}/{image}:0.2.0": _sha(image) for image in IMAGES}
+    clone.fakes.fail(f"{HUB}/moolakata:0.2.0", DOWN)
+    done = clone.release("copy", "0.2.0")
+    assert done.returncode == 1
+    assert DOWN in done.stderr and "nothing copied" in done.stderr
+    assert not [c for c in clone.fakes.docker_calls() if c["args"][0] == "login"]
+
+
+def test_copy_refuses_an_image_ghcr_io_hasn_t_got(clone):
+    clone.fakes.refs = {f"{GHCR}/moolakata:0.2.0": _sha("moolakata")}
+    done = clone.release("copy", "0.2.0")
+    assert done.returncode == 1
+    assert "ghcr.io/mojokata/moolakata-connector:0.2.0 isn't there to copy" in done.stderr
+
+
+# --- publish/truenas/create-pr.sh's pin ---------------------------------------------------------
+
+ATTESTED = [
+    "-R", "MojoKata/MoolaKata",
+    "--signer-workflow", "MojoKata/MoolaKata/.github/workflows/release.yml",
+    "--source-ref", "refs/tags/v0.2.0", "--deny-self-hosted-runners",
+]  # fmt: skip
+
+
+def _pinned(fakes: Fakes, image: str = "moolakata") -> subprocess.CompletedProcess:
+    script = paths.ROOT / "publish" / "truenas" / "create-pr.sh"
+    return fakes.run(["bash", "-c", f'source "$1" && pinned {image} 0.2.0', "-", script], fakes.tmp)
+
+
+def test_the_catalog_pins_the_digest_whose_provenance_it_checked(fakes):
+    """S17.8.3.5: the tag is resolved once; that digest's provenance is checked, and that
+    digest is pinned, so a tag moved meanwhile can't put an unchecked one in the catalog."""
+    digest = _sha("the released image")
+    fakes.refs = {f"{GHCR}/moolakata:0.2.0": digest}
+    fakes.gh({"when": [f"attestation verify oci://{GHCR}/moolakata@{digest} ", *ATTESTED]},
+             {"when": ["attestation verify"], "exit": 1})  # fmt: skip
+    done = _pinned(fakes)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == f"{digest}\n"
+    assert fakes.gh_calls() == [
+        ["attestation", "verify", f"oci://{GHCR}/moolakata@{digest}", *ATTESTED]
+    ]
+    resolved = [c["args"] for c in fakes.docker_calls()]
+    assert resolved == [["buildx", "imagetools", "inspect", f"{GHCR}/moolakata:0.2.0",
+                         "--format", "{{.Manifest.Digest}}"]]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("refs", "verified", "says"),
+    [
+        ({}, 0, "ghcr.io/mojokata/moolakata:0.2.0 isn't on ghcr.io"),
+        ({f"{GHCR}/moolakata:0.2.0": "latest"}, 0, "moolakata:0.2.0: no digest (latest)"),
+        ({f"{GHCR}/moolakata:0.2.0": _sha("x")}, 1, "provenance doesn't check out"),
+    ],
+    ids=["no such tag", "not a digest", "provenance fails"],
+)
+def test_the_catalog_pins_nothing_unchecked(fakes, refs, verified, says):
+    fakes.refs = refs
+    fakes.gh({"when": ["attestation verify"], "exit": verified})
+    done = _pinned(fakes)
+    assert done.returncode == 1 and done.stdout == ""
+    assert says in done.stderr

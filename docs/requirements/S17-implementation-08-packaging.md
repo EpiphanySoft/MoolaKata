@@ -31,8 +31,12 @@
       run.
    2. **Published images.** Each release is published as `ghcr.io/mojokata/moolakata` and
       `ghcr.io/mojokata/moolakata-connector`, tagged with the version, one tag for both
-      architectures. There is no other tag, no `latest` and none that moves: a server starts
-      locked after every update (S15.4), so an upgrade is always the household's decision.
+      architectures, which is the tag installs name. Beside it, ghcr.io holds the build's own
+      per-architecture tags (`<version>-amd64`, `<version>-arm64`), which the version's tag is
+      joined from and no install names; a build run again after a failure replaces them only
+      until the version's tag exists. There is no `latest`, and once the version's tag exists
+      no tag moves: a server starts locked after every update (S15.4), so an upgrade is always
+      the household's decision.
       Each image has a build-provenance attestation that anyone can check. The check
       `gh attestation verify oci://ghcr.io/mojokata/moolakata:<version> -R MojoKata/MoolaKata
       --signer-workflow MojoKata/MoolaKata/.github/workflows/release.yml --source-ref
@@ -91,11 +95,12 @@
       5. **Tried before TrueNAS sees them**: `check.sh` renders each test case with TrueNAS's own
          renderer, in a checkout of their catalog, starts it, and fails unless it came up
          alive, as its image's account, with the root filesystem the case calls for and the
-         certificate it was given or made. `create-pr.sh` runs it, checks each image's
-         provenance (S17.8.2) and pins it by its digest, and puts both apps on a branch of
-         `truenas/apps` where TrueNAS's tools add their library and metadata. Nothing leaves
-         the machine until the maintainer runs it again with `--open`, which pushes the
-         branch to their fork and opens the pull request as a draft, or updates the open one.
+         certificate it was given or made. `create-pr.sh` runs it, reads each image's digest
+         from its tag once, checks that digest's provenance (S17.8.2) and pins it, and puts
+         both apps on a branch of `truenas/apps` where TrueNAS's tools add their library and
+         metadata. Nothing leaves the machine until the maintainer runs it again with
+         `--open`, which pushes the branch to their fork and opens the pull request as a
+         draft, or updates the open one.
          The request links the icons and screenshots TrueNAS copies to its own servers: the
          server's favicon, and in `publish/truenas/media/` the connector's icon (its page's
          mark) and screenshots of the release's pages over the dev seed's household.

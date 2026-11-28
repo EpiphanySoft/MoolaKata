@@ -25,16 +25,18 @@ The steps of docs/RELEASE.md that run from a terminal, in their order. Each chec
 can first, and asks before anything that can't be taken back.
 
   sign VERSION [COMMIT]
-               §5: sign the tag vVERSION on MojoKata's main (or COMMIT) with your GPG
-               key, check the signature, then push it, which starts release.yml
+               §5: sign the tag vVERSION on MojoKata's main (or COMMIT, one on main
+               whose check passed) with your GPG key, check the signature, then push
+               it, which starts release.yml
   watch VERSION
                §6: follow the tag's release.yml run, then list the draft's files
   check VERSION
                §7: both images on both registries: both platforms, the same digests,
                the strict attestation check, and a pull without signing in
   publish VERSION NOTES [--households]
-               §8: publish the draft with the notes file, as a pre-release unless
-               --households; then verify the release and each of its files
+               §8: once the draft's files are the tag's, by name and SHA-256, publish
+               it with the notes file, as a pre-release unless --households; then
+               verify the release and each of its files
   next VERSION
                §9: once web/VERSION's release is published, move web/VERSION and the
                connector to VERSION-dev, and regenerate the API's document
@@ -43,7 +45,7 @@ can first, and asks before anything that can't be taken back.
                them: a draft, or one published before immutability (0.1.0)
   copy VERSION
                §11: copy both images to Docker Hub, digests unchanged, when
-               release.yml's copy can't
+               release.yml's copy can't; signed in through a throwaway Docker config
   token        §12: check a new Docker Hub token, then store it as the docker-hub
                environment's secret
   setup        §12: check the setup done once (docs/GENESIS.md): immutable releases,
@@ -116,20 +118,29 @@ verify_image() {
 
 cmd_sign() {
   version_arg "${1:-}"
-  need git gpg
-  local version=$1 up commit tagger key
+  need git gpg gh
+  local version=$1 up commit run tagger key
   up=$(remote)
   git -C "$ROOT" fetch -q "$up"
   commit=$(git -C "$ROOT" rev-parse --verify "${2:-$up/main}^{commit}")
+  # A release is a tag on main (§5): a commit no pull request merged would be uploaded by
+  # the tag's push and built from code nobody reviewed.
+  git -C "$ROOT" merge-base --is-ancestor "$commit" "$up/main" ||
+    die "${commit:0:12} isn't on $REPO's main: tag the release's merged commit (§5)"
   [[ "$(git -C "$ROOT" show "$commit:web/VERSION")" == "$version" ]] ||
     die "web/VERSION at ${commit:0:12} says $(git -C "$ROOT" show "$commit:web/VERSION"), not $version (§3)"
   [[ -z "$(git -C "$ROOT" ls-remote --tags "$up" "refs/tags/v$version")" ]] ||
     die "v$version is already on $REPO (§11 says how to delete a wrong one)"
   ! git -C "$ROOT" rev-parse -q --verify "refs/tags/v$version" >/dev/null ||
     die "v$version is already a tag here, never pushed: git tag -d v$version to start again"
+  # The same question release.yml asks before it builds (§6), asked before anything is signed.
+  run=$(gh run list -R "$REPO" --workflow check --branch main --commit "$commit" \
+    --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+  [[ -n $run ]] || die "main's check hasn't passed on ${commit:0:12}, so release.yml would refuse it (§6)"
   tagger=$(git -C "$ROOT" var GIT_COMMITTER_IDENT | sed -E 's/ [0-9]+ [-+][0-9]{4}$//')
   key=$(git -C "$ROOT" config user.signingkey || echo "gpg's default key")
   echo "commit  $(git -C "$ROOT" log -1 --format='%h %s' "$commit")"
+  echo "check   passed on main: https://github.com/$REPO/actions/runs/$run"
   echo "tagger  $tagger"
   echo "key     $key"
   echo "GitHub shows the tag Verified only if that key is on your account and the email is"
@@ -212,17 +223,26 @@ cmd_check() {
 cmd_publish() {
   version_arg "${1:-}"
   need git gh
-  local version=$1 notes=${2:-} households=${3:-} name wanted got typed
+  local version=$1 notes=${2:-} households=${3:-} name names twice wanted got typed
   [[ -s $notes ]] || die "the release notes' file (§4) is missing or empty: '$notes'"
   [[ -z $households || $households == --households ]] || die "unknown option '$households'"
   [[ "$(gh release view "v$version" -R "$REPO" --json isDraft --jq .isDraft)" == true ]] ||
     die "v$version has no draft release to publish"
   fetch_tag "$version"
-  wanted=$(install_files "$version" | xargs -n1 basename | sort)
-  got=$(gh release view "v$version" -R "$REPO" --json assets --jq '.assets[].name' | sort)
-  [[ $got == "$wanted" ]] || die "the draft's files aren't the tag's install files:
+  # A release's files go by name alone, so two of the tag's with one name would leave one
+  # of them unchecked.
+  names=$(install_files "$version" | xargs -n1 basename | sort)
+  twice=$(uniq -d <<<"$names")
+  [[ -z $twice ]] || die "the tag's install files have one name twice: $twice"
+  # Each file by its content as well (§8): one replaced on the draft under the same name would
+  # be locked for good by publishing, and verify-asset would then vouch for it.
+  wanted=$(install_files "$version" | while read -r name; do
+    echo "$(basename "$name") sha256:$(git -C "$ROOT" show "v$version:$name" | sha256sum | cut -d' ' -f1)"
+  done | sort)
+  got=$(gh release view "v$version" -R "$REPO" --json assets --jq '.assets[] | "\(.name) \(.digest)"' | sort)
+  [[ $got == "$wanted" ]] || die "the draft's files aren't the tag's install files, by name and SHA-256:
 $(diff <(echo "$wanted") <(echo "$got") || true)
-web/release.sh attach $version adds what is missing"
+web/release.sh attach $version puts the tag's files on the draft"
   if [[ -n $households ]]; then
     echo "v$version will be published for households: not a pre-release."
   else
@@ -239,7 +259,7 @@ web/release.sh attach $version adds what is missing"
   gh release verify "v$version" -R "$REPO"
   TMP=$(mktemp -d)
   gh release download "v$version" -R "$REPO" -D "$TMP"
-  for name in $wanted; do
+  for name in $names; do
     gh release verify-asset "v$version" "$TMP/$name" -R "$REPO"
   done
   local major minor
@@ -294,11 +314,20 @@ cmd_attach() {
 cmd_copy() {
   version_arg "${1:-}"
   need docker
-  local version=$1 image from to
+  local version=$1 image from to yours
   for image in "${IMAGES[@]}"; do
-    docker buildx imagetools inspect "ghcr.io/$OWNER/$image:$version" >/dev/null ||
-      die "ghcr.io/$OWNER/$image:$version isn't there to copy"
+    from="ghcr.io/$OWNER/$image:$version" to="docker.io/$OWNER/$image:$version"
+    docker buildx imagetools inspect "$from" >/dev/null || die "$from isn't there to copy"
+    # A version's tag never moves (S17.8.2): only a copy that is missing, or the same, is made;
+    # a registry that doesn't answer stops it too.
+    "$WEB/tag-guard.sh" "$to" "$(digest "$from")" || die "nothing copied"
   done
+  # A throwaway Docker config, as token's: the shared account's sign-in is left nowhere (§12).
+  # Your Docker's plugins, buildx among them, are still found where they are.
+  yours="${DOCKER_CONFIG:-$HOME/.docker}"
+  TMP=$(mktemp -d)
+  [[ ! -d $yours/cli-plugins ]] || ln -s "$yours/cli-plugins" "$TMP/cli-plugins"
+  export DOCKER_CONFIG="$TMP"
   echo "Sign in to Docker Hub as $OWNER (its password, or a token with Read & Write):"
   docker login docker.io -u "$OWNER"
   for image in "${IMAGES[@]}"; do
