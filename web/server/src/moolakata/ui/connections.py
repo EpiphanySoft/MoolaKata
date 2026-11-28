@@ -93,6 +93,23 @@ def connector_info(request: Request, c: Caller = Depends(caller)):
         return _info(s)
 
 
+def _address_refused(address: str) -> str | None:
+    """Why an institution's server address is refused, or None: where its credentials go,
+    over https only (S18.9.1, S18.7.3, R3.11), and never with a sign-in of its own in it."""
+    from urllib.parse import urlsplit
+
+    try:
+        u = urlsplit(address)
+        u.port  # noqa: B018 - a port that isn't a number raises here
+    except ValueError:
+        return "An https address."
+    if u.scheme != "https" or not u.hostname:
+        return "An https address."
+    if "@" in u.netloc:
+        return "An https address, without a user name or password: those go in the credentials."
+    return None
+
+
 def _check_settings(driver: str, settings: dict) -> dict:
     shape = SETTINGS[driver]
     out = {}
@@ -108,7 +125,9 @@ def _check_settings(driver: str, settings: dict) -> dict:
             out[key] = int(v)
             continue
         if kind is None:  # optional text
-            if v not in (None, "") and (not isinstance(v, str) or len(v) > 500):
+            if v not in (None, "") and not isinstance(v, str):
+                errors.append(FieldError(f"settings.{key}", "settings-invalid", "Not text."))
+            elif isinstance(v, str) and len(v) > 500:
                 errors.append(FieldError(f"settings.{key}", "settings-invalid", "Too long."))
             elif isinstance(v, str) and v.strip():
                 out[key] = v.strip()
@@ -118,6 +137,10 @@ def _check_settings(driver: str, settings: dict) -> dict:
             continue
         if len(v) > 500:
             errors.append(FieldError(f"settings.{key}", "settings-invalid", "Too long."))
+            continue
+        why = _address_refused(v.strip()) if ADDRESS.get(driver) == key else None
+        if why:
+            errors.append(FieldError(f"settings.{key}", "settings-invalid", why))
             continue
         out[key] = v.strip()
     if errors:
@@ -188,11 +211,6 @@ def _make(s, c: Caller, body: NewConnection, connection_id: str) -> Connection:
         detail={"driver": body.driver, "label": label},
     )
     return conn
-
-
-def command(connection_id: str) -> str:
-    """For the stricter way: typed on the connector's host (S18.7.2)."""
-    return f"docker compose exec connector moolakata-connector connect {connection_id}"
 
 
 @router.post("/profile/connections/{connection_id}/credential", response_model=ConnectionOut)

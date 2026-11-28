@@ -9,7 +9,7 @@ import json
 import pytest
 from moolakata_connector import client
 from moolakata_connector.core import Core
-from server_conftest import ORIGIN, make_user, sign_in
+from server_conftest import make_user, sign_in
 
 from moolakata import ids
 
@@ -43,15 +43,6 @@ class Wired(client.Transport):
             return client.Answer(200, {}, self.bank["ofx"])
         r = self.app.request(method, u.path, content=body, headers=headers)
         return client.Answer(r.status_code, dict(r.headers), r.content)
-
-
-@pytest.fixture
-def money(server, admin_client, client):
-    from moolakata import settings
-
-    with server.db.tx(unscoped="test") as s:
-        settings.put(s, "publicUrl", ORIGIN, None)
-    return server, admin_client, client
 
 
 def test_the_connector_pairs_reports_collects_and_posts(money, tmp_path):
@@ -223,6 +214,32 @@ def test_a_hello_naming_the_right_fingerprint_with_another_key_gets_nothing(
         core.pair(code)
     assert e.value.code == "fingerprint-mismatch"
     assert admin.get("/ui/api/settings/connector").json()["state"] == "pairing"
+
+
+def test_keys_moolakata_cant_read_are_refused_in_its_words_and_nothing_is_kept(
+    money, tmp_path, monkeypatch
+):
+    # Protocol §4.1: a sealing key of the wrong size (a connector out of date with the
+    # protocol) is refused `keys-invalid`; `pair` says so, and keeps no pairing.
+    from moolakata_connector import core as core_mod
+
+    _server, admin, app = money
+    core = Core(tmp_path / "data", transport=None)
+    core.transport = Wired(app, core.egress)
+    core.vault.create()
+    code = admin.post("/ui/api/settings/connector/pairings").json()["code"]
+    made = core_mod.keys.new_sealing_key
+    monkeypatch.setattr(core_mod.keys, "new_sealing_key", lambda: (made()[0], b"\x11" * 31))
+    with pytest.raises(client.ServerError) as e:
+        core.pair(code)
+    assert e.value.code == "keys-invalid"
+    assert e.value.message == (
+        "The connector's keys can't be read; update the connector and pair again."
+    )
+    assert core.pairing is None and not (tmp_path / "data" / "pairing.json").exists()
+    assert admin.get("/ui/api/settings/connector").json()["state"] == "pairing"
+    monkeypatch.setattr(core_mod.keys, "new_sealing_key", made)
+    assert core.pair(code) == keys_short(core)
 
 
 OFX = b"""OFXHEADER:100

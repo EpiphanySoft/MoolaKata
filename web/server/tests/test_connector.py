@@ -984,3 +984,412 @@ def test_the_pairing_code_carries_the_connectors_own_address_else_the_public_url
     assert r.status_code == 422
     assert save_settings(admin, {"connectorAddress": "https://money.lan:37373"}).status_code == 200
     assert carried() == "https://money.lan:37373"
+
+
+def test_a_pairing_call_with_a_damaged_code_or_key_is_refused_at_its_part(server, admin, client):
+    """Protocol §4.1, S18.4.2: a code that isn't one, or is damaged, or names no secret, is
+    refused as a code that can't be used; a key missing, not base64url or of the wrong size,
+    as keys that can't be read; a signature that isn't base64url is no signature. None of them
+    uses the code, which still pairs once."""
+    fake = FakeConnector(server, client)
+    code = pair_code(admin)
+    body = fake.pair_body(code)
+
+    def code_of(raw: bytes) -> str:
+        return "mkp1." + keys.b64(raw)
+
+    for broken in (
+        {"code": ""},
+        {"code": "abc." + code[5:]},  # not a pairing code: it starts mkp1.
+        {"code": "mkp1.!!!!"},  # damaged
+        {"code": code_of(b"\xff\xfe")},  # not text
+        {"code": code_of(b"[1, 2]")},  # not an object
+        {"code": code_of(b'{"a": "https://x", "f": "y"}')},  # no secret
+        {"code": code_of(b'{"a": "https://x", "f": "y", "c": 5}')},  # a secret that isn't text
+        {"code": code_of(b'{"a": "https://x", "f": "y", "c": null}')},
+    ):
+        r = fake.call("/connector/v1/pair", {**body, **broken})
+        assert r.status_code == 403 and r.json()["code"] == "code-used", broken
+        assert r.json()["message"] == "The pairing code was used, expired or withdrawn."
+    for broken in (
+        {"sealingKey": keys.b64(b"\x11" * 31)},
+        {"sealingKey": "é"},
+        {"sealingKey": None},
+        {"statusKey": ""},
+        {"statusKey": keys.b64(b"\x11" * 33)},
+        {"statusKey": 7},
+    ):
+        r = fake.call("/connector/v1/pair", {**body, **broken})
+        assert r.status_code == 403 and r.json()["code"] == "keys-invalid", broken
+        assert r.json()["message"] == (
+            "The connector's keys can't be read; update the connector and pair again."
+        )
+    missing = {k: v for k, v in body.items() if k != "statusKey"}
+    assert fake.call("/connector/v1/pair", missing).json()["code"] == "keys-invalid"
+    for broken, code_ in (
+        ({"sealingSignature": "é"}, "sealing-unsigned"),
+        ({"sealingSignature": None}, "sealing-unsigned"),
+        ({"statusSignature": "é"}, "keys-unsigned"),
+        ({"actionSignature": keys.b64(b"\x00" * 10)}, "keys-unsigned"),
+    ):
+        r = fake.call("/connector/v1/pair", {**body, **broken})
+        assert r.status_code == 403 and r.json()["code"] == code_, broken
+    assert admin.get("/ui/api/settings/connector").json()["state"] == "pairing"
+    # Copied with its lines broken (a terminal's wrap), the code is still the code.
+    spread = {**body, "code": code[:20] + "\n  " + code[20:] + " "}
+    assert fake.call("/connector/v1/pair", spread).status_code == 200
+
+
+def test_confirm_and_accept_need_a_paired_connector_and_keep_the_first_confirmation(
+    server, admin, client
+):
+    """S18.4.3, S18.2.4.4: with nothing paired, or only a code out, Confirm and Accept are
+    `not-found`; a second Confirm keeps who confirmed first and when."""
+    for path in ("confirm", "accept-address"):
+        r = admin.post(f"/ui/api/settings/connector/{path}")
+        assert r.status_code == 404 and r.json()["code"] == "not-found", path
+        assert r.json()["detail"] == "No connector is paired."
+    code = pair_code(admin)
+    for path in ("confirm", "accept-address"):
+        assert admin.post(f"/ui/api/settings/connector/{path}").status_code == 404, path
+    fake = FakeConnector(server, client)
+    assert fake.pair(code).status_code == 200
+    first = admin.post("/ui/api/settings/connector/confirm").json()
+    make_user(server, "root2", admin=True)
+    other = sign_in(server, "root2")
+    again = other.post("/ui/api/settings/connector/confirm")
+    assert again.status_code == 200
+    assert (again.json()["confirmedAt"], again.json()["confirmedBy"]) == (
+        first["confirmedAt"],
+        first["confirmedBy"],
+    )
+    kinds = [a.kind for a in activity_rows(server)]
+    assert kinds.count("connector.confirmed") == 1
+
+
+def test_a_report_keeps_only_what_each_field_can_hold(server, paired, admin):
+    """S18.5, protocol §4.2: a report's parts are each taken only in their own shape; one
+    that isn't keeps what was there (a state, a run's time) or is kept as unknown (a count),
+    and never fails the report, so the rest of it and its answer still count."""
+    jane = make_user(server, "jane").id
+    cid = connection(server, jane)
+
+    def report(rep: dict | None = None, **body) -> dict:
+        body = {"locked": False, "connections": [{"id": cid, **(rep or {})}], **body}
+        r = paired.call("/connector/v1/report", body)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def kept() -> Connection:
+        with server.db.read(unscoped="test") as s:
+            return s.get(Connection, cid)
+
+    report({"state": "ok", "lastRunAt": "2026-10-15T05:40:12Z", "lastRunAdded": 3})
+    for rep in ({"state": "bogus"}, {"state": None}, {"state": 1}, {"state": "removed"}):
+        report(rep)
+        assert kept().state == "ok", rep
+    # A run's time: an offset is kept as the moment it names, none is read as UTC, and one
+    # that isn't a time, or isn't one that can be kept, leaves the last run's.
+    report({"lastRunAt": "2026-10-16T01:00:00-05:00"})
+    assert kept().lastRunAt == dt.datetime(2026, 10, 16, 6, 0, tzinfo=dt.UTC)
+    report({"lastRunAt": "2026-10-17T05:00:00"})
+    assert kept().lastRunAt == dt.datetime(2026, 10, 17, 5, 0, tzinfo=dt.UTC)
+    for when in ("yesterday", "2026-13-01T00:00:00Z", 1760000000, "0001-01-01T00:00:00+14:00",
+                 "0005-01-01T00:00:00Z"):  # fmt: skip
+        report({"lastRunAt": when})
+        assert kept().lastRunAt == dt.datetime(2026, 10, 17, 5, 0, tzinfo=dt.UTC), when
+    assert admin.get("/ui/api/settings/connector").status_code == 200
+    # How many rows the last run added: a count, or unknown.
+    for added, shown in ((0, 0), (2**31 - 1, 2**31 - 1), (-1, None), (2**31, None),
+                         (10**20, None), (True, None), ("14", None), (1.5, None)):  # fmt: skip
+        report({"lastRunAdded": added})
+        assert kept().lastRunAdded == shown, added
+    # The accounts the institution has: a list of objects, up to 50, each name text.
+    report({"institutionAccounts": [{"name": 7, "last4": 4417}, "x", None]})
+    assert json.loads(kept().institutionAccounts) == [{"name": "", "last4": "4417"}]
+    report({"institutionAccounts": "Individual 4417"})
+    assert json.loads(kept().institutionAccounts) == [{"name": "", "last4": "4417"}]
+    report({"institutionAccounts": [{"name": f"A{n}", "last4": "1234"} for n in range(60)]})
+    assert len(json.loads(kept().institutionAccounts)) == 50
+    # A sign-in address that isn't one is kept as none.
+    for address in ("https://[::1/v1/oauth/authorize", "https://api.schwabapi.com:x/v1/oauth/authorize",
+                    "https://api.schwabapi.com/v1/oauth/authorize" + "x" * 2000, 7):  # fmt: skip
+        report({"state": "needs-sign-in", "signInAddress": address})
+        assert kept().signInAddress is None, address
+    # Entries that aren't a Connection's, and a list that isn't one, are passed over.
+    for connections in (["x", 5, None, [cid]], 5, "x", {"id": cid}, None):
+        r = paired.call("/connector/v1/report", {"locked": False, "connections": connections})
+        assert r.status_code == 200, (connections, r.text)
+        assert r.json()["connections"][0]["id"] == cid
+    assert kept().state == "needs-sign-in"
+
+
+def test_a_report_is_unlocked_only_when_it_says_locked_false(server, paired, admin):
+    """Protocol §4.2, S18.5.1: a sealed box goes only to a connector that reports
+    `"locked": false` in as many words; a report without it, or with null or any other
+    value, is read as locked, and nothing sealed is handed over."""
+    jane = make_user(server, "jane").id
+    connection(server, jane)
+
+    def sealed(**body) -> bool:
+        r = paired.call("/connector/v1/report", {"connections": [], **body})
+        assert r.status_code == 200, r.text
+        (c,) = r.json()["connections"]
+        locked = admin.get("/ui/api/settings/connector").json()["locked"]
+        assert locked is (c["sealed"] is None), body
+        return c["sealed"] is not None
+
+    assert sealed(locked=False)
+    for body in ({}, {"locked": None}, {"locked": True}, {"locked": 0}, {"locked": "false"},
+                 {"locked": "no"}, {"locked": []}):  # fmt: skip
+        assert not sealed(**body), body
+    assert sealed(locked=False)
+
+
+def test_a_removed_or_deleted_connection_is_named_removed_for_the_pairings_life(
+    server, paired, frozen_clock
+):
+    """Protocol §4.2, S18.6.4: `removed` names every Connection of the pairing removed or
+    deleted, on every answer while the pairing lasts, whatever the connector reported and
+    however long it was locked; that is how it learns to delete their credentials."""
+    from edits import remove
+
+    jane = make_user(server, "jane").id
+    kept, gone, deleted = (connection(server, jane, label=n) for n in ("Kept", "Gone", "Deleted"))
+    c = sign_in(server, "jane")
+    mine = c.get("/ui/api/profile/connections").json()["items"]
+    (row,) = [x for x in mine if x["id"] == gone]
+    assert remove(c, "Conn", row).status_code == 200
+    with server.db.tx(unscoped="test") as s:
+        s.get(Connection, deleted).mark_deleted(jane)
+
+    def answer(**body) -> dict:
+        r = paired.call("/connector/v1/report", {"locked": False, **body})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    both = [{"id": gone, "state": "ok"}, {"id": deleted, "state": "ok"}]
+    for body in ({}, {"connections": [{"id": kept, "state": "ok"}]}, {"connections": both}):
+        out = answer(**body)
+        assert sorted(out["removed"]) == sorted([gone, deleted]), body
+        assert [x["id"] for x in out["connections"]] == [kept]
+    # Locked for weeks: the status key's reports are answered with nothing of a Connection,
+    # and the first unlocked report after still names both.
+    for _ in range(3):
+        clock.fix(clock.now() + dt.timedelta(days=15))
+        r = paired.call("/connector/v1/report", {"locked": True}, status=True)
+        assert r.status_code == 200 and "removed" not in r.json()
+    assert sorted(answer()["removed"]) == sorted([gone, deleted])
+    with server.db.read(unscoped="test") as s:
+        assert s.get(Connection, gone).state == "removed"
+        assert s.get(Connection, deleted).state == "new", "a report changes nothing removed"
+
+
+def test_a_sign_in_address_is_for_a_connection_of_this_connector(server, paired):
+    """S18.7.1: the sign-in call names a Connection of the paired connector, and an address
+    that is the driver's own page; one that can't be read is refused as one that isn't."""
+    jane = make_user(server, "jane").id
+    cid = connection(server, jane)
+    page = "https://api.schwabapi.com/v1/oauth/authorize?client_id=KEY"
+    r = paired.call("/connector/v1/connections/Conn_nothere/sign-in", {"address": page})
+    assert r.status_code == 404 and r.json()["code"] == "not-found"
+    assert r.json()["message"] == "No such Connection."
+    for address in ("https://[::1/v1/oauth/authorize", "https://api.schwabapi.com:x/v1/oauth"):
+        r = paired.call(f"/connector/v1/connections/{cid}/sign-in", {"address": address})
+        assert r.status_code == 403 and r.json()["code"] == "address-invalid", address
+    # One of 2000 characters or more is refused, never cut to fit: cut, it is no address.
+    long = page + "&state=" + "s" * (2000 - len(page) - 7)
+    r = paired.call(f"/connector/v1/connections/{cid}/sign-in", {"address": long})
+    assert r.status_code == 403 and r.json()["code"] == "address-invalid"
+    assert r.json()["message"] == "The address must be under 2000 characters."
+    r = paired.call(f"/connector/v1/connections/{cid}/sign-in", {"address": long[:-1]})
+    assert r.status_code == 200
+    with server.db.read(unscoped="test") as s:
+        assert s.get(Connection, cid).signInAddress == long[:-1]
+    with server.db.tx(unscoped="test") as s:
+        s.get(Connection, cid).signInAddress = None
+    other = connection(server, jane, label="Jane's UMB", driver="ofx-direct")
+    r = paired.call(f"/connector/v1/connections/{other}/sign-in", {"address": page})
+    assert r.status_code == 403 and r.json()["code"] == "address-invalid", "no page of its own"
+    with server.db.read(unscoped="test") as s:
+        assert s.get(Connection, cid).signInAddress is None
+        assert s.get(Connection, other).signInAddress is None
+
+
+def test_where_a_connections_credentials_go_is_its_drivers_host_or_its_servers(
+    server, paired, admin
+):
+    """S18.7.1, S18.7.3: Schwab's credentials go to Schwab's API; OFX Direct Connect's to the
+    server its settings name, by host, lower case; an address with no host, or one that
+    can't be read, names none, and Settings › Connector still shows the rest."""
+    jane = make_user(server, "jane").id
+    made = []
+    for driver, url in (("schwab", None), ("ofx-direct", "https://OFX.UMB.com:443/ofx"),
+                        ("ofx-direct", "ofx.umb.com"), ("ofx-direct", "https://[::1/ofx"),
+                        ("ofx-direct", 7), ("folder", "https://x.test")):  # fmt: skip
+        cid = connection(server, jane, label=f"{driver} {url}", driver=driver)
+        with server.db.tx(unscoped="test") as s:
+            s.get(Connection, cid).settings = json.dumps({"url": url} if url else {})
+        made.append(cid)
+    r = admin.get("/ui/api/settings/connector")
+    assert r.status_code == 200, r.text
+    hosts = {c["id"]: c["host"] for c in r.json()["connections"]}
+    assert [hosts[c] for c in made] == ["api.schwabapi.com", "ofx.umb.com", None, None, None, None]
+    assert all(c["settings"] is None and c["address"] is None for c in r.json()["connections"])
+
+
+def test_a_file_post_is_refused_at_its_parts_in_their_words(server, paired):
+    """Protocol §4.4, S18.8: a post is multipart, with a `file` part and a `meta` part that is
+    a JSON object; a body that isn't, and a file of no kind MoolaKata imports, are refused
+    `file-refused` with what is wrong, and add nothing. Parts of other names are passed over."""
+    jane = make_user(server, "jane").id
+    cid = connection(server, jane)
+    aid = account(server, jane, cid)
+    files = f"/connector/v1/accounts/{aid}/files"
+
+    def post(body: bytes, ctype: str):
+        return paired.call(files, raw=body, headers={"Content-Type": ctype})
+
+    def part(name: str, data: bytes) -> bytes:
+        head = f'--b\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
+        return head.encode() + data + b"\r\n"
+
+    meta = json.dumps({"connectionId": cid}).encode()
+    mp, end = "multipart/form-data; boundary=b", b"--b--\r\n"
+    not_multipart = "A file post is multipart, with a file part and a meta part."
+    not_both = "A file post carries a file part and a meta part."
+    for body, ctype, words in (
+        (OFX, "application/x-ofx", not_multipart),
+        (OFX, "", not_multipart),
+        (part("file", OFX) + part("meta", b"{not json") + end, mp, "The meta part isn't JSON."),
+        (part("file", OFX) + end, mp, not_both),
+        (part("file", OFX) + part("meta", b"[1]") + end, mp, not_both),
+        (part("file", b"") + part("meta", meta) + end, mp, not_both),
+        (part("meta", meta) + end, mp, not_both),
+        (part("file", OFX) + part("meta", meta) + end, "multipart/form-data", not_both),
+        (*_multipart(b"\x00\x01\x02 just bytes", {"connectionId": cid}, name="x.bin"),
+         "Not a file MoolaKata imports (OFX, QFX, CSV, a statement)."),
+    ):  # fmt: skip
+        r = post(body, ctype)
+        assert r.status_code == 403 and r.json()["code"] == "file-refused", (ctype, body[:60])
+        assert r.json()["message"] == words, body[:60]
+    # A meta part that names nothing is no Connection's post; parts besides the two are
+    # passed over.
+    r = post(part("file", OFX) + part("meta", b"") + end, mp)
+    assert r.status_code == 403 and r.json()["code"] == "account-not-synced"
+    r = post(part("note", b"hello") + part("meta", meta) + part("file", OFX) + end, mp)
+    assert r.status_code == 200 and r.json()["imported"]["added"] == 2, r.text
+    with server.db.read(unscoped="test") as s:
+        (imp,) = s.query(Import).filter_by(accountId=aid).all()
+        assert imp.fileName == "file", "a post that names no file is called file"
+
+
+def test_a_posted_csv_is_read_with_the_owners_saved_mapping(server, paired):
+    """S18.8, S1.3.2: a CSV is read with the mapping its owner saved for the account's
+    institution, as their own upload is; another institution's mapping isn't it."""
+    from moolakata.importers import csvfile
+    from moolakata.store.entities.accounts import ImportMapping
+
+    jane = make_user(server, "jane").id
+    cid = connection(server, jane)
+    aid = account(server, jane, cid, institution="Credit Union")
+    data = b"Date,Description,Amount\n2026-09-01,Pay,100.00\n2026-09-02,Shop,-10.00\n"
+    mapping = exactjson.dumps(csvfile.propose(data)["mapping"])
+    with server.db.tx(unscoped="test") as s:
+        s.add(ImportMapping(id=ids.new_id("Map"), ownerId=jane, institution="UMB",
+                            columns=mapping))  # fmt: skip
+    body, ctype = _multipart(data, {"connectionId": cid, "fileName": "x" * 300}, name="cu.csv")
+    r = paired.call(
+        f"/connector/v1/accounts/{aid}/files", raw=body, headers={"Content-Type": ctype}
+    )
+    assert r.status_code == 403 and r.json()["code"] == "mapping-missing"
+    assert r.json()["message"] == (
+        "The account has no saved CSV mapping: import one file by hand first."
+    )
+    with server.db.tx(unscoped="test") as s:
+        s.add(ImportMapping(id=ids.new_id("Map"), ownerId=jane, institution="Credit Union",
+                            columns=mapping))  # fmt: skip
+    r = paired.call(
+        f"/connector/v1/accounts/{aid}/files", raw=body, headers={"Content-Type": ctype}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json() == {"imported": {"added": 2, "matched": 0, "changed": 0}, "kept": False}
+    with server.db.read(unscoped="test") as s:
+        (imp,) = s.query(Import).filter_by(accountId=aid).all()
+        assert imp.format == "csv" and imp.fileName == "x" * 200
+
+
+def test_a_posted_photo_is_kept_on_the_account_unread(server, paired):
+    """S18.8, S1.3.3.6: a statement as a photo is kept as it is, once, with no text layer to
+    read it by."""
+    from test_receipts import png
+
+    jane = make_user(server, "jane").id
+    cid = connection(server, jane, driver="ofx-direct")
+    aid = account(server, jane, cid)
+    body, ctype = _multipart(png(), {"connectionId": cid}, name="statement.png")
+    r = paired.call(
+        f"/connector/v1/accounts/{aid}/files", raw=body, headers={"Content-Type": ctype}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json() == {"imported": None, "kept": True, "repeated": False}
+    r = paired.call(
+        f"/connector/v1/accounts/{aid}/files", raw=body, headers={"Content-Type": ctype}
+    )
+    assert r.json()["repeated"] is True
+    c = sign_in(server, "jane")
+    (got,) = c.get("/ui/api/receipts").json()["items"]
+    assert got["mediaType"] == "image/png" and got["readStatus"] == "off"
+    assert got["date"] is None and got["payee"].endswith("statement")
+
+
+def test_a_posted_file_that_moves_a_filed_years_gains_is_kept_and_listed(server, paired):
+    """S2.8, S18.8: no one is there to ask, as for an upload read in the background: a sale
+    the file brings into a filed year is kept, and the book lists the move since filing."""
+    from test_filed_years import OFX as MISSED
+    from test_filed_years import World
+
+    try:
+        w = World(server)
+        w.state("filed")
+        before = w.gains()
+        jane = w.a.get("/ui/api/session").json()["user"]["id"]
+        cid = connection(server, jane)
+        aid = w.acct["Second"]["id"]
+        with server.db.tx(unscoped="test") as s:
+            s.get(Account, aid).connectionId = cid
+        body, ctype = _multipart(MISSED.encode(), {"connectionId": cid}, name="missed.ofx")
+        r = paired.call(
+            f"/connector/v1/accounts/{aid}/files", raw=body, headers={"Content-Type": ctype}
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["imported"]["added"] == 2
+        assert w.gains() - before == 300 and w.listed() == 300
+    finally:
+        clock.fix(None)
+
+
+def test_a_sealed_box_opens_only_whole_and_for_its_connection(server):
+    """S18.7.1, protocol §4.3: the box opens with the sealing key for the Connection it was
+    sealed for; one too short to be a box, or another Connection's, doesn't open, and the
+    Profile refuses as no sealed credential what can't be one, base64url or not."""
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    from moolakata.connector import sealed
+
+    key = X25519PrivateKey.generate()
+    box = sealed.seal(b"pw", key.public_key().public_bytes_raw(), "Conn_1")
+    assert sealed.looks_sealed(box) and sealed.open_box(box, key, "Conn_1") == b"pw"
+    with pytest.raises(InvalidTag):
+        sealed.open_box(box, key, "Conn_2")
+    short = keys.b64(b"\x00" * 59)
+    assert not sealed.looks_sealed(short)
+    with pytest.raises(ValueError, match="not a sealed box"):
+        sealed.open_box(short, key, "Conn_1")
+    jane = make_user(server, "jane")
+    c = sign_in(server, "jane")
+    for bad in ("é" * 100, keys.b64(b"\x00" * 59), "", box + "A" * 20000):
+        r = c.post(f"/ui/api/profile/connections/Conn_{jane.id}/credential", json={"sealed": bad})
+        assert r.status_code == 422 and r.json()["code"] == "sealed-invalid", bad[:20]
+        assert r.json()["errors"][0]["field"] == "sealed"

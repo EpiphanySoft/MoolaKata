@@ -205,7 +205,8 @@ owner pastes back is exchanged within seconds), `POST /connector/v1/report`.
 the time, the version and the address it came from (item 3 below), marks the connector locked,
 and answers `{"ok": true, "certificate": …}` and nothing more, whatever else the body says; the
 connector runs nothing and posts nothing until it is unlocked. **Unlocked**, the report is the
-action key's:
+action key's and says `"locked": false` in as many words; one under the action key without it,
+or with null or any other value, is taken as locked:
 
 ```json
 {
@@ -253,10 +254,12 @@ action key's:
    accounts whose sync names it, each with the formats MoolaKata takes for it; `sealed` is
    present while a credential waits (section 4.3), **the report said `locked: false`** (a
    locked connector has no sealing key to open it with) **and an admin confirmed the pairing**
-   (section 4.1); `removed` names Connections whose owners removed them (S18.6.4), and the
-   connector deletes their credentials and never reports them again. `confirmed` says whether
-   an admin confirmed the pairing, which the connector's page shows (S18.11.3). `certificate`,
-   while MoolaKata's certificate is its own, is its key's fingerprint (section 1.2).
+   (section 4.1); `removed` lists every Connection of the pairing that was removed or deleted
+   (S18.6.4), on every answer while the pairing lasts, however long the connector was locked:
+   it is how a connector learns of a removal, and it deletes their credentials and never
+   reports them again. `confirmed` says whether an admin confirmed the pairing, which the
+   connector's page shows (S18.11.3). `certificate`, while MoolaKata's certificate is its own,
+   is its key's fingerprint (section 1.2).
 3. MoolaKata records the report's time, so a connector silent for 15 minutes raises the alert
    of S18.5.2, and shows `locked` as S18.5.1 says. It records the address the report came from
    as well: the first is taken as the connector's; a report from another address is still
@@ -289,13 +292,14 @@ action key's:
    enter the credentials again*; a credential entered then is bound to the new host. No
    change to `settings` can therefore send a stored credential anywhere but where its owner
    entered it for.
-4. **A sign-in through the institution's page** (OAuth, as Schwab's): the driver calls
-   `sign-in` with `{address}`, the institution's sign-in address for this Connection, with a
-   random `state` in it; MoolaKata takes it only on the driver's own sign-in host (refusing
-   another with `address-invalid`) and shows it, with that host, to the owner under Profile ›
-   Connections. The owner opens it, signs in, and pastes the address they land on into the same
-   credential dialog, which seals it as in 4.3.1; the driver checks its `state`, reads the code
-   from it and completes the sign-in at its next report, within seconds (section 4.2).
+4. **A sign-in through the institution's page** (OAuth, as Schwab's): the driver calls `sign-in`
+   with `{address}`, the institution's sign-in address for this Connection, with a random
+   `state` in it; MoolaKata takes it only on the driver's own sign-in page and under 2000
+   characters, never cut to fit (refusing another with `address-invalid`), and shows it, with
+   that host, to the owner under Profile › Connections. The owner opens it, signs in, and pastes
+   the address they land on into the same credential dialog, which seals it as in 4.3.1; the
+   driver checks its `state`, reads the code from it and completes the sign-in at its next
+   report, within seconds (section 4.2).
 5. **Typed on the connector's host** (S18.7.2): `moolakata-connector connect <connection id>`
    shows the host the Connection's settings name, asks the admin to confirm it, asks for the
    credentials there and files them in the vault bound to that host; the connector must have
@@ -346,7 +350,7 @@ What each driver posts, and what its `settings` hold (S18.9):
 | Driver | Posts | Settings | Credentials (sealed, 4.3) | Size |
 |---|---|---|---|---|
 | `ofx-direct` | the OFX statement the institution's OFX server answers with, as it is | `url`, `org`, `fid`, `accountType` (`CHECKING`, `SAVINGS`, `CREDITCARD`, `INVESTMENT`), `accountId`, `bankId` (the routing number) for a bank account, and `days`, how many days back each run asks for (1 to 90, 45 when not set) | `{username, password}`, bound to the host of `url` when filed (4.3.3) | 🟢 144 |
-| `schwab` | positions, transactions and balances from the Trader API, written as an OFX investment statement, one file per account: options whole (opening or closing, contracts' shares, expiry, assignment, exercise), an order's legs one trade each, positions by kind; a transaction it can't write whole is named in the run's message (S18.9.2) | `appKey` | `{appSecret, landed}`: the app's secret and the address the owner landed on after signing in; the driver keeps the refresh token in the vault, and asks for a new sign-in when it has run out, after seven days. Bound to no host: the driver's is fixed | 🟢 378 |
+| `schwab` | positions, transactions and balances from the Trader API, written as an OFX investment statement, one file per account: options whole (opening or closing, contracts' shares, expiry, assignment, exercise), an order's legs one trade each, positions by kind; a transaction or position it can't write whole is named in the run's message (S18.9.2) | `appKey` | `{appSecret, landed}`: the app's secret and the address the owner landed on after signing in; the driver keeps the refresh token in the vault, and asks for a new sign-in when it has run out, after seven days. Bound to no host: the driver's is fixed | 🟢 397 |
 
 **Size** is the driver's lines of code, leaving out blank lines, comments and docstrings, with
 its colour (S18.1.2.1): 🟢 under 1,000, 🟡 1,000 to 1,999, 🔴 2,000 or more, a driver to read
@@ -381,6 +385,7 @@ which it treats as a failed call (`answer-unsigned`).
 | `status-key` | a call the status key may not make: only a report and `unpaired` are its |
 | `keys-unsigned` | at pairing, the status and action keys don't sign each other, or are one key |
 | `sealing-unsigned` | at pairing, the sealing key isn't signed by the action key |
+| `keys-invalid` | at pairing, the sealing or status key is missing, isn't base64url, or isn't 32 bytes |
 | `not-confirmed` | an admin has not yet confirmed the pairing (S18.4.2); the file is kept for a later run |
 | `code-used` | the pairing code was used, expired or withdrawn |
 | `protocol-unsupported` | the call's protocol isn't one this server answers |
@@ -389,7 +394,7 @@ which it treats as a failed call (`answer-unsigned`).
 | `file-refused` | the file's content isn't a type MoolaKata imports, or the reader can't read it (its message says why) |
 | `limit` | the owner's upload limit; `Retry-After` says when to try again. Also the 60 calls a minute of section 3.4, counted only once the paired connector's signature checks; a call that fails its checks counts against its address instead (S13.7.5.4), and one from an address past that is refused unsigned, before it is checked |
 | `not-found` | (404) the Connection or account doesn't exist, or isn't this connector's |
-| `address-invalid` | a sign-in address that isn't on the driver's own sign-in host |
+| `address-invalid` | a sign-in address that isn't https on the driver's own sign-in page, or is 2000 characters or more |
 | `too-large` | (413) a file over Settings › Imports' size (S16.8), signed; unsigned, a body past the hard limit (1 MB of JSON, that size and the form around it), refused before it is read |
 | `uploads-in-flight` | (429, unsigned) more uploads are arriving at once than MoolaKata holds (S13.7.6); the file waits for a later round |
 | `server-error` | (500) MoolaKata failed on the call; it logged why. The file waits for a later round |
