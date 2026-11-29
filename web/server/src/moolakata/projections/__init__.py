@@ -9,17 +9,18 @@ import math
 import re
 from dataclasses import dataclass, field
 from decimal import Context, Decimal
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import access, clock, valuation
 from ..ledger import types as atypes
+from ..said import Said, said
 from ..store import scoping
 from ..store.entities.accounts import Account, Instrument
 from ..store.entities.projections import Projection
 from ..store.entities.sharing import Portfolio
-from ..store.entities.users import User
 from ..store.repos import ledger as repo
 from . import assumptions, bitcoin, engine, taxtables
 
@@ -115,7 +116,7 @@ def built_on(s: Session, user_id: str, spec: dict) -> BuiltOn:
             amount,
             {k: v / total for k, v in mix.items()},
             [],
-            f"a typed {amount:,.0f}",
+            "an amount typed",
             (amount * crypto).quantize(Decimal("0.01")),
         )
     accounts, label = _accounts(s, user_id, spec)
@@ -242,23 +243,87 @@ def btc_history(s: Session) -> list[tuple[dt.date, Decimal]]:
     return valuation.market_points(s, [inst.id], GENESIS, clock.today())[inst.id]
 
 
-def people_of(s: Session, owner: User, inputs: dict) -> list[dict]:
-    """Retirement's people: those listed, else the owner (and their spouse for a couple)."""
-    from .. import people as household
+class Unready(Exception):
+    """What keeps a projection from being worked out: a person it names gone, or without a
+    birth year (R3.11, S10.10). Each is a field and why, refused at Save and said in place of
+    its figures until then; nothing stands in for it."""
 
-    born = household.birth_year(s, owner.id)
-    out = []
-    for p in inputs.get("people") or []:
-        out.append(
-            {
-                "name": p.get("name") or "",
-                "birthYear": int(p.get("birthYear") or born or 1980),
-                "retireAge": int(p.get("retireAge") or 65),
-            }
-        )
-    if not out:
-        out.append({"name": owner.displayName, "birthYear": born or 1980, "retireAge": 65})
+    def __init__(self, errors: list[dict]):
+        super().__init__(errors)
+        self.errors = errors
+
+
+def person_row(s: Session, ident) -> Any:
+    """A household person a projection names, read live, seen by the reader or not (as a
+    beneficiary is): their id, name and birth year, and whether they are a user here."""
+    from ..store.entities.education import Person
+    from ..store.entities.users import User
+
+    if not isinstance(ident, str):
+        return None
+    q = (
+        select(Person.id, Person.name, Person.birthYear, User.id.label("userId"))
+        .outerjoin(User, User.personId == Person.id)
+        .where(Person.id == ident, Person.deletedAt.is_(None))
+    )
+    return s.execute(scoping.unscoped(q, "a projection's person, for their age")).first()
+
+
+def no_birth_year(row) -> str:
+    """Why a person's age can't be worked out: where their birth year is set."""
+    where = "in their Profile" if row.userId else "on Gifts › People"
+    return f"{row.name}'s birth year isn't set: it is set {where}."
+
+
+def people_of(s: Session, inputs: dict) -> list[dict]:
+    """Retirement's people, each the household person it names, their name and birth year
+    read now (S6.2.1, S10.10), with the retirement age typed for them. A person gone or
+    without a birth year is Unready, never stood in for."""
+    out, errors = [], []
+    for i, p in enumerate(inputs.get("people") or []):
+        row = person_row(s, p.get("personId"))
+        if row is None:
+            errors.append(
+                {"field": f"inputs.people.{i}.personId", "message": "Choose who this is."}
+            )
+        elif row.birthYear is None:
+            errors.append({"field": f"inputs.people.{i}.birthYear", "message": no_birth_year(row)})
+        else:
+            out.append({"personId": row.id, "name": row.name, "birthYear": row.birthYear,
+                        "retireAge": int(p["retireAge"])})  # fmt: skip
+    if errors or not out:
+        raise Unready(errors or [{"field": "inputs.people", "message": "One person, or a couple."}])
     return out
+
+
+def _until(until, default: int, part: float, today: dt.date, born: int | None) -> tuple[int, float]:
+    """The years contributions are made and the share of the last one saved (S6.1.2): by
+    default up to retirement, school's start or the target date (`default`, `part`); or earlier,
+    to the year a person reaches an age (`born` their birth year), as their retirement would,
+    or to a date, part of its year counting. Never past the default."""
+    if isinstance(until, dict) and "age" in until and born is not None:
+        mine = (max(0, born + int(until["age"]) - today.year - 1), 1.0)
+    elif isinstance(until, dict) and "date" in until:
+        span = max((dt.date.fromisoformat(until["date"]) - today).days, 0) / 365.25
+        years = math.ceil(span)
+        mine = (years, span - (years - 1) if years else 1.0)
+    else:
+        return default, part
+    # The earlier of the two: fewer years, or as many with less of the last one saved.
+    return min((default, part), mine)
+
+
+def _birth_year(s: Session, inputs: dict) -> int | None:
+    """The birth year of the household person a savings target's saving stops at the age of
+    (S6.1.2), seen by the reader or not, as a beneficiary's is."""
+    from ..store.entities.education import Person
+
+    until = inputs.get("until")
+    ident = until.get("personId") if isinstance(until, dict) else None
+    if not isinstance(ident, str):
+        return None
+    q = select(Person.birthYear).where(Person.id == ident)
+    return s.execute(scoping.unscoped(q, "a savings target's person, for their age")).scalar()
 
 
 @dataclass
@@ -324,11 +389,10 @@ def prepare(s: Session, p: Projection, viewer: str) -> Prepared:
     """The model's plan from the projection's inputs, its owner's assumptions and what it is
     built on today."""
     inputs = json.loads(p.inputs or "{}")
-    owner = s.get(User, p.ownerId)
     figures = assumptions.load(s, p.ownerId)
+    # Only the classes the assumptions hold: a save refuses any other (S6.3).
     for k, v in (inputs.get("overrides") or {}).get("classes", {}).items():
-        if k in figures["classes"]:
-            figures["classes"][k].update(v)
+        figures["classes"][k].update(v)
     for k in ("inflation",):
         if (inputs.get("overrides") or {}).get(k) is not None:
             figures[k] = inputs["overrides"][k]
@@ -343,7 +407,7 @@ def prepare(s: Session, p: Projection, viewer: str) -> Prepared:
     # each given: a blank is refused at its field, never read as 0 or a default (R3.11).
     growth = 0.0
     if p.goal == "retirement":
-        people = people_of(s, owner, inputs)
+        people = people_of(s, inputs)
         contribution = float(inputs["contribution"]["amount"])
         growth = float(inputs["contribution"]["growth"]) / 100
         horizon = int(inputs["horizonAge"])
@@ -353,7 +417,15 @@ def prepare(s: Session, p: Projection, viewer: str) -> Prepared:
         # withdrawals start then.
         retire_year = max(x["birthYear"] + x["retireAge"] for x in people)
         retire_index = max(1, retire_year - year)
-        contribute_years = retire_index - 1 if retire_index > 1 else 0
+        until = inputs.get("until")
+        whose = until.get("person", 0) if isinstance(until, dict) else 0
+        contribute_years, contribute_part = _until(
+            until,
+            retire_index - 1 if retire_index > 1 else 0,
+            1.0,
+            today,
+            people[min(int(whose), len(people) - 1)]["birthYear"],
+        )
         income = []
         for item in inputs.get("income") or []:
             who = people[min(int(item.get("person", 0)), len(people) - 1)]
@@ -375,8 +447,9 @@ def prepare(s: Session, p: Projection, viewer: str) -> Prepared:
             target_index, start_part = MAX_YEARS - school["years"], 1.0
         years = target_index + school["years"]
         contribution = float(inputs["monthly"]) * 12
-        contribute_years = target_index
-        contribute_part = start_part
+        contribute_years, contribute_part = _until(
+            inputs.get("until"), target_index, start_part, today, school["birthYear"]
+        )
         income = []
         withdrawal = {
             "method": "costs",
@@ -387,14 +460,20 @@ def prepare(s: Session, p: Projection, viewer: str) -> Prepared:
         retire_index = target_index
         last_part = 1.0
     else:
-        target_date = dt.date.fromisoformat(inputs.get("date") or f"{year + 3}-01-01")
+        target_date = dt.date.fromisoformat(inputs["date"])  # given: a save refuses none (R3.11)
         span = max((target_date - today).days, 1) / 365.25
         target_index = max(1, math.ceil(span))
         # The last year counts only up to the date: 1.6 years is a year and 0.6 of one.
         last_part = span - (target_index - 1)
         years = target_index + 1
         contribution = float(inputs["monthly"]) * 12
-        contribute_years = target_index
+        contribute_years, contribute_part = _until(
+            inputs.get("until"), target_index, last_part, today, _birth_year(s, inputs)
+        )
+        # The date's own year counts only its part already: what is saved of it is the share
+        # of that part.
+        if contribute_years == target_index:
+            contribute_part /= last_part
         income, withdrawal = [], {}
     if p.goal in ("retirement", "education"):
         last_part = 1.0
@@ -403,11 +482,11 @@ def prepare(s: Session, p: Projection, viewer: str) -> Prepared:
     crypto_path = None
     # With no price, the crypto assumption grows the bitcoin as it does other coins.
     if model not in ("assumption", None) and base.bitcoin > 0 and btc_now is not None:
+        # A model other than "your assumption", which a save checks is one, has a path.
         prices = bitcoin.median_path(
             model, taxtables.figures(s, year), btc_now, list(range(year, year + years))
         )
-        if prices:
-            crypto_path = engine.growth_by_year(prices)
+        crypto_path = engine.growth_by_year(prices)
     c = figures["classes"]
     plan = engine.Plan(
         start=float(base.value),
@@ -437,8 +516,12 @@ def prepare(s: Session, p: Projection, viewer: str) -> Prepared:
 
 
 def compute(s: Session, p: Projection, viewer: str) -> dict:
-    """The fan, the answer and the assumptions in full (S6.9)."""
-    prep = prepare(s, p, viewer)
+    """The fan, the answer and the assumptions in full (S6.9); or, while it can't be worked
+    out, why (`unready`), with no answer and no figures."""
+    try:
+        prep = prepare(s, p, viewer)
+    except Unready as u:
+        return {"unready": u.errors, "answer": None, "builtOnLabel": base_of(s, p, viewer).label}
     plan = prep.plan
     result = engine.run(plan)
     inputs = json.loads(p.inputs or "{}")
@@ -490,7 +573,7 @@ def compute(s: Session, p: Projection, viewer: str) -> dict:
     elif p.goal == "education":
         out["answer"] = _education_answer(s, p, prep, result, inputs)
     else:
-        target = float(inputs.get("target", 0) or 0)
+        target = float(inputs["target"])  # given: a save refuses none (R3.11)
         idx = prep.target_index
         chance = float((result.at[:, idx] >= target).mean()) if target else 1.0
         yearly = engine.needed_saving(plan, target, idx)  # no target: none needed, 0
@@ -500,6 +583,8 @@ def compute(s: Session, p: Projection, viewer: str) -> dict:
             "chance": chance,
             "target": _cents(target),
             "date": inputs.get("date"),
+            # The median by the date, which Compare sets beside another's (S6.6).
+            "atTarget": _cents(result.percentiles[50][idx]),
             "monthly": _cents(float(inputs["monthly"])),
             "neededMonthly": _cents(needed),
         }
@@ -526,15 +611,10 @@ def education_school(s: Session, inputs: dict, year: int) -> dict:
     average)."""
     from ..store.entities.education import Person
 
-    who = inputs.get("beneficiary") or {}
-    name, birth = "the beneficiary", None
-    if who.get("kind") == "person":
-        # The person it names, seen by the reader or not: their name shown, their birth year
-        # used for when school starts (R3.14).
-        q = select(Person.name, Person.birthYear).where(Person.id == (who.get("id") or ""))
-        row = s.execute(scoping.unscoped(q, "an education projection's beneficiary")).first()
-        if row is not None:
-            name, birth = row.name, row.birthYear
+    # The person it names, a save checked, seen by the reader or not: their name shown, their
+    # birth year used for when school starts (R3.14). A person is only ever soft-deleted.
+    q = select(Person.name, Person.birthYear).where(Person.id == inputs["beneficiary"]["id"])
+    name, birth = s.execute(scoping.unscoped(q, "an education projection's beneficiary")).one()
     start_age = int(inputs.get("startAge") or 18)
     first = int(inputs.get("firstYear") or 0) or ((birth or year - 10) + start_age)
     basis = inputs.get("costBasis") or "public"
@@ -595,12 +675,23 @@ def _education_answer(s: Session, p: Projection, prep: Prepared, result, inputs:
     }
 
 
-def headline(p: Projection, answer: dict) -> str:
+def headline(p: Projection, result: dict) -> Said:
+    answer = result.get("answer")
+    if answer is None:
+        # Why it can't be worked out names no amount: its words as they are.
+        return Said(result["unready"][0]["message"])
     if answer["kind"] == "education":
-        return f"{answer['funded']:.0f}% funded for {answer['name']}'s {answer['years']} years"
+        return said(
+            f"{answer['funded']:.0f}% funded for {answer['name']}'s {answer['years']} years"
+        )
     if answer["kind"] == "retirement":
-        return f"{answer['chance'] * 100:.0f}% chance the money lasts to {answer['horizonAge']}"
-    return f"{answer['chance'] * 100:.0f}% chance of {answer['target']:,.0f} by {answer['date']}"
+        return said(
+            f"{answer['chance'] * 100:.0f}% chance the money lasts to {answer['horizonAge']}"
+        )
+    return said(
+        f"{answer['chance'] * 100:.0f}% chance of {{0:0}} by {answer['date']}",
+        Decimal(str(answer["target"])),
+    )
 
 
 # ---------- active projections and tracking (S6.7) ----------
@@ -611,10 +702,8 @@ def subject(p: Projection) -> str:
     each (S6.7.1). A savings target is the accounts it is built on, which `replaces` reads."""
     inputs = json.loads(p.inputs or "{}")
     if p.goal == "retirement":
-        people = sorted(
-            str(x.get("birthYear")) + (x.get("name") or "").lower()
-            for x in (inputs.get("people") or [{"name": p.ownerId}])
-        )
+        # The household people it names (S6.2.1), whatever order they are listed in.
+        people = sorted(str(x.get("personId")) for x in inputs.get("people") or [])
         return f"{p.ownerId}:retirement:{'|'.join(people)}"
     who = inputs.get("beneficiary") or {}
     return f"{p.ownerId}:education:{who.get('kind')}:{who.get('id')}"
@@ -689,7 +778,6 @@ def _tracking(s: Session, p: Projection, viewer: str, upto: dt.date | None) -> d
     spec = json.loads(p.builtOn)
     start = p.baselineAt.date()
     today = upto or clock.today()
-    points: list[tuple[dt.date, Decimal]] = []
     untracked = {"status": "untracked", "points": [], "baseline": base, "since": start.isoformat()}
     if spec.get("kind", "typed") == "typed":
         return untracked
@@ -711,27 +799,28 @@ def _tracking(s: Session, p: Projection, viewer: str, upto: dt.date | None) -> d
             totals[day] = totals.get(day, Decimal(0)) + value
             if seen is not None and a.id in seen:
                 theirs[day] = theirs.get(day, Decimal(0)) + value
-    # The actual balances stay exact (S6.9); the band is the model's, to the cent.
-    for day in sorted(totals):
-        if day >= start:
-            points.append((day, totals[day]))
-    status = "on track"
+    # The actual balances stay exact (S6.9); the band is the model's, to the cent. Each series
+    # starts on the baseline's day, so every point is its day or later.
+    points = sorted(totals.items())
+    if not points:
+        # Built on what a projection leaves out alone (a loan): no balance to track it
+        # against, untracked as a typed amount is (S6.7.3, S6.4.2.2).
+        return untracked
     # The baseline grows from the balance the day it was set; prices that arrive later that
     # day move the start, so the band is anchored on the first actual balance.
     first = Decimal(repr(base["p50"][0])) if base["p50"] else Decimal(0)
-    scale = points[0][1] / first if points and first > 0 and points[0][1] > 0 else Decimal(1)
+    scale = points[0][1] / first if first > 0 and points[0][1] > 0 else Decimal(1)
     band = []
     for d, _ in points:
         lo, mid, hi = widened(*(Decimal(repr(v)) * scale for v in _on_baseline(base, start, d)))
         band.append((d, lo.quantize(CENTS), mid.quantize(CENTS), hi.quantize(CENTS)))
-    if points:
-        _, lo, _, hi = band[-1]
-        value = points[-1][1]
-        status = "behind" if value < lo else "ahead" if value > hi else "on track"
+    _, lo, _, hi = band[-1]
+    value = points[-1][1]
+    status = "behind" if value < lo else "ahead" if value > hi else "on track"
     if seen is not None and len(seen) < len(on.accounts):
         return {
             "status": status,
-            "points": [(d.isoformat(), theirs[d]) for d in sorted(theirs) if d >= start],
+            "points": [(d.isoformat(), theirs[d]) for d in sorted(theirs)],
             "band": [],
             "baseline": base,
             "since": start.isoformat(),

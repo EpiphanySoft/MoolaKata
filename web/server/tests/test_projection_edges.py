@@ -1,6 +1,8 @@
 """Projections at their edges (requirements S6): each input refused at its field (R3.11,
 S13.8.3), never an error out of the model."""
 
+import itertools
+import json
 from decimal import Decimal
 
 import pytest
@@ -45,7 +47,7 @@ def test_a_typed_amount_of_nothing_its_most_or_a_decimal_is_taken(jane):
         assert r.status_code == 200, r.text
 
 
-RETIRE = {"people": [{"name": "Jane", "birthYear": 1979, "retireAge": 62}],
+RETIRE = {"people": [{"personId": "@me", "retireAge": 62}],
           "income": [{"label": "Pension", "person": 0, "fromAge": 67, "monthly": 900}],
           "contribution": {"amount": 30000, "growth": 3}, "horizonAge": 95,
           "fees": 0.1}  # fmt: skip
@@ -55,9 +57,22 @@ TYPED = {"kind": "typed", "amount": 500000, "allocation": {"usStocks": 60, "bond
 SPENT = {"monthly": 0, "fees": 0.1}  # a goal saving nothing more, at the usual fees
 
 
+def _named(c, inputs: dict) -> dict:
+    """The inputs with their people named: @me the signed-in user's person, @jim a person
+    born in 1980, @john one with no birth year, each made when first asked for."""
+    text = json.dumps(inputs)
+    if '"@me"' in text:
+        text = text.replace('"@me"', json.dumps(c.get("/ui/api/profile").json()["personId"]))
+    for key, name, born in (("@jim", "Jim", 1980), ("@john", "John", None)):
+        if f'"{key}"' in text:
+            body = {"name": name, "sex": "male"} | ({"birthYear": born} if born else {})
+            text = text.replace(f'"{key}"', json.dumps(made(make(c, "Persn", **body))["id"]))
+    return json.loads(text)
+
+
 def _retire(c, built=TYPED, **inputs):
     return make(c, "Prjct", name="Retire", goal="retirement", builtOn=built,
-                inputs={**RETIRE, **inputs})  # fmt: skip
+                inputs=_named(c, {**RETIRE, **inputs}))  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -87,7 +102,26 @@ def _retire(c, built=TYPED, **inputs):
         ({"income": [{**PENSION, "label": 5}]}, "income.0.label"),
         ({"income": ["pension"]}, "income.0"),
         ({"people": ["Jane"]}, "people.0"),
-        ({"people": [{"name": 5, "birthYear": 1979}]}, "people.0.name"),
+        ({"people": [{"personId": "@me", "retireAge": 62, "birthYear": 1979}]}, "people.0"),
+        ({"people": [{"retireAge": 62}]}, "people.0.personId"),
+        ({"people": [{"personId": 5, "retireAge": 62}]}, "people.0.personId"),
+        ({"people": [{"personId": "Persn_gone", "retireAge": 62}]}, "people.0.personId"),
+        ({"people": [{"personId": "@me", "retireAge": 62}] * 2}, "people.1.personId"),
+        ({"people": [{"personId": "@john", "retireAge": 62}]}, "people.0.birthYear"),
+        ({"people": [{"personId": "@me"}]}, "people.0.retireAge"),
+        ({"people": []}, "people"),
+        ({"people": None}, "people"),
+        ({"people": [{"personId": "@me", "retireAge": None}]}, "people.0.retireAge"),
+        ({"until": "soon"}, "until"),
+        ({"until": {}}, "until"),
+        ({"until": {"age": 55, "date": "2030-01-01"}}, "until"),
+        ({"until": {"age": 55}}, "until.person"),
+        ({"until": {"age": 55, "person": 1}}, "until.person"),
+        ({"until": {"age": 55, "person": True}}, "until.person"),
+        ({"until": {"age": None, "person": 0}}, "until.age"),
+        ({"until": {"age": 55.5, "person": 0}}, "until.age"),
+        ({"until": {"age": 63, "person": 0}}, "until.age"),
+        ({"until": {"date": "2041-01-01"}}, "until.date"),
         ({"contribution": None}, "contribution"),
         ({"contribution": 3000}, "contribution"),
         ({"runs": None}, "runs"),
@@ -98,6 +132,265 @@ def test_every_input_the_model_reads_is_checked_at_its_field(jane, inputs, field
     """S13.8.3, R3.11: an input the model reads that isn't of its kind and range is refused
     at its field, never a server error."""
     refused(_retire(jane, **inputs), f"inputs.{field}")
+
+
+def test_a_person_without_a_birth_year_is_refused_by_name(jane):
+    """S6.2.1, S10.10, R3.11: a person's birth year is theirs; one not set is refused, named,
+    never taken from another's."""
+    r = _retire(jane, people=[{"personId": "@me", "retireAge": 62},
+                              {"personId": "@john", "retireAge": 62}])  # fmt: skip
+    refused(r, "inputs.people.1.birthYear")
+    assert r.json()["errors"][0]["message"] == (
+        "John's birth year isn't set: it is set on Gifts › People."
+    )
+
+
+def test_a_person_it_names_no_longer_is_said_in_place_of_its_figures(server, jane):
+    """S6.2.1, R3.11: an entry naming nobody, as an earlier version's left one matching no
+    person, isn't worked out: it says to choose who it is, as its headline too, and is
+    refused at Save until chosen."""
+    from moolakata.store.entities.projections import Projection
+
+    p = made(_retire(jane))
+    with server.db.tx(unscoped="test: an entry naming nobody") as s:
+        row = s.get(Projection, p["id"])
+        row.inputs = json.dumps({**json.loads(row.inputs), "people": [{"retireAge": 62}]})
+    got = jane.get(f"/ui/api/projections/{p['id']}").json()
+    said = [{"field": "inputs.people.0.personId", "message": "Choose who this is."}]
+    assert got["result"]["unready"] == said and got["headline"] == "Choose who this is."
+    row = next(x for x in jane.get("/ui/api/projections").json()["items"] if x["id"] == p["id"])
+    assert row["headline"] == "Choose who this is."
+    refused(change(jane, "Prjct", got, name="Retire again"), "inputs.people.0.personId")
+
+
+def test_a_savings_target_on_a_loan_alone_has_nothing_to_track(jane):
+    """S6.7.3, S6.4.2.2: a projection leaves a loan out of its start and its tracking alike;
+    built on a loan alone, there is no balance to track it against: untracked, never on track
+    with nothing drawn."""
+    from test_accounts import new_account
+
+    loan = new_account(jane, name="Mortgage", type="mortgage")
+    p = _saving(jane, "Pay it down", {"kind": "accounts", "ids": [loan["id"]]})
+    assert jane.post(f"/ui/api/projections/{p['id']}/activate").status_code == 200
+    track = jane.get(f"/ui/api/projections/{p['id']}").json()["tracking"]
+    assert track["status"] == "untracked" and track["points"] == []
+
+
+def test_a_retirement_reads_its_peoples_birth_years_live(jane):
+    """S6.2.1, S10.10: a projection names its people; their birth years are read from them
+    each time, so one changed shows in its ages without editing it, and one cleared leaves it
+    unworked, saying why, until set again."""
+    from edits import change, saved
+
+    p = made(_retire(jane, people=[{"personId": "@jim", "retireAge": 62}]))
+    jim = jane.get(f"/ui/api/persons/{p['inputs']['people'][0]['personId']}").json()
+    assert p["result"]["answer"]["people"][0]["birthYear"] == 1980
+    assert p["result"]["answer"]["retireYear"] == 2042
+    jim = saved(change(jane, "Persn", jim, birthYear=1983))
+    now = jane.get(f"/ui/api/projections/{p['id']}").json()
+    assert now["inputs"] == p["inputs"], "nothing in it changed"
+    assert now["result"]["answer"]["people"][0]["birthYear"] == 1983
+    assert now["result"]["answer"]["retireYear"] == 2045
+    saved(change(jane, "Persn", jim, birthYear=None))
+    now = jane.get(f"/ui/api/projections/{p['id']}").json()
+    words = "Jim's birth year isn't set: it is set on Gifts › People."
+    assert now["result"]["unready"] == [{"field": "inputs.people.0.birthYear", "message": words}]
+    assert now["result"]["answer"] is None and now["headline"] == words
+    r = jane.post(f"/ui/api/projections/{p['id']}/activate")
+    refused(r, "inputs.people.0.birthYear")
+
+
+@pytest.mark.parametrize(
+    ("goal", "inputs", "field", "words"),
+    [
+        ("savings", {"until": {"age": 50}}, "inputs.until.personId", "Choose a person."),
+        ("savings", {"until": {"age": 50, "person": 0}}, "inputs.until", "An age or a date."),
+        ("savings", {"until": {"age": 50, "personId": "Prsn_none"}}, "inputs.until.personId",
+         "Choose a person."),
+        ("savings", {"until": {"date": "2030-01-01"}}, "inputs.until.date",
+         "Before the target date."),
+        ("education", {"until": {"age": 18}}, "inputs.until.age", "Before school starts."),
+        ("education", {"until": {"date": "2045-09-01"}}, "inputs.until.date",
+         "Before school starts."),
+        ("education", {"until": {"age": 10, "person": 0}}, "inputs.until", "An age or a date."),
+    ],
+)  # fmt: skip
+def test_saving_stops_before_its_goal_never_after(jane, goal, inputs, field, words):
+    """S6.1.2: an education goal's saving stops when school starts or earlier, at the
+    beneficiary's age or on a date; a savings target's on or before its date, on a date."""
+    if goal == "savings":
+        r = make(jane, "Prjct", name="Car", goal="savings", builtOn=TYPED,
+                 inputs={"target": 1000, "date": "2030-01-01", **SPENT, **inputs})  # fmt: skip
+    else:
+        gift = made(make(jane, "GfPln", name="Lisa Doe", sex="female", birthYear=2027 - 18))
+        who = {"kind": "person", "id": gift["personId"]}
+        r = make(jane, "Prjct", name="College", goal="education", builtOn=TYPED,
+                 inputs={"beneficiary": who, **SPENT, **inputs})  # fmt: skip
+    refused(r, field)
+    assert r.json()["errors"][0]["message"] == words
+
+
+def test_a_savings_target_saves_until_a_household_persons_age(jane):
+    """S6.1.2: a savings target's saving stops by its date, or earlier at a household
+    person's age, the year they reach it; their birth year is needed, and the age must come
+    before the date."""
+    lisa = made(make(jane, "GfPln", name="Lisa Doe", sex="female", birthYear=2018))["personId"]
+    sam = made(make(jane, "GfPln", name="Sam Roe", sex="male"))["personId"]
+    cash = {"kind": "typed", "amount": 1000, "allocation": {"cash": 100}}
+    target = {"target": 50000, "date": "2030-06-01", "monthly": 500, "fees": 0.1}
+
+    def car(until):
+        return make(jane, "Prjct", name="Car", goal="savings", builtOn=cash,
+                    inputs={**target, "until": until})  # fmt: skip
+
+    r = car({"age": 13, "personId": lisa})
+    refused(r, "inputs.until.age")
+    assert r.json()["errors"][0]["message"] == "Before the target date."
+    r = car({"age": 10, "personId": sam})
+    refused(r, "inputs.until.personId")
+    assert r.json()["errors"][0]["message"] == (
+        "Sam Roe's birth year isn't set: choose a date, or set it."
+    )
+    full = _median(jane, "savings", target, cash)
+    # Lisa is 10 in 2028: nothing goes in from then.
+    early = _median(jane, "savings", {**target, "until": {"age": 10, "personId": lisa}}, cash)
+    assert early[2027 - 2026] == full[2027 - 2026] and early[-1] < full[-1]
+
+
+def test_an_until_date_is_a_date_in_the_future(jane):
+    for until, code in (({"date": ""}, "date-invalid"), ({"date": 2030}, "date-invalid"),
+                        ({"date": "2026-10-13"}, "date-past")):  # fmt: skip
+        refused(_retire(jane, until=until), "inputs.until.date", code)
+    r = _retire(jane, until={"date": "2200-01-01"})
+    refused(r, "inputs.until.date", "date-invalid")
+    assert r.json()["errors"][0]["message"] == "A date within 100 years."
+
+
+@pytest.mark.parametrize(
+    ("goal", "key"),
+    [("savings", "targetDate"), ("retirement", "date"), ("retirement", "monthly"),
+     ("savings", "people"), ("savings", "beneficiary"), ("education", "horizonAge"),
+     ("education", "target"), ("retirement", "nonsense")],
+)  # fmt: skip
+def test_an_input_no_goal_reads_is_refused_at_its_field(jane, goal, key):
+    """The API's convention (extra fields refused): a key the projection's goal type doesn't
+    read, unknown or another goal's, is refused at its field, never kept unread."""
+    given = {
+        "retirement": RETIRE,
+        "savings": {"target": 1000, "date": "2030-01-01", **SPENT},
+        "education": SPENT,
+    }[goal]
+    inputs = _named(jane, {**given, key: "2030-01-01"})
+    if goal == "education":
+        inputs["beneficiary"] = {"kind": "person",
+                                 "id": jane.get("/ui/api/profile").json()["personId"]}  # fmt: skip
+    r = make(jane, "Prjct", name="Extra", goal=goal, builtOn=TYPED, inputs=inputs)
+    assert r.status_code == 422, r.text
+    extra = [e for e in r.json()["errors"] if e["field"] == f"inputs.{key}"]
+    assert extra and extra[0]["code"] == "invalid-extra-forbidden"
+    assert extra[0]["message"] == "Extra inputs are not permitted"
+
+
+def test_a_retirement_age_is_whole_years(jane):
+    """R3.11: a retirement age is a whole number of years, never one cut down to it."""
+    r = _retire(jane, people=[{"personId": "@me", "retireAge": 62.5}])
+    refused(r, "inputs.people.0.retireAge")
+    assert r.json()["errors"][0]["message"] == "A whole number of years."
+
+
+@pytest.mark.parametrize(
+    ("inputs", "field", "code", "words"),
+    [
+        ({"target": 1000}, "inputs.date", "date-invalid", "A date."),
+        ({"date": "2030-01-01"}, "inputs.target", "input-invalid", "Zero or more."),
+        ({"target": 1000, "date": "someday", "until": {"date": "2029-01-01"}}, "inputs.date",
+         "date-invalid", "A date."),
+    ],
+)  # fmt: skip
+def test_a_savings_target_is_an_amount_by_a_date_given(jane, inputs, field, code, words):
+    """S6.2.3, R3.11: a savings target's amount and date are each given, never read as 0 or
+    three years on; a target date that isn't one is refused at it, and an end of saving
+    against it waits for it."""
+    r = make(jane, "Prjct", name="Car", goal="savings", builtOn=TYPED,
+             inputs={**SPENT, **inputs})  # fmt: skip
+    refused(r, field, code)
+    assert r.json()["errors"][0]["message"] == words
+
+
+def test_an_education_goal_saving_to_an_age_needs_their_birth_year(jane):
+    """S6.1.2, R3.11: an age is reached in a year only a birth year gives: for a beneficiary
+    without one it is refused, naming them, never read from a stand-in."""
+    kid = made(make(jane, "Persn", name="Kid Doe", sex="female"))
+    r = make(jane, "Prjct", name="College", goal="education", builtOn=TYPED,
+             inputs={"beneficiary": {"kind": "person", "id": kid["id"]}, **SPENT,
+                     "until": {"age": 10}})  # fmt: skip
+    refused(r, "inputs.until.age")
+    assert r.json()["errors"][0]["message"] == "Kid Doe's birth year isn't set: choose a date."
+
+
+def test_an_education_goal_saves_until_a_date_before_school(jane):
+    """S6.1.2: a date before school starts ends the saving; it is kept."""
+    gift = made(make(jane, "GfPln", name="Lisa Doe", sex="female", birthYear=2018))
+    who = {"kind": "person", "id": gift["personId"]}
+    until = {"date": "2030-01-01"}
+    p = made(make(jane, "Prjct", name="College", goal="education", builtOn=TYPED,
+                  inputs={"beneficiary": who, **SPENT, "until": until}))  # fmt: skip
+    assert p["inputs"]["until"] == {"date": "2030-01-01"}
+
+
+# Cash at a return with no swing: every run alike, whatever the seed, so two projections'
+# medians compare exactly.
+STILL = {"overrides": {"classes": {"cash": {"volatility": 0}}}}
+
+
+def _median(c, goal, inputs, built=TYPED):
+    r = made(
+        make(
+            c,
+            "Prjct",
+            name="Until",
+            goal=goal,
+            builtOn=built,
+            inputs=_named(c, {**inputs, **STILL}),
+        )
+    )
+    return [float(v) for v in r["result"]["percentiles"]["50"]]
+
+
+def test_contributions_stop_at_their_end(jane):
+    """S6.1.2, S6.4.2.1: contributions go on until retirement, school's start or the target
+    date, or stop earlier, at an age (the year it is reached) or on a date (part of its year
+    counting); an end at the default is the default."""
+    cash = {"kind": "typed", "amount": 1000, "allocation": {"cash": 100}}
+    plain = {**RETIRE, "withdrawal": {"method": "fixed", "amount": 0}, "income": []}
+    full = _median(jane, "retirement", plain, cash)
+    # Jane, born 1979, retires at 62 in 2041: stopping at 62 is retiring's own end.
+    assert _median(jane, "retirement", {**plain, "until": {"age": 62, "person": 0}}, cash) == full
+    early = _median(jane, "retirement", {**plain, "until": {"age": 55, "person": 0}}, cash)
+    assert early[2033 - 2026] == full[2033 - 2026] and early[2034 - 2026] < full[2034 - 2026]
+    # From 55 (2034) on, nothing more goes in: the balance only grows.
+    grown = [b / a for a, b in itertools.pairwise(early[8:16])]
+    assert max(grown) - min(grown) < 1e-6, "the same growth each year, to the cent"
+    dated = _median(jane, "retirement", {**plain, "until": {"date": "2034-07-01"}}, cash)
+    assert early[-1] < dated[-1] < full[-1], "half of 2034's saving counts"
+    target = {"target": 50000, "date": "2030-01-01", "monthly": 500, "fees": 0.1}
+    full = _median(jane, "savings", target, cash)
+    half = _median(jane, "savings", {**target, "until": {"date": "2028-01-01"}}, cash)
+    assert half[-1] < full[-1]
+    # A day before the date: almost all of its last part of a year saved.
+    nearly = _median(jane, "savings", {**target, "until": {"date": "2029-12-31"}}, cash)
+    assert half[-1] < nearly[-1] < full[-1] and nearly[-1] > full[-1] - 50
+
+
+def test_an_education_goal_saves_until_the_age_given(jane):
+    gift = made(make(jane, "GfPln", name="Lisa Doe", sex="female", birthYear=2018))
+    who = {"kind": "person", "id": gift["personId"]}
+    cash = {"kind": "typed", "amount": 1000, "allocation": {"cash": 100}}
+    goal = {"beneficiary": who, "monthly": 300, "fees": 0.1}
+    full = _median(jane, "education", goal, cash)
+    early = _median(jane, "education", {**goal, "until": {"age": 12}}, cash)
+    # Lisa is 12 in 2030: nothing goes in from then.
+    assert early[2029 - 2026] == full[2029 - 2026] and early[2035 - 2026] < full[2035 - 2026]
 
 
 def test_a_target_date_that_isnt_text_is_refused(jane):
@@ -547,6 +840,34 @@ def test_one_active_education_plan_per_beneficiary(jane):
     for p in (a, other):
         assert jane.post(f"/ui/api/projections/{p['id']}/activate").status_code == 200
     assert _replaces(jane, b) == [{"id": a["id"], "name": "College", "accounts": []}]
+    # Making it active asks about the same one, for every goal (S6.7.1).
+    r = jane.post(f"/ui/api/projections/{b['id']}/activate")
+    assert r.status_code == 409
+    assert [x["message"] for x in r.json()["asks"]] == [
+        "College is the active plan for the same beneficiary."
+    ]
+
+
+def test_a_savings_answer_gives_its_median_by_the_date(jane):
+    """S6.6: Compare sets a savings target's median by its date beside another's: the fan's
+    median in the year the date falls in, its last."""
+    p = _saving(jane, "By the date", {"kind": "typed", "amount": 20000})
+    r = jane.get(f"/ui/api/projections/{p['id']}").json()["result"]
+    assert r["answer"]["atTarget"] == r["percentiles"]["50"][-1] > 0
+
+
+def test_a_savings_target_names_every_account_it_shares(jane):
+    """S6.7.1: the question names each account the two share, as a list."""
+    from test_accounts import add, new_account
+
+    accts = [new_account(jane, name=n, type="savings") for n in ("A", "B", "C")]
+    for a in accts:
+        add(jane, a["id"], "100.00", "2026-10-01")
+    on = {"kind": "accounts", "ids": [a["id"] for a in accts]}
+    first, second = _saving(jane, "First", on), _saving(jane, "Second", on)
+    assert jane.post(f"/ui/api/projections/{first['id']}/activate").status_code == 200
+    r = jane.post(f"/ui/api/projections/{second['id']}/activate")
+    assert r.json()["asks"][0]["message"] == "First is active on A, B, and C."
 
 
 def test_an_education_goal_is_for_a_person_never_a_user(server, jane):
@@ -840,7 +1161,19 @@ def test_an_account_backs_at_most_one_active_savings_target(jane):
         {"id": car["id"], "name": "Car", "accounts": ["Joint Savings"]},
         {"id": trip["id"], "name": "Trip", "accounts": ["Brokerage"]},
     ]
-    assert jane.post(f"/ui/api/projections/{house['id']}/activate").json() == {
+    # Asked first, each by name with the accounts they share; a confirm for one of them is
+    # not a confirm for both (S13.8.11.5).
+    asks = [
+        {"code": "replaces-active", "id": car["id"], "message": "Car is active on Joint Savings."},
+        {"code": "replaces-active", "id": trip["id"], "message": "Trip is active on Brokerage."},
+    ]
+    for confirm in ([], asks[:1]):
+        body = {"confirm": [{"code": a["code"], "id": a["id"]} for a in confirm]}
+        r = jane.post(f"/ui/api/projections/{house['id']}/activate", json=body)
+        assert r.status_code == 409 and r.json()["asks"] == asks[len(confirm) :]
+        assert _active(jane) == {"Car", "Trip", "What if"}
+    both = {"confirm": [{"code": a["code"], "id": a["id"]} for a in asks]}
+    assert jane.post(f"/ui/api/projections/{house['id']}/activate", json=both).json() == {
         "replaced": ["Car", "Trip"]
     }
     assert _active(jane) == {"House", "What if"}
@@ -853,8 +1186,8 @@ def test_an_account_backs_at_most_one_active_savings_target(jane):
 def test_one_active_retirement_per_people_asked_the_same_way(jane):
     """S6.7.1: a retirement's subject is its people, whatever it is built on."""
     a = made(_retire(jane))
-    b = made(_retire(jane, people=[{"name": "Jane", "birthYear": 1979, "retireAge": 65}]))
-    other = made(_retire(jane, people=[{"name": "Jim", "birthYear": 1980, "retireAge": 65}]))
+    b = made(_retire(jane, people=[{"personId": "@me", "retireAge": 65}]))
+    other = made(_retire(jane, people=[{"personId": "@jim", "retireAge": 65}]))
     for p in (a, other):
         assert jane.post(f"/ui/api/projections/{p['id']}/activate").status_code == 200
     assert _replaces(jane, b) == [{"id": a["id"], "name": "Retire", "accounts": []}]
@@ -893,7 +1226,7 @@ def test_a_blank_the_model_would_read_as_0_or_its_default_is_refused(jane, goal,
     made or changed."""
     import copy
 
-    inputs = copy.deepcopy(GIVEN[goal])
+    inputs = _named(jane, copy.deepcopy(GIVEN[goal]))
     if goal == "education":
         inputs["beneficiary"] = {"kind": "person",
                                  "id": jane.get("/ui/api/profile").json()["personId"]}  # fmt: skip
@@ -968,8 +1301,17 @@ BAD = "input-invalid"
     ],
 )  # fmt: skip
 def test_each_refusal_says_why_at_its_field(jane, inputs, field, code, words):
-    """R3.11: each input refused at its field, with its code and words."""
-    r = _retire(jane, **inputs)
+    """R3.11: each input refused at its field, with its code and words, sent with the goal
+    type that reads it."""
+    if "costBasis" in inputs:
+        me = {"kind": "person", "id": jane.get("/ui/api/profile").json()["personId"]}
+        r = make(jane, "Prjct", name="College", goal="education", builtOn=TYPED,
+                 inputs={"beneficiary": me, **SPENT, **inputs})  # fmt: skip
+    elif "date" in inputs:
+        r = make(jane, "Prjct", name="Car", goal="savings", builtOn=TYPED,
+                 inputs={"target": 1000, **SPENT, **inputs})  # fmt: skip
+    else:
+        r = _retire(jane, **inputs)
     assert r.status_code == 422, r.text
     got = [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]]
     assert got == [(f"inputs.{field}", code, words)]
@@ -1009,7 +1351,7 @@ def test_the_plans_card_shows_active_plans_and_those_shared_and_asked_for(server
     from edits import share
 
     made(_retire(jane))
-    active = made(_retire(jane, people=[{"name": "Jim", "birthYear": 1980, "retireAge": 65}]))
+    active = made(_retire(jane, people=[{"personId": "@jim", "retireAge": 65}]))
     assert jane.post(f"/ui/api/projections/{active['id']}/activate").status_code == 200
     plans = jane.get("/ui/api/dashboard/plans").json()["items"]
     assert [p["id"] for p in plans] == [active["id"]]

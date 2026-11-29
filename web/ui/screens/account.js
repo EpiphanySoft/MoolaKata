@@ -1,5 +1,6 @@
 // An account's page (requirements S12.2.2): Overview (its balance chart), Holdings (investing),
-// Transactions, Reconcile (banking, card and brokerage, S1.11), Sharing and Settings.
+// Positions (investing, but a 529's and a DAF's), Transactions, Reconcile (banking, card and
+// brokerage, S1.11), Receipts, Sharing and Settings, with the tabs its type adds.
 import { useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
 import { html } from '../app/html.js';
@@ -14,6 +15,8 @@ import {
   TermsCard,
 } from '../components/loan.js';
 import { Payoff } from '../components/payoff.js';
+import { ACCEPT, ReceiptCard, ReceiptDialog, uploadAll } from '../components/receipt.js';
+import { Closed, Open } from './positions.js';
 import { OptionTrade } from '../components/optiontrade.js';
 import { Items, ItemsSummary } from '../components/items.js';
 import { WalletCard } from '../components/wallet.js';
@@ -76,11 +79,15 @@ export default function Account({ id, tab }) {
     ...(type?.loan ? [['schedule', 'Schedule'], ['payoff', 'Payoff']] : []),
     ...(type?.physical ? [['items', 'Items']] : []),
     ...(type?.investing ? [['holdings', 'Holdings']] : []),
+    ...(type?.investing && !type.education && type.group !== 'giving'
+      ? [['positions', 'Positions']]
+      : []),
     ...(type?.education
       ? [['contributions', 'Contributions'], ['withdrawals', 'Withdrawals'], ['goal', 'Goal']]
       : []),
     ['transactions', 'Transactions'],
     ...(a.reconcilable ? [['reconcile', 'Reconcile']] : []),
+    ['receipts', 'Receipts'],
     ['sharing', 'Sharing'],
     ['settings', 'Settings'],
   ]);
@@ -112,12 +119,72 @@ export default function Account({ id, tab }) {
     ${current === 'withdrawals' ? html`<${Withdrawals} a=${a} />` : null}
     ${current === 'goal' ? html`<${Goal} a=${a} />` : null}
     ${current === 'holdings' ? html`<${Holdings} a=${a} />` : null}
+    ${current === 'positions' ? html`<${AccountPositions} a=${a} />` : null}
+    ${current === 'receipts' ? html`<${AccountReceipts} a=${a} />` : null}
     ${current === 'transactions' ? html`<${Transactions} a=${a} all=${all} />` : null}
     ${current === 'reconcile'
       ? html`<${Reconcile} a=${a} all=${all} reload=${res.reload} />`
       : null}
     ${current === 'sharing' ? html`<${Sharing} a=${a} reload=${res.reload} />` : null}
     ${current === 'settings' ? html`<${Settings} a=${a} reload=${res.reload} />` : null}
+  `;
+}
+
+/** The account's own positions (S12.2.2): the Positions screen's tables, for it alone.
+ * @param {{ a: any }} p */
+function AccountPositions({ a }) {
+  const [shown, setShown] = useState('open');
+  const res = useApi('/positions', { account: a.id }, ['import', 'prices']);
+  const v = /** @type {any} */ (res.data);
+  return html`
+    <div class="toolbar">
+      <${Chips} label="Show" value=${shown} onChange=${setShown}
+        options=${[['open', 'Open'], ['closed', 'Closed']]} />
+    </div>
+    ${res.error
+      ? html`<${Failed} error=${res.error} />`
+      : !v
+      ? html`<${Loading} lines=${4} />`
+      : shown === 'open'
+      ? html`<${Open} rows=${v.open} reload=${res.reload} compact />`
+      : html`<${Closed} rows=${v.closed} compact />`}
+  `;
+}
+
+/** The receipts kept with the account (its statements), its transactions or what it holds
+ * (S12.2.2), with upload as on the Receipts screen. @param {{ a: any }} p */
+function AccountReceipts({ a }) {
+  const res = useList('/receipts', { account: a.id }, ['receipt']);
+  const rows = /** @type {any[]} */ (res.data);
+  const send = async (/** @type {FileList} */ files) => {
+    const made = await uploadAll(files);
+    res.reload();
+    if (made.length === 1) {
+      openDialog(ReceiptDialog, { id: made[0].id, account: { id: a.id, name: a.name } }).then(
+        res.reload,
+      );
+    }
+  };
+  return html`
+    <label class="drop" for="f-receipt-files"><${Icon} name="upload" />
+      <div style=${{ marginTop: '6px' }}><b>Drop PDFs or photos here</b>, or click to choose.</div>
+      <input id="f-receipt-files" class="sr-only" type="file" multiple accept=${ACCEPT}
+        onChange=${(/** @type {any} */ e) => {
+          send(e.currentTarget.files);
+          e.currentTarget.value = '';
+        }} /></label>
+    ${res.error
+      ? html`<${Failed} error=${res.error} />`
+      : !rows
+      ? html`<${Loading} lines=${4} />`
+      : !rows.length
+      ? html`<${Empty}>No receipts yet</${Empty}>`
+      : html`<div class="receipts mt">${
+        rows.map((r) =>
+          html`<${ReceiptCard} r=${r} onOpen=${() =>
+            openDialog(ReceiptDialog, { id: r.id }).then(res.reload)} />`
+        )
+      }</div>`}
   `;
 }
 
@@ -563,6 +630,9 @@ function Reconcile({ a, all, reload }) {
 /** @param {{ a: any, check: any, all: any[], again: () => void }} p */
 function Mismatch({ a, check, all, again }) {
   const s = check.suspects;
+  // The first row where the file's running balance parts is named and opened (S1.11.3).
+  const parting = useApi(s.firstParting ? `/transactions/${s.firstParting}` : null);
+  const row = /** @type {any} */ (parting.data);
   const both = useSubmit(async (/** @type {string} */ id) => {
     await api.post(`/transactions/${id}/both-real`);
     toast('Kept both: remembered');
@@ -583,7 +653,7 @@ function Mismatch({ a, check, all, again }) {
               <${Icon} name="receipt" />
               <div
                 class="grow"><span class="row-name">Possible duplicate</span>: ${ids
-                  .length} identical rows on one day.</div>
+                  .length} identical rows on one day, or rows the file gave the same id.</div>
               <${Action} class="btn sm" why=${whyRead(a)} onClick=${() =>
                 both.run(ids[0])}>Both Are Real</${Action}>
                   <a class="btn sm" href=${`/ui/accounts/${a.id}/transactions`}>Remove One</a></div>
@@ -616,12 +686,19 @@ function Mismatch({ a, check, all, again }) {
                 )}>Import a File</${Action}></div>
           `
         )}
-        ${s.firstParting
+        ${row
           ? html`
             <div class="list-item">
               <${Icon} name="info" />
               <div
-                class="grow small">The file's running balance parts from MoolaKata's at one row.</div>
+                class="grow small">The file's running balance parts from MoolaKata's at ${date(
+                  row.date,
+                )} · ${row.payee || row.payeeRaw || 'no payee'} · <${Amt} v=${row
+                  .amount} signed />.</div>
+              <button type="button" class="btn sm" onClick=${() =>
+                openDialog(TransactionDialog, { txn: row, accounts: all }).then((x) =>
+                  x && again()
+                )}>Open</button>
             </div>
           `
           : null}
@@ -920,6 +997,8 @@ function Settings({ a, reload }) {
   return html`
     <${DraftForm} f=${f} where="the account's settings" what="This account" done="Saved"
       saved=${() => {
+        // Deleted, Delete Account… says so and leaves for Accounts: nothing to read again.
+        if (rec?.removed) return;
         toast('Saved');
         f.reload();
         reload();

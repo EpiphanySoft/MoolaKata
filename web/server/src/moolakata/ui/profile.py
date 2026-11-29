@@ -1,9 +1,8 @@
 """Profile (requirements S12.2.16): name, sex, birthday and relationships (the user's person,
-S10.10), email, avatar, password, two-step sign-in, time zone, theme and alert emails.
-Assumptions and access tokens come with their features."""
+S10.10), email, avatar, password, two-step sign-in, time zone, alert emails and the bitcoin unit
+(S1.6.4). Assumptions, connections and access tokens come with their features."""
 
 import datetime as dt
-import re
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
@@ -21,8 +20,6 @@ from .deps import Caller, caller, recent_auth, server, set_cookie
 from .session import count_failure, guarded
 
 router = APIRouter(prefix="/ui/api", route_class=ExactRoute, tags=["profile"])
-AVATAR = re.compile(r"^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$")
-AVATAR_MAX = 256 * 1024
 
 
 class Relation(Model):
@@ -32,6 +29,15 @@ class Relation(Model):
     name: str
     word: str  # husband, daughter, mother-in-law
     stored: bool
+
+
+class Partner(Model):
+    """Who the user is married to today, as the household person they are, a user here or not
+    (S10.10.4): whom a couple's retirement projection names (S6.2.1), birth year and all."""
+
+    personId: str
+    name: str
+    birthYear: int | None
 
 
 class Spouse(Model):
@@ -75,7 +81,6 @@ class Profile(Model):
     avatar: str | None
     timeZone: str
     zone: str
-    theme: str
     personId: str
     sex: str
     birthMonth: int | None
@@ -88,6 +93,7 @@ class Profile(Model):
     twoStep: TwoStep
     relations: list[Relation]
     spouse: Spouse | None
+    partner: Partner | None
     version: int
 
 
@@ -129,7 +135,6 @@ def profile(s, u: User) -> Profile:
         avatar=u.avatar,
         timeZone=u.timeZone,
         zone=timezones.zone_for(u.timeZone),
-        theme=u.theme,
         personId=me.id,
         sex=me.sex,
         birthMonth=me.birthMonth,
@@ -146,8 +151,19 @@ def profile(s, u: User) -> Profile:
         ),
         relations=relations,
         spouse=_spouse(s, u.id),
+        partner=_partner(s, u.id, me.id),
         version=u.version,
     )
+
+
+def _partner(s, user_id: str, person_id: str) -> Partner | None:
+    from ..store.entities.education import Person
+
+    other = people.spouse_on(s, person_id, clock.today())
+    p = s.get(Person, other) if other else None
+    if p is None or p.deleted or not people.readable(s, user_id, p.id):
+        return None
+    return Partner(personId=p.id, name=p.name, birthYear=p.birthYear)
 
 
 def _spouse(s, user_id: str) -> Spouse | None:
@@ -199,7 +215,6 @@ PROFILE_FIELDS = (
     "shownProjectionIds",
     "displayName",
     "avatar",
-    "theme",
     "sex",
     "birthMonth",
     "birthDay",
@@ -225,7 +240,7 @@ def shown(s, user_id: str) -> list[str]:
 def current(s, u: User) -> dict:
     """The profile's fields as a draft holds them."""
     me = people.of_user(s, u.id)
-    return {"displayName": u.displayName, "avatar": u.avatar, "theme": u.theme, "sex": me.sex,
+    return {"displayName": u.displayName, "avatar": u.avatar, "sex": me.sex,
             "birthMonth": me.birthMonth, "birthDay": me.birthDay, "birthYear": me.birthYear,
             "alertEmails": u.alertEmails,
             "bitcoinUnit": u.bitcoinUnit, "shownProjectionIds": shown(s, u.id),
@@ -249,16 +264,12 @@ def change(s, u: User, body, sent: set[str]) -> None:
         fields.append("displayName")
     if "avatar" in sent:
         if body.avatar is not None and (
-            not AVATAR.match(body.avatar) or len(body.avatar) > AVATAR_MAX
+            not settings.AVATAR_IMAGE.fullmatch(body.avatar)
+            or len(body.avatar) > settings.AVATAR_MAX
         ):
-            raise refuse("avatar", "avatar-invalid", "Use a PNG, JPEG or WebP image under 192 KB.")
+            raise refuse("avatar", "avatar-invalid", settings.AVATAR_REFUSED)
         u.avatar = body.avatar
         fields.append("avatar")
-    if "theme" in sent:
-        if body.theme not in ("dark", "light", "system"):
-            raise refuse("theme", "theme-invalid", "Dark, light or the system's.")
-        u.theme = body.theme
-        fields.append("theme")
     if "sex" in sent:
         if body.sex not in people.SEXES:
             raise refuse("sex", "sex-invalid", "Female or male.")
@@ -315,13 +326,14 @@ def change_password(body: PasswordChange, request: Request, c: Caller = Depends(
             with srv.db.tx(user=c.id) as s:
                 u = s.get(User, c.id)
                 accounts.change_password(s, srv.services, u, checked, new)
-                token = sessions.create(s, u.id, c.admin, False)
+                token = sessions.create(s, u.id, c.admin)
         except Problem as e:
             if e.code == "password-wrong":
                 with srv.db.tx(user=c.id) as s:
                     count_failure(s, srv.sign_in, c.user.username, address, s.get(User, c.id))
             raise
-    srv.events.end_user(c.id, "signed-out")
+    # This browser goes on with its fresh session: its stream is not told the old one ended.
+    srv.events.end_user(c.id, "signed-out", keep=c.session.tokenHash)
     set_cookie(request, token)
     return Response(status_code=204)
 

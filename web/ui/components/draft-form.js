@@ -6,6 +6,7 @@
 import { useContext, useEffect, useRef, useState } from 'preact/hooks';
 import { useLocation } from 'preact-iso';
 import { html } from '../app/html.js';
+import { plainSaid, refusal, said } from '../kit/amount.js';
 import { useSubmit } from '../app/hooks.js';
 import { api } from '../api/client.js';
 import { Draft, READ_ONLY } from '../app/draft.js';
@@ -79,6 +80,10 @@ export function useDraft(load, deps = [], o = {}) {
  */
 function useSave(draft, o) {
   const [last, setLast] = useState(/** @type {{ outcome: any, at: string } | null} */ (null));
+  // The form as it is when the answer comes: a record removed just before the save (a
+  // dialog's Delete) is said as deleted, not as it was drawn when the save began.
+  const latest = useRef(o);
+  latest.current = o;
   const at = () => (draft ? draft.fingerprint() : '');
   // An answer stands while the draft holds what was sent; a refusal stays at its fields.
   const outcome = last && (last.outcome.status !== 'asks' || last.at === at())
@@ -86,11 +91,11 @@ function useSave(draft, o) {
     : null;
   const save = useSubmit(async () => {
     if (!draft) return;
-    if (o.before?.() === false) return;
+    if (latest.current.before?.() === false) return;
     const confirmAsks = last?.outcome.status === 'asks' && last.at === at();
     const r = await draft.save({ confirmAsks });
     setLast({ outcome: r, at: at() });
-    if (r.status === 'saved') o.saved(r);
+    if (r.status === 'saved') latest.current.saved(r);
     return r;
   });
   return { save, outcome, clear: () => setLast(null) };
@@ -112,7 +117,7 @@ export function SaveOutcome({ outcome, draft, what, again }) {
         <${Icon} name="alert" />
         <div>Saving this asks ${outcome.asks.length === 1 ? 'one thing' : 'these'} first:<ol
             class="asks">${outcome.asks.map((/** @type {any} */ a) =>
-              html`<li>${a.message}</li>`
+              html`<li>${said(refusal(a))}</li>`
             )}</ol></div>
       </div>
     `;
@@ -126,11 +131,17 @@ export function SaveOutcome({ outcome, draft, what, again }) {
       </div>
     `;
   }
-  if (draft?.formError) {
+  // A refusal at a field the form doesn't draw is its, above the buttons, as one that belongs
+  // to no field is (S12.15.4).
+  const reasons = draft
+    ? [draft.formError, ...draft.records.flatMap((r) => r.unshown().map((e) => e.message))]
+      .filter(Boolean)
+    : [];
+  if (reasons.length) {
     return html`
       <div class="notice warn" role="alert">
         <${Icon} name="alert" />
-        <div>${draft.formError}</div>
+        <div>${reasons.map((m, i) => html`${i ? ' ' : ''}${said(m)}`)}</div>
       </div>
     `;
   }
@@ -554,8 +565,8 @@ export function RowErrors({ rec, span }) {
   return html`
     <tr class="row-err">
       <td colspan=${span}>
-        <div class="err" role="alert">${errors.map((e) => e.message).join(
-          ' ',
+        <div class="err" role="alert">${errors.map((e, i) =>
+          html`${i ? ' ' : ''}${said(e.message)}`
         )}</div>
       </td>
     </tr>
@@ -588,11 +599,11 @@ export async function saveNow(fill) {
   const o = await draft.save();
   if (o.status === 'saved') return o.saved;
   const reasons = o.status === 'asks'
-    ? o.asks.map((/** @type {any} */ a) => a.message)
+    ? o.asks.map((/** @type {any} */ a) => plainSaid(refusal(a)))
     : o.status === 'stale'
     ? ['It changed since this page read it: reload and try again.']
-    : draft.records.flatMap((r) => r.errors.map((e) => e.message)).concat(
-      draft.formError ? [draft.formError] : [],
+    : draft.records.flatMap((r) => r.errors.map((e) => plainSaid(e.message))).concat(
+      draft.formError ? [plainSaid(draft.formError)] : [],
     );
   throw Object.assign(new Error(reasons.join(' ') || 'Nothing was saved.'), {
     errors: draft.records.flatMap((r) => r.errors),

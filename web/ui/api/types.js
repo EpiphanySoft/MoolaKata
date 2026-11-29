@@ -286,7 +286,7 @@
  * @typedef {Object} Attention
  * @property {string} kind
  * @property {number} count
- * @property {string} text
+ * @property {(string | SaidOut)} text
  * @property {string} link
  */
 
@@ -750,6 +750,8 @@
  * @property {(import('../kit/dec.js').Dec | null)} spent
  * @property {(import('../kit/dec.js').Dec | null)} otherAvailable
  * @property {(import('../kit/dec.js').Dec | null)} otherSpent
+ * @property {(import('../kit/dec.js').Dec | null)} balance
+ * @property {(import('../kit/dec.js').Dec | null)} otherBalance
  */
 
 /**
@@ -762,12 +764,6 @@
  * @property {Array<CompareRow>} rows
  * @property {(import('../kit/dec.js').Dec | null)} toBudget
  * @property {(import('../kit/dec.js').Dec | null)} otherToBudget
- */
-
-/**
- * @typedef {Object} Confirm
- * @property {string} token
- * @property {Object<string, string>} [words]
  */
 
 /**
@@ -1154,7 +1150,7 @@
  * @property {string} form
  * @property {(string | null)} issuer
  * @property {(string | null)} accountId
- * @property {string} why
+ * @property {(string | SaidOut)} why
  * @property {(DocumentOut | null)} document
  */
 
@@ -1436,7 +1432,7 @@
  * @property {Array<DonationRow>} apart
  * @property {import('../kit/dec.js').Dec} deductibleTotal
  * @property {number} missingAcks
- * @property {Array<string>} notes
+ * @property {Array<(string | SaidOut)>} notes
  */
 
 /**
@@ -1482,7 +1478,7 @@
  * @property {Array<YearPct>} history
  * @property {Array<FundOut>} funds
  * @property {number} missingAcks
- * @property {Array<string>} notes
+ * @property {Array<(string | SaidOut)>} notes
  */
 
 /**
@@ -1757,7 +1753,7 @@
 /**
  * @typedef {Object} IssueOut
  * @property {string} kind
- * @property {string} text
+ * @property {(string | SaidOut)} text
  * @property {(string | null)} link
  */
 
@@ -1940,6 +1936,8 @@
  * @property {string} filers
  * @property {boolean} joint
  * @property {Object<string, string>} names
+ * @property {(string | null)} resultKind
+ * @property {(import('../kit/dec.js').Dec | null)} resultAmount
  */
 
 /**
@@ -2244,10 +2242,8 @@
  * @property {(string | null)} email
  * @property {(string | null)} avatar
  * @property {boolean} admin
- * @property {boolean} needsSetup
  * @property {string} timeZone
  * @property {string} zone
- * @property {string} theme
  * @property {string} bitcoinUnit
  */
 
@@ -3084,13 +3080,22 @@
  * @property {Array<EducationOut>} education
  * @property {Array<StudentOut>} students
  * @property {Array<GiftTaxOut>} giftTax
- * @property {Array<string>} elections
+ * @property {Array<(string | SaidOut)>} elections
  * @property {Array<LoanOut>} loans
  * @property {Array<ResidenceOut>} residences
  * @property {Array<IssueOut>} issues
  * @property {Array<string>} leftOut
  * @property {TxfLeftOut} txfLeftOut
  * @property {string} covers
+ */
+
+/**
+ * Who the user is married to today, as the household person they are, a user here or not
+ * (S10.10.4): whom a couple's retirement projection names (S6.2.1), birth year and all.
+ * @typedef {Object} Partner
+ * @property {string} personId
+ * @property {string} name
+ * @property {(number | null)} birthYear
  */
 
 /**
@@ -3264,7 +3269,7 @@
  * @property {string} name
  * @property {string} goal
  * @property {(string | null)} status
- * @property {string} headline
+ * @property {(string | SaidOut)} headline
  * @property {Array<Array<unknown>>} actual
  * @property {Array<Array<unknown>>} baseline
  * @property {(string | null)} sharedBy
@@ -3417,7 +3422,8 @@
  * @property {string} title
  * @property {number} status
  * @property {string} detail
- * @property {("account-disabled" | "account-fixed" | "account-in-book" | "account-missing" | "account-not-counted" | "account-not-plans" | "account-unknown" | "accounts-unknown" | "action-fixed" | "address-invalid" | "admin-exists" | "admins-only" | "allocation-invalid" | "already-attached" | "already-joined" | "already-linked" | "amends-itself" | "amount-invalid" | "amount-mismatch" | "amount-negative" | "amount-sign" | "ancestor-loop" | "anchor-fixed" | "anchor-imported" | "answer-unsigned" | "assumption-invalid" | "assumptions-exist" | "avatar-invalid" | "bad-credentials" | "bad-signature" | "basis-invalid" | "basis-on-lots" | "benchmark-invalid" | "beneficiary-invalid" | "birthday-incomplete" | "bitcoin-not-set" | "book-fixed" | "budget-required" | "budget-unknown" | "built-on-invalid" | "busy" | "cadence-invalid" | "cannot-join" | "cannot-unlock" | "card-unknown" | "cash-invalid" | "cash-missing" | "category-in-use" | "category-kept" | "category-missing" | "category-not-for-split" | "category-not-savings" | "category-twice" | "category-unknown" | "certificate-changed" | "certificate-unread" | "change-failed" | "change-refused" | "choice-invalid" | "claimed-as-invalid" | "class-invalid" | "class-not-served" | "clock-skew" | "closed-in-future" | "closed-year" | "code-invalid" | "code-used" | "code-wrong" | "colour-chosen" | "colour-fixed" | "colour-invalid" | "confirm-needed" | "contracts-invalid" | "contracts-missing" | "contribution-fixed" | "contributor-invalid" | "copy-locked" | "corporate-kind" | "count-mismatch" | "counted-fixed" | "counted-set" | "counting-invalid" | "coverage-invalid" | "daf-invalid" | "date-ahead" | "date-before-loan" | "date-in-future" | "date-invalid" | "date-missing" | "date-outside-plan" | "date-past" | "dates-invalid" | "day-invalid" | "days-invalid" | "deductible-not-a-contribution" | "deductible-on-parts" | "deliverable-invalid" | "deliverable-missing" | "dependent-filer" | "dependent-fixed" | "dependent-twice" | "description-missing" | "descriptor-checksum" | "descriptor-ending" | "descriptor-invalid" | "descriptor-unsupported" | "died-on-invalid" | "direction-invalid" | "document-fixed" | "donation-fixed" | "draw-invalid" | "driver-fixed" | "driver-invalid" | "due-date-missing" | "duration-invalid" | "duration-missing" | "ein-invalid" | "email-change-by-user" | "email-domain" | "email-invalid" | "email-taken" | "entity-unknown" | "every-invalid" | "expense-fixed" | "expired" | "expiry-required" | "extended-due-missing" | "fees-invalid" | "figure-corrected" | "figure-fixed" | "figure-invalid" | "figure-not-of-year" | "figure-shipped" | "file-empty" | "file-pruned" | "file-refused" | "filed-on-missing" | "filer-has-a-book" | "filer-unknown" | "filers-invalid" | "filers-only" | "filing-fixed" | "filing-missing" | "filing-unknown" | "fingerprint-invalid" | "fingerprint-mismatch" | "form-missing" | "fund-missing" | "gap-invalid" | "goal-fixed" | "goal-invalid" | "grantee-missing" | "group-built-in" | "group-delete" | "group-inactive" | "group-unknown" | "held-from-after" | "held-from-not-gift" | "holiday-invalid" | "how-invalid" | "http-error" | "id-clock" | "id-invalid" | "id-repeated" | "id-taken" | "image-too-large" | "improvement-fixed" | "income-missing" | "initialised" | "input-invalid" | "instrument-unknown" | "invalid-request" | "invalid-setting" | "item-fixed" | "items-missing" | "kept-by-invalid" | "key-exists" | "key-invalid" | "key-needed" | "kind-invalid" | "kind-not-for-account" | "label-invalid" | "label-taken" | "last-admin" | "lead-invalid" | "left-out-kept" | "left-out-unchanged" | "leg-grouped" | "leg-not-held" | "legs-differ" | "legs-missing" | "legs-twice" | "limit" | "limit-invalid" | "line-fixed" | "link-active" | "link-ended" | "link-invalid" | "link-invited" | "link-not-active" | "link-not-valid" | "link-paused" | "link-pending" | "link-requested" | "link-unchanged" | "loan-delete" | "loan-exists" | "loan-fixed" | "locked" | "locked-out" | "login-missing" | "long-assign" | "lot-invalid" | "lot-method-invalid" | "lot-unknown" | "lots-unbalanced" | "lump-incomplete" | "made-by-an-action" | "made-by-an-assignment" | "mapping-does-not-read" | "mapping-incomplete" | "margin-invalid" | "mask-invalid" | "merge-children" | "merge-itself" | "merge-kind" | "merge-level" | "metal-invalid" | "method-fixed" | "method-invalid" | "method-not-allowed" | "month-earlier" | "month-invalid" | "months-invalid" | "months-order" | "months-overlap" | "move-fixed" | "move-invalid" | "moves-needed" | "moves-off" | "multiplier-invalid" | "name-invalid" | "name-missing" | "name-taken" | "no-address" | "no-beneficiary" | "no-certificate" | "no-connector" | "no-email" | "no-key" | "no-option" | "no-terms" | "no-thumbnail" | "not-a-529" | "not-a-deposit" | "not-a-fund" | "not-a-home" | "not-a-loan" | "not-a-marriage" | "not-a-transfer" | "not-a-wallet" | "not-an-option" | "not-arrived" | "not-available" | "not-balanced" | "not-creator" | "not-found" | "not-in-budget" | "not-in-it" | "not-linked" | "not-married" | "not-moolakata" | "not-named" | "not-physical" | "not-reimbursable" | "not-requested" | "not-shared" | "not-signed-in" | "not-told-apart" | "not-yours-to-confirm" | "note-required" | "note-too-long" | "notes-too-long" | "nothing-held" | "nothing-open" | "nothing-to-close" | "nothing-to-prune" | "occasion-fixed" | "old-version" | "on-chain" | "one-spouse" | "opening-incomplete" | "option-kind" | "organisation-missing" | "organisation-unknown" | "origin-refused" | "overspend-invalid" | "owed-by-too-long" | "own-profile" | "owner-counts" | "owner-only" | "owner-sees-it" | "pairing-fixed" | "pairing-unconfirmed" | "parent-invalid" | "part-unknown" | "password-invalid" | "password-is-default" | "password-wrong" | "pattern-invalid" | "payee-too-long" | "payment-fixed" | "payments-mode-invalid" | "people-missing" | "percent-invalid" | "period-backwards" | "period-fixed" | "period-missing" | "periods-outside" | "periods-overlap" | "person-exists" | "person-invalid" | "person-is-user" | "person-read-only" | "person-unknown" | "phrase-gone" | "phrase-invalid" | "phrase-needed" | "phrase-wrong" | "pick-fixed" | "pick-not-a-sale" | "pick-over" | "picks-over" | "place-missing" | "plan-delete" | "plan-exists" | "plan-fixed" | "plan-line-delete" | "planned-elsewhere" | "points-day-invalid" | "points-missing" | "points-not-for-loan" | "points-purpose-invalid" | "portfolio-unknown" | "premium-invalid" | "price-fixed" | "price-missing" | "price-negative" | "price-typed" | "principal-invalid" | "private-key" | "progress-invalid" | "projection-unknown" | "protocol-unsupported" | "public-url-needed" | "purity-invalid" | "quantity-invalid" | "quarter-invalid" | "range-invalid" | "rate-invalid" | "rate-limited" | "ratio-invalid" | "ratio-not-for-kind" | "re-encrypting" | "read-only" | "reading-off" | "reauth-required" | "receipt-linked" | "receipt-read-only" | "receipt-type" | "receipt-unreadable" | "receipt-unshowable" | "receipt-uploaded" | "reconciled" | "reconciliation-fixed" | "reencrypt-pending" | "reference-missing" | "refused" | "reimbursable-invalid" | "relation-invalid" | "relationship-exists" | "replayed" | "required" | "reserve-unknown" | "result-invalid" | "right-invalid" | "root-invalid" | "row-not-cash" | "row-unknown" | "rows-missing" | "rule-sets-nothing" | "same-person" | "save-refused" | "scope-invalid" | "sealed-invalid" | "secret-refused" | "sent-invalid" | "server-error" | "server-only" | "session-expired" | "setting-fixed" | "setting-internal" | "setting-saved" | "setting-unknown" | "settings-invalid" | "settings-missing" | "setup-done" | "setup-required" | "sex-invalid" | "share-fixed" | "share-invalid" | "share-read-only" | "shared" | "short-exercise" | "sign-in-needs-tls" | "signup-needs-email" | "signup-off" | "since-future" | "since-invalid" | "since-required" | "smtp-failed" | "smtp-not-set" | "sold-before-bought" | "source-added" | "source-failed" | "source-fixed" | "source-invalid" | "source-unknown" | "split-fixed" | "split-trade" | "splits-unbalanced" | "stale" | "stale-version" | "start-after-payment" | "starting" | "state-invalid" | "statement-does-not-add-up" | "statement-interval-invalid" | "statement-kept-already" | "statements-off" | "status-invalid" | "strategy-fixed" | "strike-invalid" | "symbol-invalid" | "symbol-missing" | "sync-account-missing" | "tag-invalid" | "tag-taken" | "tag-unknown" | "tagged" | "tags-invalid" | "target-invalid" | "tax-tag-invalid" | "term-invalid" | "testnet" | "theme-invalid" | "time-zone-kept" | "token-fixed" | "token-refused" | "too-large" | "too-long" | "too-many" | "too-many-ops" | "too-many-rules" | "too-many-tries" | "too-many-wrong" | "total-check-blank" | "total-check-fixed" | "trade-incomplete" | "transaction-fixed" | "transaction-unknown" | "transfer-taken" | "two-step-expired" | "two-step-not-started" | "two-step-off" | "two-step-on" | "type-fixed" | "type-invalid" | "type-not-allowed" | "unit-invalid" | "unknown-setting" | "unlocked-already" | "unreachable" | "unsigned" | "unsupported-type" | "until-before-from" | "upload-gone" | "uploads-busy" | "uploads-in-flight" | "user-delete" | "user-inactive" | "user-unknown" | "username-fixed" | "username-invalid" | "username-taken" | "valuation-fixed" | "valuation-invalid" | "value-invalid" | "value-missing" | "version-required" | "weight-invalid" | "word-wrong" | "words-wrong" | "write-refused" | "year-invalid" | "year-missing" | "year-unknown" | "years-invalid" | "zone-invalid")} code
+ * @property {Array<import('../kit/dec.js').Dec>} [amounts]
+ * @property {("account-disabled" | "account-fixed" | "account-in-book" | "account-missing" | "account-not-counted" | "account-not-plans" | "account-unknown" | "accounts-unknown" | "action-fixed" | "address-invalid" | "admin-exists" | "admins-only" | "allocation-invalid" | "already-attached" | "already-joined" | "already-linked" | "amends-itself" | "amount-invalid" | "amount-mismatch" | "amount-negative" | "amount-sign" | "ancestor-loop" | "anchor-fixed" | "anchor-imported" | "answer-unsigned" | "assumption-invalid" | "assumptions-exist" | "avatar-invalid" | "bad-credentials" | "bad-signature" | "basis-invalid" | "basis-on-lots" | "benchmark-invalid" | "beneficiary-invalid" | "birthday-incomplete" | "bitcoin-not-set" | "book-fixed" | "budget-required" | "budget-unknown" | "built-on-invalid" | "busy" | "cadence-invalid" | "cannot-join" | "cannot-unlock" | "card-unknown" | "cash-invalid" | "cash-missing" | "category-in-use" | "category-kept" | "category-missing" | "category-not-for-split" | "category-not-savings" | "category-twice" | "category-unknown" | "certificate-changed" | "certificate-unread" | "change-failed" | "change-refused" | "choice-invalid" | "claimed-as-invalid" | "class-invalid" | "class-not-served" | "clock-skew" | "closed-in-future" | "closed-year" | "code-invalid" | "code-used" | "code-wrong" | "colour-chosen" | "colour-fixed" | "colour-invalid" | "confirm-needed" | "contracts-invalid" | "contracts-missing" | "contribution-fixed" | "contributor-invalid" | "copy-locked" | "corporate-kind" | "count-mismatch" | "counted-fixed" | "counted-set" | "counting-invalid" | "coverage-invalid" | "daf-invalid" | "date-ahead" | "date-before-loan" | "date-in-future" | "date-invalid" | "date-missing" | "date-outside-plan" | "date-past" | "dates-invalid" | "day-invalid" | "days-invalid" | "deductible-not-a-contribution" | "deductible-on-parts" | "deliverable-invalid" | "deliverable-missing" | "dependent-filer" | "dependent-fixed" | "dependent-twice" | "description-missing" | "descriptor-checksum" | "descriptor-ending" | "descriptor-invalid" | "descriptor-unsupported" | "died-on-invalid" | "direction-invalid" | "document-fixed" | "donation-fixed" | "draw-invalid" | "driver-fixed" | "driver-invalid" | "due-date-missing" | "duration-invalid" | "duration-missing" | "ein-invalid" | "email-change-by-user" | "email-domain" | "email-invalid" | "email-taken" | "entity-unknown" | "every-invalid" | "expense-fixed" | "expired" | "expiry-required" | "extended-due-missing" | "fees-invalid" | "figure-corrected" | "figure-fixed" | "figure-invalid" | "figure-not-of-year" | "figure-shipped" | "file-empty" | "file-pruned" | "file-refused" | "filed-on-missing" | "filer-has-a-book" | "filer-unknown" | "filers-invalid" | "filers-only" | "filing-fixed" | "filing-missing" | "filing-unknown" | "fingerprint-invalid" | "fingerprint-mismatch" | "form-missing" | "fund-missing" | "gap-invalid" | "goal-fixed" | "goal-invalid" | "grantee-missing" | "group-built-in" | "group-delete" | "group-inactive" | "group-unknown" | "held-from-after" | "held-from-not-gift" | "holiday-invalid" | "how-invalid" | "http-error" | "id-clock" | "id-invalid" | "id-repeated" | "id-taken" | "image-too-large" | "improvement-fixed" | "income-missing" | "initialised" | "input-invalid" | "instrument-unknown" | "invalid-extra-forbidden" | "invalid-request" | "invalid-setting" | "item-fixed" | "items-missing" | "kept-by-invalid" | "key-exists" | "key-invalid" | "key-needed" | "kind-invalid" | "kind-not-for-account" | "label-invalid" | "label-taken" | "last-admin" | "lead-invalid" | "left-out-kept" | "left-out-unchanged" | "leg-grouped" | "leg-not-held" | "legs-differ" | "legs-missing" | "legs-twice" | "limit" | "limit-invalid" | "line-fixed" | "link-active" | "link-ended" | "link-invalid" | "link-invited" | "link-not-active" | "link-not-valid" | "link-paused" | "link-pending" | "link-requested" | "link-unchanged" | "loan-delete" | "loan-exists" | "loan-fixed" | "locked" | "locked-out" | "login-missing" | "long-assign" | "lot-invalid" | "lot-method-invalid" | "lot-unknown" | "lots-unbalanced" | "lump-incomplete" | "made-by-an-action" | "made-by-an-assignment" | "mapping-does-not-read" | "mapping-incomplete" | "margin-invalid" | "mask-invalid" | "merge-children" | "merge-itself" | "merge-kind" | "merge-level" | "metal-invalid" | "method-fixed" | "method-invalid" | "method-not-allowed" | "month-earlier" | "month-invalid" | "months-invalid" | "months-order" | "months-overlap" | "move-fixed" | "move-invalid" | "moves-needed" | "moves-off" | "multiplier-invalid" | "name-invalid" | "name-missing" | "name-taken" | "no-address" | "no-beneficiary" | "no-certificate" | "no-connector" | "no-email" | "no-key" | "no-option" | "no-terms" | "no-thumbnail" | "not-a-529" | "not-a-deposit" | "not-a-fund" | "not-a-home" | "not-a-loan" | "not-a-marriage" | "not-a-transfer" | "not-a-wallet" | "not-an-option" | "not-arrived" | "not-available" | "not-balanced" | "not-creator" | "not-found" | "not-in-budget" | "not-in-it" | "not-linked" | "not-married" | "not-moolakata" | "not-named" | "not-physical" | "not-reimbursable" | "not-requested" | "not-shared" | "not-signed-in" | "not-told-apart" | "not-yours-to-confirm" | "note-required" | "note-too-long" | "notes-too-long" | "nothing-held" | "nothing-open" | "nothing-to-close" | "nothing-to-prune" | "occasion-fixed" | "old-version" | "on-chain" | "one-spouse" | "opening-incomplete" | "option-kind" | "organisation-missing" | "organisation-unknown" | "origin-refused" | "overspend-invalid" | "owed-by-too-long" | "own-profile" | "owner-counts" | "owner-only" | "owner-sees-it" | "pairing-fixed" | "pairing-unconfirmed" | "parent-invalid" | "part-unknown" | "password-invalid" | "password-is-default" | "password-wrong" | "pattern-invalid" | "payee-too-long" | "payment-fixed" | "payments-mode-invalid" | "people-missing" | "percent-invalid" | "period-backwards" | "period-fixed" | "period-missing" | "periods-outside" | "periods-overlap" | "person-exists" | "person-invalid" | "person-is-user" | "person-read-only" | "person-unknown" | "phrase-gone" | "phrase-invalid" | "phrase-needed" | "phrase-wrong" | "pick-fixed" | "pick-not-a-sale" | "pick-over" | "picks-over" | "place-missing" | "plan-delete" | "plan-exists" | "plan-fixed" | "plan-line-delete" | "planned-elsewhere" | "points-day-invalid" | "points-missing" | "points-not-for-loan" | "points-purpose-invalid" | "portfolio-unknown" | "premium-invalid" | "price-fixed" | "price-missing" | "price-negative" | "price-typed" | "principal-invalid" | "private-key" | "progress-invalid" | "projection-unknown" | "protocol-unsupported" | "public-url-needed" | "purity-invalid" | "quantity-invalid" | "quarter-invalid" | "range-invalid" | "rate-invalid" | "rate-limited" | "ratio-invalid" | "ratio-not-for-kind" | "re-encrypting" | "read-only" | "reading-off" | "reauth-required" | "receipt-linked" | "receipt-read-only" | "receipt-type" | "receipt-unreadable" | "receipt-unshowable" | "receipt-uploaded" | "reconciled" | "reconciliation-fixed" | "reencrypt-pending" | "reference-missing" | "refused" | "reimbursable-invalid" | "relation-invalid" | "relationship-exists" | "replayed" | "required" | "reserve-unknown" | "result-invalid" | "right-invalid" | "root-invalid" | "row-not-cash" | "row-unknown" | "rows-missing" | "rule-sets-nothing" | "same-person" | "save-refused" | "scope-invalid" | "sealed-invalid" | "secret-refused" | "sent-invalid" | "server-error" | "server-only" | "session-expired" | "setting-fixed" | "setting-internal" | "setting-saved" | "setting-unknown" | "settings-invalid" | "settings-missing" | "sex-invalid" | "share-fixed" | "share-invalid" | "share-read-only" | "shared" | "short-exercise" | "sign-in-needs-tls" | "signup-needs-email" | "signup-off" | "since-future" | "since-invalid" | "since-required" | "smtp-failed" | "smtp-not-set" | "sold-before-bought" | "source-added" | "source-failed" | "source-fixed" | "source-invalid" | "source-unknown" | "split-fixed" | "split-trade" | "splits-unbalanced" | "stale" | "stale-version" | "start-after-payment" | "starting" | "state-invalid" | "statement-does-not-add-up" | "statement-interval-invalid" | "statement-kept-already" | "statements-off" | "status-invalid" | "strategy-fixed" | "strike-invalid" | "symbol-invalid" | "symbol-missing" | "sync-account-missing" | "tag-invalid" | "tag-taken" | "tag-unknown" | "tagged" | "tags-invalid" | "target-invalid" | "tax-tag-invalid" | "term-invalid" | "testnet" | "time-zone-kept" | "token-fixed" | "token-refused" | "too-large" | "too-long" | "too-many" | "too-many-ops" | "too-many-rules" | "too-many-tries" | "too-many-wrong" | "total-check-blank" | "total-check-fixed" | "trade-incomplete" | "transaction-fixed" | "transaction-unknown" | "transfer-taken" | "two-step-expired" | "two-step-not-started" | "two-step-off" | "two-step-on" | "type-fixed" | "type-invalid" | "type-not-allowed" | "unit-invalid" | "unknown-setting" | "unlocked-already" | "unreachable" | "unsigned" | "unsupported-type" | "until-before-from" | "upload-gone" | "uploads-busy" | "uploads-in-flight" | "user-delete" | "user-inactive" | "user-unknown" | "username-fixed" | "username-invalid" | "username-taken" | "valuation-fixed" | "valuation-invalid" | "value-invalid" | "value-missing" | "version-required" | "weight-invalid" | "word-wrong" | "words-wrong" | "write-refused" | "year-invalid" | "year-missing" | "year-unknown" | "years-invalid" | "zone-invalid")} code
  * @property {string} errorId
  * @property {Array<ProblemFieldError>} errors
  */
@@ -3426,8 +3432,9 @@
  * @typedef {Object} ProblemFieldError
  * @property {unknown} field
  * @property {string} [id]
- * @property {(("account-disabled" | "account-fixed" | "account-in-book" | "account-missing" | "account-not-counted" | "account-not-plans" | "account-unknown" | "accounts-unknown" | "action-fixed" | "address-invalid" | "admin-exists" | "admins-only" | "allocation-invalid" | "already-attached" | "already-joined" | "already-linked" | "amends-itself" | "amount-invalid" | "amount-mismatch" | "amount-negative" | "amount-sign" | "ancestor-loop" | "anchor-fixed" | "anchor-imported" | "answer-unsigned" | "assumption-invalid" | "assumptions-exist" | "avatar-invalid" | "bad-credentials" | "bad-signature" | "basis-invalid" | "basis-on-lots" | "benchmark-invalid" | "beneficiary-invalid" | "birthday-incomplete" | "bitcoin-not-set" | "book-fixed" | "budget-required" | "budget-unknown" | "built-on-invalid" | "busy" | "cadence-invalid" | "cannot-join" | "cannot-unlock" | "card-unknown" | "cash-invalid" | "cash-missing" | "category-in-use" | "category-kept" | "category-missing" | "category-not-for-split" | "category-not-savings" | "category-twice" | "category-unknown" | "certificate-changed" | "certificate-unread" | "change-failed" | "change-refused" | "choice-invalid" | "claimed-as-invalid" | "class-invalid" | "class-not-served" | "clock-skew" | "closed-in-future" | "closed-year" | "code-invalid" | "code-used" | "code-wrong" | "colour-chosen" | "colour-fixed" | "colour-invalid" | "confirm-needed" | "contracts-invalid" | "contracts-missing" | "contribution-fixed" | "contributor-invalid" | "copy-locked" | "corporate-kind" | "count-mismatch" | "counted-fixed" | "counted-set" | "counting-invalid" | "coverage-invalid" | "daf-invalid" | "date-ahead" | "date-before-loan" | "date-in-future" | "date-invalid" | "date-missing" | "date-outside-plan" | "date-past" | "dates-invalid" | "day-invalid" | "days-invalid" | "deductible-not-a-contribution" | "deductible-on-parts" | "deliverable-invalid" | "deliverable-missing" | "dependent-filer" | "dependent-fixed" | "dependent-twice" | "description-missing" | "descriptor-checksum" | "descriptor-ending" | "descriptor-invalid" | "descriptor-unsupported" | "died-on-invalid" | "direction-invalid" | "document-fixed" | "donation-fixed" | "draw-invalid" | "driver-fixed" | "driver-invalid" | "due-date-missing" | "duration-invalid" | "duration-missing" | "ein-invalid" | "email-change-by-user" | "email-domain" | "email-invalid" | "email-taken" | "entity-unknown" | "every-invalid" | "expense-fixed" | "expired" | "expiry-required" | "extended-due-missing" | "fees-invalid" | "figure-corrected" | "figure-fixed" | "figure-invalid" | "figure-not-of-year" | "figure-shipped" | "file-empty" | "file-pruned" | "file-refused" | "filed-on-missing" | "filer-has-a-book" | "filer-unknown" | "filers-invalid" | "filers-only" | "filing-fixed" | "filing-missing" | "filing-unknown" | "fingerprint-invalid" | "fingerprint-mismatch" | "form-missing" | "fund-missing" | "gap-invalid" | "goal-fixed" | "goal-invalid" | "grantee-missing" | "group-built-in" | "group-delete" | "group-inactive" | "group-unknown" | "held-from-after" | "held-from-not-gift" | "holiday-invalid" | "how-invalid" | "http-error" | "id-clock" | "id-invalid" | "id-repeated" | "id-taken" | "image-too-large" | "improvement-fixed" | "income-missing" | "initialised" | "input-invalid" | "instrument-unknown" | "invalid-request" | "invalid-setting" | "item-fixed" | "items-missing" | "kept-by-invalid" | "key-exists" | "key-invalid" | "key-needed" | "kind-invalid" | "kind-not-for-account" | "label-invalid" | "label-taken" | "last-admin" | "lead-invalid" | "left-out-kept" | "left-out-unchanged" | "leg-grouped" | "leg-not-held" | "legs-differ" | "legs-missing" | "legs-twice" | "limit" | "limit-invalid" | "line-fixed" | "link-active" | "link-ended" | "link-invalid" | "link-invited" | "link-not-active" | "link-not-valid" | "link-paused" | "link-pending" | "link-requested" | "link-unchanged" | "loan-delete" | "loan-exists" | "loan-fixed" | "locked" | "locked-out" | "login-missing" | "long-assign" | "lot-invalid" | "lot-method-invalid" | "lot-unknown" | "lots-unbalanced" | "lump-incomplete" | "made-by-an-action" | "made-by-an-assignment" | "mapping-does-not-read" | "mapping-incomplete" | "margin-invalid" | "mask-invalid" | "merge-children" | "merge-itself" | "merge-kind" | "merge-level" | "metal-invalid" | "method-fixed" | "method-invalid" | "method-not-allowed" | "month-earlier" | "month-invalid" | "months-invalid" | "months-order" | "months-overlap" | "move-fixed" | "move-invalid" | "moves-needed" | "moves-off" | "multiplier-invalid" | "name-invalid" | "name-missing" | "name-taken" | "no-address" | "no-beneficiary" | "no-certificate" | "no-connector" | "no-email" | "no-key" | "no-option" | "no-terms" | "no-thumbnail" | "not-a-529" | "not-a-deposit" | "not-a-fund" | "not-a-home" | "not-a-loan" | "not-a-marriage" | "not-a-transfer" | "not-a-wallet" | "not-an-option" | "not-arrived" | "not-available" | "not-balanced" | "not-creator" | "not-found" | "not-in-budget" | "not-in-it" | "not-linked" | "not-married" | "not-moolakata" | "not-named" | "not-physical" | "not-reimbursable" | "not-requested" | "not-shared" | "not-signed-in" | "not-told-apart" | "not-yours-to-confirm" | "note-required" | "note-too-long" | "notes-too-long" | "nothing-held" | "nothing-open" | "nothing-to-close" | "nothing-to-prune" | "occasion-fixed" | "old-version" | "on-chain" | "one-spouse" | "opening-incomplete" | "option-kind" | "organisation-missing" | "organisation-unknown" | "origin-refused" | "overspend-invalid" | "owed-by-too-long" | "own-profile" | "owner-counts" | "owner-only" | "owner-sees-it" | "pairing-fixed" | "pairing-unconfirmed" | "parent-invalid" | "part-unknown" | "password-invalid" | "password-is-default" | "password-wrong" | "pattern-invalid" | "payee-too-long" | "payment-fixed" | "payments-mode-invalid" | "people-missing" | "percent-invalid" | "period-backwards" | "period-fixed" | "period-missing" | "periods-outside" | "periods-overlap" | "person-exists" | "person-invalid" | "person-is-user" | "person-read-only" | "person-unknown" | "phrase-gone" | "phrase-invalid" | "phrase-needed" | "phrase-wrong" | "pick-fixed" | "pick-not-a-sale" | "pick-over" | "picks-over" | "place-missing" | "plan-delete" | "plan-exists" | "plan-fixed" | "plan-line-delete" | "planned-elsewhere" | "points-day-invalid" | "points-missing" | "points-not-for-loan" | "points-purpose-invalid" | "portfolio-unknown" | "premium-invalid" | "price-fixed" | "price-missing" | "price-negative" | "price-typed" | "principal-invalid" | "private-key" | "progress-invalid" | "projection-unknown" | "protocol-unsupported" | "public-url-needed" | "purity-invalid" | "quantity-invalid" | "quarter-invalid" | "range-invalid" | "rate-invalid" | "rate-limited" | "ratio-invalid" | "ratio-not-for-kind" | "re-encrypting" | "read-only" | "reading-off" | "reauth-required" | "receipt-linked" | "receipt-read-only" | "receipt-type" | "receipt-unreadable" | "receipt-unshowable" | "receipt-uploaded" | "reconciled" | "reconciliation-fixed" | "reencrypt-pending" | "reference-missing" | "refused" | "reimbursable-invalid" | "relation-invalid" | "relationship-exists" | "replayed" | "required" | "reserve-unknown" | "result-invalid" | "right-invalid" | "root-invalid" | "row-not-cash" | "row-unknown" | "rows-missing" | "rule-sets-nothing" | "same-person" | "save-refused" | "scope-invalid" | "sealed-invalid" | "secret-refused" | "sent-invalid" | "server-error" | "server-only" | "session-expired" | "setting-fixed" | "setting-internal" | "setting-saved" | "setting-unknown" | "settings-invalid" | "settings-missing" | "setup-done" | "setup-required" | "sex-invalid" | "share-fixed" | "share-invalid" | "share-read-only" | "shared" | "short-exercise" | "sign-in-needs-tls" | "signup-needs-email" | "signup-off" | "since-future" | "since-invalid" | "since-required" | "smtp-failed" | "smtp-not-set" | "sold-before-bought" | "source-added" | "source-failed" | "source-fixed" | "source-invalid" | "source-unknown" | "split-fixed" | "split-trade" | "splits-unbalanced" | "stale" | "stale-version" | "start-after-payment" | "starting" | "state-invalid" | "statement-does-not-add-up" | "statement-interval-invalid" | "statement-kept-already" | "statements-off" | "status-invalid" | "strategy-fixed" | "strike-invalid" | "symbol-invalid" | "symbol-missing" | "sync-account-missing" | "tag-invalid" | "tag-taken" | "tag-unknown" | "tagged" | "tags-invalid" | "target-invalid" | "tax-tag-invalid" | "term-invalid" | "testnet" | "theme-invalid" | "time-zone-kept" | "token-fixed" | "token-refused" | "too-large" | "too-long" | "too-many" | "too-many-ops" | "too-many-rules" | "too-many-tries" | "too-many-wrong" | "total-check-blank" | "total-check-fixed" | "trade-incomplete" | "transaction-fixed" | "transaction-unknown" | "transfer-taken" | "two-step-expired" | "two-step-not-started" | "two-step-off" | "two-step-on" | "type-fixed" | "type-invalid" | "type-not-allowed" | "unit-invalid" | "unknown-setting" | "unlocked-already" | "unreachable" | "unsigned" | "unsupported-type" | "until-before-from" | "upload-gone" | "uploads-busy" | "uploads-in-flight" | "user-delete" | "user-inactive" | "user-unknown" | "username-fixed" | "username-invalid" | "username-taken" | "valuation-fixed" | "valuation-invalid" | "value-invalid" | "value-missing" | "version-required" | "weight-invalid" | "word-wrong" | "words-wrong" | "write-refused" | "year-invalid" | "year-missing" | "year-unknown" | "years-invalid" | "zone-invalid") | string)} code
+ * @property {(("account-disabled" | "account-fixed" | "account-in-book" | "account-missing" | "account-not-counted" | "account-not-plans" | "account-unknown" | "accounts-unknown" | "action-fixed" | "address-invalid" | "admin-exists" | "admins-only" | "allocation-invalid" | "already-attached" | "already-joined" | "already-linked" | "amends-itself" | "amount-invalid" | "amount-mismatch" | "amount-negative" | "amount-sign" | "ancestor-loop" | "anchor-fixed" | "anchor-imported" | "answer-unsigned" | "assumption-invalid" | "assumptions-exist" | "avatar-invalid" | "bad-credentials" | "bad-signature" | "basis-invalid" | "basis-on-lots" | "benchmark-invalid" | "beneficiary-invalid" | "birthday-incomplete" | "bitcoin-not-set" | "book-fixed" | "budget-required" | "budget-unknown" | "built-on-invalid" | "busy" | "cadence-invalid" | "cannot-join" | "cannot-unlock" | "card-unknown" | "cash-invalid" | "cash-missing" | "category-in-use" | "category-kept" | "category-missing" | "category-not-for-split" | "category-not-savings" | "category-twice" | "category-unknown" | "certificate-changed" | "certificate-unread" | "change-failed" | "change-refused" | "choice-invalid" | "claimed-as-invalid" | "class-invalid" | "class-not-served" | "clock-skew" | "closed-in-future" | "closed-year" | "code-invalid" | "code-used" | "code-wrong" | "colour-chosen" | "colour-fixed" | "colour-invalid" | "confirm-needed" | "contracts-invalid" | "contracts-missing" | "contribution-fixed" | "contributor-invalid" | "copy-locked" | "corporate-kind" | "count-mismatch" | "counted-fixed" | "counted-set" | "counting-invalid" | "coverage-invalid" | "daf-invalid" | "date-ahead" | "date-before-loan" | "date-in-future" | "date-invalid" | "date-missing" | "date-outside-plan" | "date-past" | "dates-invalid" | "day-invalid" | "days-invalid" | "deductible-not-a-contribution" | "deductible-on-parts" | "deliverable-invalid" | "deliverable-missing" | "dependent-filer" | "dependent-fixed" | "dependent-twice" | "description-missing" | "descriptor-checksum" | "descriptor-ending" | "descriptor-invalid" | "descriptor-unsupported" | "died-on-invalid" | "direction-invalid" | "document-fixed" | "donation-fixed" | "draw-invalid" | "driver-fixed" | "driver-invalid" | "due-date-missing" | "duration-invalid" | "duration-missing" | "ein-invalid" | "email-change-by-user" | "email-domain" | "email-invalid" | "email-taken" | "entity-unknown" | "every-invalid" | "expense-fixed" | "expired" | "expiry-required" | "extended-due-missing" | "fees-invalid" | "figure-corrected" | "figure-fixed" | "figure-invalid" | "figure-not-of-year" | "figure-shipped" | "file-empty" | "file-pruned" | "file-refused" | "filed-on-missing" | "filer-has-a-book" | "filer-unknown" | "filers-invalid" | "filers-only" | "filing-fixed" | "filing-missing" | "filing-unknown" | "fingerprint-invalid" | "fingerprint-mismatch" | "form-missing" | "fund-missing" | "gap-invalid" | "goal-fixed" | "goal-invalid" | "grantee-missing" | "group-built-in" | "group-delete" | "group-inactive" | "group-unknown" | "held-from-after" | "held-from-not-gift" | "holiday-invalid" | "how-invalid" | "http-error" | "id-clock" | "id-invalid" | "id-repeated" | "id-taken" | "image-too-large" | "improvement-fixed" | "income-missing" | "initialised" | "input-invalid" | "instrument-unknown" | "invalid-extra-forbidden" | "invalid-request" | "invalid-setting" | "item-fixed" | "items-missing" | "kept-by-invalid" | "key-exists" | "key-invalid" | "key-needed" | "kind-invalid" | "kind-not-for-account" | "label-invalid" | "label-taken" | "last-admin" | "lead-invalid" | "left-out-kept" | "left-out-unchanged" | "leg-grouped" | "leg-not-held" | "legs-differ" | "legs-missing" | "legs-twice" | "limit" | "limit-invalid" | "line-fixed" | "link-active" | "link-ended" | "link-invalid" | "link-invited" | "link-not-active" | "link-not-valid" | "link-paused" | "link-pending" | "link-requested" | "link-unchanged" | "loan-delete" | "loan-exists" | "loan-fixed" | "locked" | "locked-out" | "login-missing" | "long-assign" | "lot-invalid" | "lot-method-invalid" | "lot-unknown" | "lots-unbalanced" | "lump-incomplete" | "made-by-an-action" | "made-by-an-assignment" | "mapping-does-not-read" | "mapping-incomplete" | "margin-invalid" | "mask-invalid" | "merge-children" | "merge-itself" | "merge-kind" | "merge-level" | "metal-invalid" | "method-fixed" | "method-invalid" | "method-not-allowed" | "month-earlier" | "month-invalid" | "months-invalid" | "months-order" | "months-overlap" | "move-fixed" | "move-invalid" | "moves-needed" | "moves-off" | "multiplier-invalid" | "name-invalid" | "name-missing" | "name-taken" | "no-address" | "no-beneficiary" | "no-certificate" | "no-connector" | "no-email" | "no-key" | "no-option" | "no-terms" | "no-thumbnail" | "not-a-529" | "not-a-deposit" | "not-a-fund" | "not-a-home" | "not-a-loan" | "not-a-marriage" | "not-a-transfer" | "not-a-wallet" | "not-an-option" | "not-arrived" | "not-available" | "not-balanced" | "not-creator" | "not-found" | "not-in-budget" | "not-in-it" | "not-linked" | "not-married" | "not-moolakata" | "not-named" | "not-physical" | "not-reimbursable" | "not-requested" | "not-shared" | "not-signed-in" | "not-told-apart" | "not-yours-to-confirm" | "note-required" | "note-too-long" | "notes-too-long" | "nothing-held" | "nothing-open" | "nothing-to-close" | "nothing-to-prune" | "occasion-fixed" | "old-version" | "on-chain" | "one-spouse" | "opening-incomplete" | "option-kind" | "organisation-missing" | "organisation-unknown" | "origin-refused" | "overspend-invalid" | "owed-by-too-long" | "own-profile" | "owner-counts" | "owner-only" | "owner-sees-it" | "pairing-fixed" | "pairing-unconfirmed" | "parent-invalid" | "part-unknown" | "password-invalid" | "password-is-default" | "password-wrong" | "pattern-invalid" | "payee-too-long" | "payment-fixed" | "payments-mode-invalid" | "people-missing" | "percent-invalid" | "period-backwards" | "period-fixed" | "period-missing" | "periods-outside" | "periods-overlap" | "person-exists" | "person-invalid" | "person-is-user" | "person-read-only" | "person-unknown" | "phrase-gone" | "phrase-invalid" | "phrase-needed" | "phrase-wrong" | "pick-fixed" | "pick-not-a-sale" | "pick-over" | "picks-over" | "place-missing" | "plan-delete" | "plan-exists" | "plan-fixed" | "plan-line-delete" | "planned-elsewhere" | "points-day-invalid" | "points-missing" | "points-not-for-loan" | "points-purpose-invalid" | "portfolio-unknown" | "premium-invalid" | "price-fixed" | "price-missing" | "price-negative" | "price-typed" | "principal-invalid" | "private-key" | "progress-invalid" | "projection-unknown" | "protocol-unsupported" | "public-url-needed" | "purity-invalid" | "quantity-invalid" | "quarter-invalid" | "range-invalid" | "rate-invalid" | "rate-limited" | "ratio-invalid" | "ratio-not-for-kind" | "re-encrypting" | "read-only" | "reading-off" | "reauth-required" | "receipt-linked" | "receipt-read-only" | "receipt-type" | "receipt-unreadable" | "receipt-unshowable" | "receipt-uploaded" | "reconciled" | "reconciliation-fixed" | "reencrypt-pending" | "reference-missing" | "refused" | "reimbursable-invalid" | "relation-invalid" | "relationship-exists" | "replayed" | "required" | "reserve-unknown" | "result-invalid" | "right-invalid" | "root-invalid" | "row-not-cash" | "row-unknown" | "rows-missing" | "rule-sets-nothing" | "same-person" | "save-refused" | "scope-invalid" | "sealed-invalid" | "secret-refused" | "sent-invalid" | "server-error" | "server-only" | "session-expired" | "setting-fixed" | "setting-internal" | "setting-saved" | "setting-unknown" | "settings-invalid" | "settings-missing" | "sex-invalid" | "share-fixed" | "share-invalid" | "share-read-only" | "shared" | "short-exercise" | "sign-in-needs-tls" | "signup-needs-email" | "signup-off" | "since-future" | "since-invalid" | "since-required" | "smtp-failed" | "smtp-not-set" | "sold-before-bought" | "source-added" | "source-failed" | "source-fixed" | "source-invalid" | "source-unknown" | "split-fixed" | "split-trade" | "splits-unbalanced" | "stale" | "stale-version" | "start-after-payment" | "starting" | "state-invalid" | "statement-does-not-add-up" | "statement-interval-invalid" | "statement-kept-already" | "statements-off" | "status-invalid" | "strategy-fixed" | "strike-invalid" | "symbol-invalid" | "symbol-missing" | "sync-account-missing" | "tag-invalid" | "tag-taken" | "tag-unknown" | "tagged" | "tags-invalid" | "target-invalid" | "tax-tag-invalid" | "term-invalid" | "testnet" | "time-zone-kept" | "token-fixed" | "token-refused" | "too-large" | "too-long" | "too-many" | "too-many-ops" | "too-many-rules" | "too-many-tries" | "too-many-wrong" | "total-check-blank" | "total-check-fixed" | "trade-incomplete" | "transaction-fixed" | "transaction-unknown" | "transfer-taken" | "two-step-expired" | "two-step-not-started" | "two-step-off" | "two-step-on" | "type-fixed" | "type-invalid" | "type-not-allowed" | "unit-invalid" | "unknown-setting" | "unlocked-already" | "unreachable" | "unsigned" | "unsupported-type" | "until-before-from" | "upload-gone" | "uploads-busy" | "uploads-in-flight" | "user-delete" | "user-inactive" | "user-unknown" | "username-fixed" | "username-invalid" | "username-taken" | "valuation-fixed" | "valuation-invalid" | "value-invalid" | "value-missing" | "version-required" | "weight-invalid" | "word-wrong" | "words-wrong" | "write-refused" | "year-invalid" | "year-missing" | "year-unknown" | "years-invalid" | "zone-invalid") | string)} code
  * @property {string} message
+ * @property {Array<import('../kit/dec.js').Dec>} [amounts]
  */
 
 /**
@@ -3440,7 +3447,6 @@
  * @property {(string | null)} avatar
  * @property {string} timeZone
  * @property {string} zone
- * @property {string} theme
  * @property {string} personId
  * @property {string} sex
  * @property {(number | null)} birthMonth
@@ -3453,6 +3459,7 @@
  * @property {TwoStep} twoStep
  * @property {Array<Relation>} relations
  * @property {(Spouse | null)} spouse
+ * @property {(Partner | null)} partner
  * @property {number} version
  */
 
@@ -3466,7 +3473,7 @@
  * @property {string} ownerName
  * @property {Object<string, unknown>} builtOn
  * @property {string} builtOnLabel
- * @property {string} headline
+ * @property {(string | SaidOut)} headline
  * @property {(string | null)} status
  * @property {boolean} shown
  * @property {number} sharedWith
@@ -3499,7 +3506,7 @@
  * @property {string} ownerName
  * @property {Object<string, unknown>} builtOn
  * @property {string} builtOnLabel
- * @property {string} headline
+ * @property {(string | SaidOut)} headline
  * @property {(string | null)} status
  * @property {boolean} shown
  * @property {number} sharedWith
@@ -3527,7 +3534,7 @@
  * @property {import('../kit/dec.js').Dec} amount
  * @property {string} cadence
  * @property {string} source
- * @property {string} detail
+ * @property {(string | SaidOut)} detail
  * @property {(import('../kit/dec.js').Dec | null)} target
  */
 
@@ -4015,6 +4022,14 @@
  */
 
 /**
+ * Words that name amounts (S12.3): `{0}`, `{1:+}`, `{2:0}` mark where each amount goes,
+ * signed or in whole dollars; the browser draws each as an amount.
+ * @typedef {Object} SaidOut
+ * @property {string} text
+ * @property {Array<import('../kit/dec.js').Dec>} amounts
+ */
+
+/**
  * @typedef {Object} Sale
  * @property {string} soldOn
  * @property {import('../kit/dec.js').Dec} proceeds
@@ -4054,7 +4069,7 @@
  * @property {(string | null)} followingSince
  * @property {string} createdAt
  * @property {number} version
- * @property {string} headline
+ * @property {(string | SaidOut)} headline
  */
 
 /**
@@ -4142,14 +4157,6 @@
  * @property {string} how
  * @property {string} date
  * @property {import('../kit/dec.js').Dec} contracts
- */
-
-/**
- * @typedef {Object} Setup
- * @property {string} password
- * @property {string} email
- * @property {(string | null)} [displayName]
- * @property {(string | null)} [sex]
  */
 
 /**
@@ -4870,7 +4877,6 @@
  * @property {boolean} [active]
  * @property {Array<string>} [groupIds]
  * @property {(string | null)} [avatar]
- * @property {string} [theme]
  * @property {(number | null)} [birthMonth]
  * @property {(number | null)} [birthDay]
  * @property {(number | null)} [birthYear]
@@ -5259,6 +5265,12 @@
  */
 
 /**
+ * The questions a step asks first, answered (S13.8.11.5): each `{code, id}`.
+ * @typedef {Object} moolakata__ui__projections__Confirm
+ * @property {Array<Confirmed>} [confirm]
+ */
+
+/**
  * A transaction it supports, the account it is kept on (a statement), or what else it is
  * kept with: an item, a qualified expense, a gift, a donation, a tax document. `id` and
  * `version` are the link's own (`ReceiptLink`); a tax document's file has none.
@@ -5320,7 +5332,7 @@
  * @property {import('../kit/dec.js').Dec} personTotal
  * @property {(string | null)} across
  * @property {boolean} over
- * @property {string} note
+ * @property {(string | SaidOut)} note
  * @property {(import('../kit/dec.js').Dec | null)} [rothAllowed]
  * @property {boolean} [rothOver]
  */
@@ -5363,6 +5375,12 @@
  * @property {(boolean | null)} [deductible]
  * @property {string} id
  * @property {number} version
+ */
+
+/**
+ * @typedef {Object} moolakata__ui__welcome__Confirm
+ * @property {string} token
+ * @property {Object<string, string>} [words]
  */
 
 export {};

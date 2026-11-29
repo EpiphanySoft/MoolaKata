@@ -1,7 +1,9 @@
 // Profile (requirements S12.2.16): name, sex, birthday and relationships (S10.10), email,
-// avatar, password, two-step sign-in (S10.1.6), time zone, theme and alert emails.
+// avatar, password, two-step sign-in (S10.1.6), time zone, alert emails, the bitcoin unit
+// (S1.6.4) and connections (S18.6.4). The theme is the sidebar's, each browser's (S12.1.1).
 import { useState } from 'preact/hooks';
 import { html } from '../app/html.js';
+import { said } from '../kit/amount.js';
 import { api } from '../api/client.js';
 import { date, today } from '../kit/format.js';
 import { useApi, useSubmit } from '../app/hooks.js';
@@ -12,10 +14,10 @@ import { toast } from '../kit/toast.js';
 import { Dialog, openDialog } from '../kit/dialog.js';
 import { ModelsChart } from '../charts/chart.js';
 import { useDialogGuide, useGuide } from '../components/help.js';
-import { applyTheme, theme } from '../store/prefs.js';
 import { loadSession, session } from '../store/session.js';
 import { AccessTokens } from '../components/tokens.js';
 import { Connections } from '../components/connections.js';
+import { NOT_AN_IMAGE, squareAvatar } from '../components/avatar-pick.js';
 import { copied, num } from '../kit/dec.js';
 import { Record as Rec } from '../app/draft.js';
 import { DraftForm, RecField, saveNow, useDraft } from '../components/draft-form.js';
@@ -88,27 +90,10 @@ export default function Profile() {
   const pickAvatar = (/** @type {any} */ ev) => {
     const file = ev.currentTarget.files?.[0];
     if (!file) return;
-    const img = new Image();
-    img.onload = () => {
-      // Made small in the browser: a 128-pixel square.
-      const c = document.createElement('canvas');
-      c.width = c.height = 128;
-      const side = Math.min(img.width, img.height);
-      c.getContext('2d')?.drawImage(
-        img,
-        (img.width - side) / 2,
-        (img.height - side) / 2,
-        side,
-        side,
-        0,
-        0,
-        128,
-        128,
-      );
-      rec.set('avatar', c.toDataURL('image/webp', 0.85));
-      URL.revokeObjectURL(img.src);
-    };
-    img.src = URL.createObjectURL(file);
+    squareAvatar(file).then(
+      (url) => rec.set('avatar', url),
+      () => rec.refuse('avatar', NOT_AN_IMAGE),
+    );
   };
   const birthday = rec.typed('birthday') ??
     DAY.show(rec.get('birthYear'), rec.get('birthMonth'), rec.get('birthDay'));
@@ -116,8 +101,6 @@ export default function Profile() {
     <div class="grid g2" style=${{ alignItems: 'start' }}>
       <${DraftForm} f=${fd} class="card" where="Profile" what="Your profile"
         saved=${() => {
-          theme.value = rec.get('theme');
-          applyTheme();
           toast('Saved');
           res.reload();
           loadSession();
@@ -131,7 +114,7 @@ export default function Profile() {
               ? html`<button type="button" class="btn sm" onClick=${() =>
                 rec.set('avatar', null)}>Remove</button>`
               : null}</div>
-          ${rec.error('avatar') ? html`<div class="err">${rec.error('avatar')}</div>` : null}
+          ${rec.error('avatar') ? html`<div class="err">${said(rec.error('avatar'))}</div>` : null}
           <${RecField} rec=${rec} name="displayName" label="Display name" />
           <${RecField} rec=${zrec} name="timeZone" label="Time zone"
             options=${[[
@@ -141,10 +124,6 @@ export default function Profile() {
           ${zrec.isChanged('timeZone')
             ? html`<${RecField} rec=${zrec} name="since" label="Since when?" id="since-when" />`
             : null}
-          <${RecField} rec=${rec} name="theme" label="Theme" options=${[['dark', 'Dark'], [
-            'light',
-            'Light',
-          ], ['system', "The system's"]]} />
           <div class="row">
             <${RecField} rec=${rec} name="sex" label="Sex" options=${[['female', 'Female'], [
               'male',
@@ -319,10 +298,10 @@ function RelationshipDialog({ close, me, r }) {
   useDialogGuide('dialog-relationship');
   const persons = useApi('/persons');
   const admin = !!session.value?.user?.admin;
-  // A stored relationship, read from the side of the first person shown.
+  // A stored relationship, read from the user's side: Profile lists their own alone.
   const start = () => {
     if (!r) return { who: me, relation: 'spouse', other: '', fromDate: '', toDate: '', label: '' };
-    const who = r.person1.id === me || r.person2.id === me ? me : r.person1.id;
+    const who = me;
     const otherId = who === r.person1.id ? r.person2.id : r.person1.id;
     const relation = r.relation === 'child'
       ? (r.person1.id === who ? 'parent-of' : 'child-of')
@@ -700,7 +679,7 @@ function Assumptions() {
                             setClass(k, 'return')(ev.currentTarget.value)} />${err(
                               `classes.${k}.return`,
                             )
-                            ? html`<div class="err">${err(`classes.${k}.return`)}</div>`
+                            ? html`<div class="err">${said(err(`classes.${k}.return`))}</div>`
                             : null}</td>
               <td class="num"><input class="in num" style=${{
                 maxWidth: '90px',
@@ -710,7 +689,7 @@ function Assumptions() {
                             setClass(k, 'volatility')(ev.currentTarget.value)} />${err(
                               `classes.${k}.volatility`,
                             )
-                            ? html`<div class="err">${err(`classes.${k}.volatility`)}</div>`
+                            ? html`<div class="err">${said(err(`classes.${k}.volatility`))}</div>`
                             : null}</td>
             </tr>
           `

@@ -25,6 +25,7 @@ from .conventions import (
     Model,
     Money,
     Ratio,
+    SaidText,
 )
 from .deps import Caller, admin, caller, server
 
@@ -42,7 +43,7 @@ class ProjectionRow(Model):
     ownerName: str
     builtOn: dict
     builtOnLabel: str
-    headline: str
+    headline: SaidText
     status: str | None
     shown: bool
     sharedWith: int
@@ -65,6 +66,32 @@ class NewProjection(Model):
 
 class Activated(Model):
     replaced: list[str]
+
+
+class Confirm(Model):
+    """The questions a step asks first, answered (S13.8.11.5): each `{code, id}`."""
+
+    confirm: list[save.Confirmed] = Field(default_factory=list)
+
+
+REPLACES = "replaces-active"
+
+
+def _replacing(other: Projection, shared: list[str], goal: str) -> str:
+    """What making another active asks about one it turns off (S6.7.1): the accounts a savings
+    target shares with it, or that it is the plan for the same people or beneficiary."""
+    if shared:
+        # Listed as the dialog lists them (Intl.ListFormat's English): A, B, and C.
+        names = (
+            shared[0]
+            if len(shared) == 1
+            else " and ".join(shared)
+            if len(shared) == 2
+            else ", ".join(shared[:-1]) + ", and " + shared[-1]
+        )
+        return f"{other.name} is active on {names}."
+    who = "beneficiary" if goal == "education" else "people"
+    return f"{other.name} is the active plan for the same {who}."
 
 
 class Replaced(Model):
@@ -94,7 +121,7 @@ def row(s, c_id: str, p: Projection, held: Perms, result: dict | None = None) ->
         ownerName=owner.displayName if owner else "",
         builtOn=projections.seen_spec(s, p, c_id),
         builtOnLabel=result["builtOnLabel"],
-        headline=projections.headline(p, result["answer"]),
+        headline=projections.headline(p, result),
         status=track["status"] if track else None,
         shown=held.mine or _shown(s, c_id, p.id),
         sharedWith=len(access.holders_of(s, Projection, p.id)) - 1 if held.shareable else 0,
@@ -127,8 +154,11 @@ def _get(s, user_id: str, pid: str, need: str = "read") -> tuple[Projection, Per
     return p, perms
 
 
-def _check(s, user_id: str, name, goal, built, inputs, kept=None) -> list[FieldError]:
-    """`kept`: the beneficiary the projection already names, if any."""
+def _check(
+    s, user_id: str, name, goal, built, inputs, kept=None, kept_people=()
+) -> list[FieldError]:
+    """`kept`: the beneficiary the projection already names, if any; `kept_people`, the people
+    it already names, who stay though the user no longer sees them (R3.14)."""
     errors = []
     if name is not None and (not str(name).strip() or len(name) > 80):
         errors.append(FieldError("name", "name-invalid", "Enter a name of up to 80 characters."))
@@ -167,13 +197,96 @@ def _check(s, user_id: str, name, goal, built, inputs, kept=None) -> list[FieldE
                 or any(not isinstance(i, str) or i not in mine for i in ids)
             ):
                 errors.append(FieldError("builtOn", "accounts-unknown", "Choose accounts."))
-    if inputs is not None:
-        errors += _check_inputs(inputs, goal)
-        who = inputs.get("beneficiary")
-        # The one it already names stays, seen by the user or not (R3.14).
-        if (goal == "education" or who is not None) and not (who and who == kept):
-            errors += _check_beneficiary(s, user_id, who)
+    # The inputs are always a group of figures (Loose), an empty one when none are sent.
+    errors += _check_inputs(inputs, goal)
+    who = inputs.get("beneficiary")
+    # The one it already names stays, seen by the user or not (R3.14).
+    if (goal == "education" or who is not None) and not (who and who == kept):
+        errors += _check_beneficiary(s, user_id, who)
+    # What reads the people themselves, once the inputs are each of their kind.
+    if goal == "retirement" and not errors:
+        errors += _check_people(s, user_id, inputs, kept_people)
+    if goal == "education" and not errors:
+        errors += _check_school_until(s, inputs)
+    if goal == "savings" and not errors:
+        errors += _check_saving_until(s, user_id, inputs)
     return errors
+
+
+def _check_people(s, user_id: str, inputs: dict, kept_people=()) -> list[FieldError]:
+    """Retirement's people (S6.2.1, S10.10): each a household person the user sees, or one it
+    named already; each birth year set, never stood in for (R3.11). Then its end of saving,
+    which their birth years place, before retirement (S6.1.2)."""
+    from .. import people
+
+    errors, rows = [], []
+    for i, p in enumerate(inputs.get("people") or []):
+        row = projections.person_row(s, p["personId"])
+        if row is None or (
+            p["personId"] not in kept_people and not people.readable(s, user_id, row.id)
+        ):
+            errors.append(FieldError(f"inputs.people.{i}.personId", "input-invalid",
+                                     "Choose who this is."))  # fmt: skip
+        elif row.birthYear is None:
+            errors.append(FieldError(f"inputs.people.{i}.birthYear", "input-invalid",
+                                     projections.no_birth_year(row)))  # fmt: skip
+        else:
+            rows.append({"birthYear": row.birthYear, "retireAge": p.get("retireAge")})
+    until = inputs.get("until")
+    if errors or not isinstance(until, dict):
+        return errors
+    # The household retires when the last of them does (S6.4.2.1); the inputs' check has
+    # made each age a whole number, an until's person one of them, its date a date.
+    retire = max(r["birthYear"] + int(r["retireAge"]) for r in rows)
+    if "age" in until:
+        if rows[until["person"]]["birthYear"] + until["age"] > retire:
+            errors.append(FieldError("inputs.until.age", "input-invalid", "Before retirement."))
+    elif dt.date.fromisoformat(until["date"]).year >= retire:
+        errors.append(FieldError("inputs.until.date", "input-invalid", "Before retirement."))
+    return errors
+
+
+def _check_saving_until(s, user_id: str, inputs: dict) -> list[FieldError]:
+    """A savings target's saving stops by its date, or earlier at a household person's age
+    (S6.1.2): one the user sees, whose birth year is set, reaching it before the date."""
+    from .. import people
+    from ..store.entities.education import Person
+
+    until = inputs.get("until")
+    if not isinstance(until, dict) or "personId" not in until:
+        return []
+    p = s.get(Person, until["personId"])
+    if p is None or not people.readable(s, user_id, p.id):
+        return [FieldError("inputs.until.personId", "input-invalid", "Choose a person.")]
+    if p.birthYear is None:
+        # An age is reached in a year only a birth year gives; nothing stands in (R3.11).
+        words = f"{p.name}'s birth year isn't set: choose a date, or set it."
+        return [FieldError("inputs.until.personId", "input-invalid", words)]
+    # The target date is a date by now: the inputs' check refuses one that isn't.
+    if p.birthYear + until["age"] > dt.date.fromisoformat(inputs["date"]).year:
+        return [FieldError("inputs.until.age", "input-invalid", "Before the target date.")]
+    return []
+
+
+def _check_school_until(s, inputs: dict) -> list[FieldError]:
+    """An education goal's contributions end when school starts, or earlier (S6.1.2): at an
+    age of the beneficiary's before the age school starts, or on a date before its Sep 1."""
+    until = inputs.get("until")
+    if not isinstance(until, dict):
+        return []
+    year = clock.today().year
+    school = projections.education_school(s, inputs, year)
+    # An age or a date, each of its kind: the inputs' check refuses any other.
+    if "age" in until:
+        if school["birthYear"] is None:
+            # An age is reached in a year only a birth year gives; nothing stands in (R3.11).
+            words = f"{school['name']}'s birth year isn't set: choose a date."
+            return [FieldError("inputs.until.age", "input-invalid", words)]
+        if until["age"] >= int(inputs.get("startAge") or 18):
+            return [FieldError("inputs.until.age", "input-invalid", "Before school starts.")]
+    elif dt.date.fromisoformat(until["date"]) >= dt.date(school["firstYear"], 9, 1):
+        return [FieldError("inputs.until.date", "input-invalid", "Before school starts.")]
+    return []
 
 
 def _check_beneficiary(s, user_id: str, who) -> list[FieldError]:
@@ -220,7 +333,7 @@ def _mix(mix) -> bool:
 # null, is refused at its field, never read as 0 or a default (R3.11).
 READS = {
     "retirement": ("contribution.amount", "contribution.growth", "horizonAge", "fees"),
-    "savings": ("monthly", "fees"),
+    "savings": ("target", "monthly", "fees"),
     "education": ("monthly", "fees"),
 }
 
@@ -298,10 +411,81 @@ def _check_overrides(overrides: dict, e: list) -> None:
                     e.append(FieldError(f"{where}.{name}", "input-invalid", "Not a figure."))
 
 
+def _check_until(inputs: dict, goal, people: list, e: list) -> None:
+    """When contributions end (S6.1.2): by default at retirement, school's start or the target
+    date; or earlier, at an age (one of retirement's people, an education goal's beneficiary,
+    or for a savings target a household person named by `personId`) or on a date. Never after
+    the default."""
+    until = inputs.get("until")
+    at = "inputs.until"
+    if until is None:
+        return
+    keys = {"age", "date"} & set(until) if isinstance(until, dict) else set()
+    allowed = {
+        "retirement": {"age", "person", "date"},
+        "savings": {"age", "personId", "date"},
+    }.get(goal, {"age", "date"})
+    if len(keys) != 1 or set(until) - allowed:
+        e.append(FieldError(at, "input-invalid", "An age or a date."))
+        return
+    year = clock.today().year
+    if "age" in until:
+        age = until["age"]
+        if not _number(age, 0, 120) or not isinstance(age, int):
+            e.append(FieldError(f"{at}.age", "input-invalid", "Between 0 and 120."))
+            return
+        if goal == "savings" and not isinstance(until.get("personId"), str):
+            e.append(FieldError(f"{at}.personId", "input-invalid", "Choose a person."))
+            return
+        if goal != "retirement":
+            return
+        who = until.get("person")
+        if isinstance(who, bool) or not isinstance(who, int) or not 0 <= who < max(1, len(people)):
+            e.append(FieldError(f"{at}.person", "input-invalid", "One of the people."))
+            return
+        return
+    try:
+        if not isinstance(until["date"], str):
+            raise ValueError
+        when = dt.date.fromisoformat(until["date"])
+    except ValueError:
+        e.append(FieldError(f"{at}.date", "date-invalid", "A date."))
+        return
+    if when <= clock.today():
+        e.append(FieldError(f"{at}.date", "date-past", "A date in the future."))
+    elif goal == "savings" and isinstance(inputs.get("date"), str):
+        try:
+            target = dt.date.fromisoformat(inputs["date"])
+        except ValueError:
+            return
+        if when >= target:
+            e.append(FieldError(f"{at}.date", "input-invalid", "Before the target date."))
+    if when.year > year + 100:
+        e.append(FieldError(f"{at}.date", "date-invalid", "A date within 100 years."))
+
+
+# What each goal type reads of its inputs (S6.1, S6.2, S6.3): any other key is refused, as the
+# API's models refuse a field they don't know, never kept unread.
+COMMON = {"fees", "bitcoinModel", "overrides", "runs", "until"}
+KEYS = {
+    "retirement": COMMON | {"people", "contribution", "withdrawal", "income", "horizonAge"},
+    "savings": COMMON | {"target", "date", "monthly"},
+    "education": COMMON | {"beneficiary", "firstYear", "startAge", "schoolYears", "costBasis",
+                           "cost", "monthly"},
+}  # fmt: skip
+
+
 def _check_inputs(inputs: dict, goal=None) -> list[FieldError]:
+    unread = [k for k in inputs if goal in KEYS and k not in KEYS[goal]]
+    extra = [
+        FieldError(f"inputs.{k}", "invalid-extra-forbidden", "Extra inputs are not permitted")
+        for k in unread
+    ]
+    # Refused whole: what an unread key holds isn't judged too.
+    inputs = {k: v for k, v in inputs.items() if k not in unread}
     e: list[FieldError] = []
     if not _shape(inputs, e):
-        return e
+        return extra + e
     reads = READS.get(goal, ())
     for path, lo, hi, words in (
         ("contribution.amount", 0, 10_000_000, "Zero or more."),
@@ -311,16 +495,26 @@ def _check_inputs(inputs: dict, goal=None) -> list[FieldError]:
         ("fees", 0, 5, "Between 0% and 5%."),
     ):
         _num(inputs, path, lo, hi, e, words, asked=path in reads)
-    _num(inputs, "target", 0, MOST, e, "Zero or more.")
+    _num(inputs, "target", 0, MOST, e, "Zero or more.", asked="target" in reads)
     _num(inputs, "startAge", 3, 40, e, "Between 3 and 40.")
     _num(inputs, "schoolYears", 1, 12, e, "Between 1 and 12.")
     _num(inputs, "cost", 0, 1_000_000, e, "Zero or more.")
     if inputs.get("costBasis") not in (None, "public", "private", "typed"):
         e.append(FieldError("inputs.costBasis", "input-invalid", "Public, private or typed."))
-    for i, _ in enumerate(inputs.get("people") or []):
-        _num(inputs, f"people.{i}.retireAge", 30, 90, e, "Between 30 and 90.")
+    listed = inputs.get("people") or []
+    for i, _ in enumerate(listed):
+        # Each person's retirement age is read as given: a blank is refused, never read as 65
+        # (R3.11); the field's default link fills that in. More than a couple is refused whole.
+        _num(inputs, f"people.{i}.retireAge", 30, 90, e, "Between 30 and 90.",
+             asked=goal == "retirement" and len(listed) <= 2)  # fmt: skip
+        age = listed[i].get("retireAge") if isinstance(listed[i], dict) else None
+        if isinstance(age, float) and 30 <= age <= 90 and not age.is_integer():
+            e.append(FieldError(f"inputs.people.{i}.retireAge", "input-invalid",
+                                "A whole number of years."))  # fmt: skip
     _num(inputs, "runs", 100, 5000, e, "Between 100 and 5,000.", required=True)
-    if inputs.get("date"):
+    if goal == "savings" and not inputs.get("date"):
+        e.append(FieldError("inputs.date", "date-invalid", "A date."))
+    elif inputs.get("date"):
         try:
             if not isinstance(inputs["date"], str):
                 raise ValueError
@@ -335,21 +529,24 @@ def _check_inputs(inputs: dict, goal=None) -> list[FieldError]:
     # or first year of school within the next 100 (S6.4).
     year = clock.today().year
     people = inputs.get("people") or []
-    if not isinstance(people, list) or len(people) > 2:
+    # Who retires is given: one person or a couple, each with their own birth year and
+    # retirement age; none listed is refused, never read as the owner retiring at 65 (R3.11).
+    if not isinstance(people, list) or len(people) > 2 or (goal == "retirement" and not people):
         e.append(FieldError("inputs.people", "input-invalid", "One person, or a couple."))
         people = []
+    # Each names a household person, whose name and birth year are read from them, never
+    # copied here (S6.2.1, S10.10): only who and their retirement age are kept.
     for i, p in enumerate(people):
-        if not isinstance(p.get("name", ""), str):
-            e.append(FieldError(f"inputs.people.{i}.name", "input-invalid", "A name."))
-        born = p.get("birthYear")
-        if born is not None and (
-            isinstance(born, bool) or not isinstance(born, int) or not year - 120 <= born <= year
-        ):
-            e.append(
-                FieldError(
-                    f"inputs.people.{i}.birthYear", "input-invalid", "A year in the last 120."
-                )
-            )
+        if set(p) - {"personId", "retireAge"}:
+            e.append(FieldError(f"inputs.people.{i}", "input-invalid",
+                                "A person and their retirement age."))  # fmt: skip
+        elif not isinstance(p.get("personId"), str):
+            e.append(FieldError(f"inputs.people.{i}.personId", "input-invalid",
+                                "Choose who this is."))  # fmt: skip
+    named = [p.get("personId") for p in people]
+    if len(named) == 2 and named[0] == named[1] and isinstance(named[0], str):
+        e.append(FieldError("inputs.people.1.personId", "input-invalid",
+                            "Someone else: a couple is two people."))  # fmt: skip
     _num(inputs, "firstYear", year - 1, year + 100, e, "A year within the next 100.")
     income = inputs.get("income") or []
     if not isinstance(income, list) or len(income) > 10:
@@ -378,9 +575,10 @@ def _check_inputs(inputs: dict, goal=None) -> list[FieldError]:
     elif w == "percent":
         _num(inputs, "withdrawal.percent", 0, 100, e, "Between 0% and 100%.", required=True)
     _check_overrides(inputs.get("overrides") or {}, e)
+    _check_until(inputs, goal, people, e)
     if inputs.get("bitcoinModel") not in (None, "", *(m for m, _ in assumptions.BITCOIN_MODELS)):
         e.append(FieldError("inputs.bitcoinModel", "input-invalid", "Choose a model."))
-    return e
+    return extra + e
 
 
 @router.get("/projections", response_model=list[ProjectionRow])
@@ -408,17 +606,38 @@ def replaces(projection_id: str, request: Request, c: Caller = Depends(caller)):
 
 
 @router.post("/projections/{projection_id}/activate", response_model=Activated)
-def activate(projection_id: str, request: Request, c: Caller = Depends(caller)):
-    """At most one active per subject (S6.7.1): those it replaces go back to being scenarios.
-    Its median path and 10th–90th band as of today become its baseline (S6.7.2)."""
+def activate(
+    projection_id: str,
+    request: Request,
+    body: Confirm | None = None,
+    c: Caller = Depends(caller),
+):
+    """At most one active per subject (S6.7.1): those it replaces go back to being scenarios,
+    each asked about first as a question (S13.8.11.5) and turned off only once confirmed. Its
+    median path and 10th–90th band as of today become its baseline (S6.7.2)."""
+    confirmed = {(a.code, a.id) for a in (body.confirm if body else [])}
     with server(request).db.tx(user=c.id) as s:
         p, _ = _get(s, c.id, projection_id, "configurable")
+        others = projections.replaces(s, c.id, p)
+        asks = [
+            {"code": REPLACES, "id": o.id, "message": _replacing(o, shared, p.goal)}
+            for o, shared in others
+            if (REPLACES, o.id) not in confirmed
+        ]
+        if asks:
+            raise Problem(
+                409, "confirm-needed", "Making it active asks first.", extra={"asks": asks}
+            )
         replaced = []
-        for other, _shared in projections.replaces(s, c.id, p):
+        for other, _shared in others:
             other.active, other.baseline, other.baselineAt = False, None, None
             replaced.append(other.name)
+        result = projections.compute(s, p, c.id)
+        # Nothing to follow while it can't be worked out: each reason at its field (R3.11).
+        refuse_all([FieldError(x["field"], "input-invalid", x["message"])
+                    for x in result.get("unready", [])])  # fmt: skip
         p.active = True
-        p.baseline = exactjson.dumps(projections.make_baseline(projections.compute(s, p, c.id)))
+        p.baseline = exactjson.dumps(projections.make_baseline(result))
         p.baselineAt = clock.now()
         activity.record(
             s,
@@ -490,7 +709,9 @@ def _projection_update(ctx, p: Projection, body: ProjectionRecord) -> None:
     s, c = ctx.s, ctx.caller
     if body.goal != p.goal:
         raise refuse("goal", "goal-fixed", "A projection keeps its goal; make another.")
-    kept = json.loads(p.inputs or "{}").get("beneficiary")
+    before = json.loads(p.inputs or "{}")
+    kept = before.get("beneficiary")
+    kept_people = [x.get("personId") for x in before.get("people") or [] if isinstance(x, dict)]
     built, unseen = body.builtOn, _unseen(s, c.id, p, body.builtOn)
     seen, stored = projections.seen_spec(s, p, c.id), json.loads(p.builtOn)
     if seen.get("kind") == "portfolio" and "id" not in seen and body.builtOn in (seen, stored):
@@ -507,7 +728,7 @@ def _projection_update(ctx, p: Projection, body: ProjectionRecord) -> None:
         else:
             built = {**built, "ids": chosen}
             body.builtOn = {**body.builtOn, "ids": [*chosen, *unseen]}
-    refuse_all(_check(s, p.ownerId, body.name, p.goal, built, body.inputs, kept))
+    refuse_all(_check(s, p.ownerId, body.name, p.goal, built, body.inputs, kept, kept_people))
     current = _projection_current(ctx, p)
     fields = [f for f in ("name", "builtOn", "inputs") if getattr(body, f) != current[f]]
     p.name = body.name.strip()
@@ -559,7 +780,7 @@ class Plan(Model):
     name: str
     goal: str
     status: str | None
-    headline: str
+    headline: SaidText
     actual: list[tuple[str, Money]]  # exact, as the tracking is (S6.9)
     baseline: list[tuple[str, Money]]
     sharedBy: str | None
@@ -582,7 +803,7 @@ def plans(request: Request, c: Caller = Depends(caller)):
                     name=p.name,
                     goal=p.goal,
                     status=track.get("status"),
-                    headline=projections.headline(p, result["answer"]),
+                    headline=projections.headline(p, result),
                     actual=track.get("points", []),
                     baseline=[(d, mid) for d, _, mid, _ in track.get("band", [])],
                     sharedBy=None if held.mine else owner.displayName,

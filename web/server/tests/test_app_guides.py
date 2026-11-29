@@ -52,6 +52,7 @@ def screens(page) -> list[str]:
         "/ui/alerts",
         "/ui/receipts",
         "/ui/projections",
+        "/ui/projections/compare",
         "/ui/gifts/upcoming",
         "/ui/gifts/people",
         "/ui/gifts/gifts",
@@ -75,7 +76,16 @@ def screens(page) -> list[str]:
         "/ui/profile",
     ]
     for t in ("checking", "brokerage", "401k", "credit-card"):
-        for tab in ("overview", "holdings", "transactions", "reconcile", "sharing", "settings"):
+        for tab in (
+            "overview",
+            "holdings",
+            "positions",
+            "transactions",
+            "reconcile",
+            "receipts",
+            "sharing",
+            "settings",
+        ):
             paths.append(f"/ui/accounts/{ids[t]}/{tab}")
     for t in ("mortgage", "auto-loan"):
         for tab in ("overview", "schedule", "payoff", "transactions", "sharing", "settings"):

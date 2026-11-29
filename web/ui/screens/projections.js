@@ -1,8 +1,10 @@
 // Projections (requirements S6): the active plans being followed and the scenarios, one at a
 // time below them with its fan or paths, its answer, the assumptions in full, and its inputs.
 // A model, not a forecast.
-import { useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { useLocation } from 'preact-iso';
 import { html } from '../app/html.js';
+import { said } from '../kit/amount.js';
 import { api } from '../api/client.js';
 import { useApi, useList, useSubmit } from '../app/hooks.js';
 import { date, money } from '../kit/format.js';
@@ -21,11 +23,13 @@ import {
   Seg,
   Select,
   SpinInput,
+  Switch,
   TypedInput,
+  useReading,
 } from '../kit/fields.js';
 import { toast } from '../kit/toast.js';
 import { ShareDialog } from '../components/share.js';
-import { FanChart, TimeChart } from '../charts/chart.js';
+import { FanChart, PathsChart, TimeChart } from '../charts/chart.js';
 import { copied, num } from '../kit/dec.js';
 import { Record as Rec, whyNot } from '../app/draft.js';
 import { DraftForm, saveNow, saveOne, useDraft } from '../components/draft-form.js';
@@ -58,11 +62,14 @@ const TONE = /** @type {Record<string, string>} */ ({
 const pct = (x) => `${Math.round(num(x) * 100)}%`;
 /** @param {number} v */
 const dollars = (v) => money(String(Math.round(num(v))), { cents: false });
+/** Dollars drawn as an amount, blurred in privacy mode (S12.3). @param {number} v */
+const shown = (v) => html`<span class="amt">${dollars(v)}</span>`;
 
 /** @param {{ id?: string }} p */
 export default function Projections({ id }) {
   useTitle('Projections');
   useGuide('projections');
+  const loc = useLocation();
   const list = useList('/projections', {}, ['share']);
   const rows = /** @type {any[]} */ (list.data);
   if (list.error) return html`<${Failed} error=${list.error} />`;
@@ -71,10 +78,13 @@ export default function Projections({ id }) {
     openDialog(NewProjection, {}).then((p) => {
       if (p) {
         list.reload();
-        location.assign(`/ui/projections/${p.id}`);
+        loc.route(`/ui/projections/${p.id}`);
       }
     });
-  const current = rows.find((r) => r.id === id) || rows.find((r) => r.active) || rows[0];
+  const comparing = id === 'compare';
+  const current = comparing
+    ? null
+    : rows.find((r) => r.id === id) || rows.find((r) => r.active) || rows[0];
   const active = rows.filter((r) => r.active);
   const scenarios = rows.filter((r) => !r.active);
   const item = (/** @type {any} */ r) =>
@@ -86,7 +96,7 @@ export default function Projections({ id }) {
             <div class="grow"><span class="row-name">${r.name}</span> ${r.status
               ? html`<span class=${'pill ' + (TONE[r.status] || '')}>${r.status}</span>`
               : null}
-              <div class="row-more">${r.headline} · on ${r.builtOnLabel}${r.access.mine
+              <div class="row-more">${said(r.headline)} · on ${r.builtOnLabel}${r.access.mine
                 ? ''
                 : ` · shared by ${r.ownerName}`}</div></div></a>
     `;
@@ -94,14 +104,158 @@ export default function Projections({ id }) {
     <div class="grid g2">
       <div class="card"><h3>Active</h3>
         ${active.length ? active.map(item) : html`<${Empty}>None yet</${Empty}>`}</div>
-      <div class="card"><h3>Scenarios<span class="spacer"></span><button type="button"
-        class="btn sm" onClick=${create}><${Icon} name="plus" /> New Projection</button></h3>
+      <div class="card">
+        <h3>Scenarios<span class="spacer"></span><${Action} class="btn sm" why=${comparable(rows)
+          ? null
+          : 'Compare needs two or more projections of one goal type.'}
+        onClick=${() => loc.route('/ui/projections/compare')}>Compare</${Action}><button
+        type="button" class="btn sm" onClick=${create}><${Icon} name="plus" /> New
+        Projection</button></h3>
         ${scenarios.length ? scenarios.map(item) : html`<${Empty}>None</${Empty}>`}</div>
     </div>
-    ${current
+    ${comparing
+      ? html`<${Compare} rows=${rows} />`
+      : current
       ? html`<${Detail} key=${current.id} id=${current.id} reloadList=${list.reload} />`
       : html`<${Empty} action=${html`<button type="button" class="btn primary" onClick=${create}>
           <${Icon} name="plus" /> New Projection</button>`}>No projections yet</${Empty}>`}
+  `;
+}
+
+/** Whether some goal type has two or more projections to compare (S6.6). @param {any[]} rows */
+function comparable(rows) {
+  return Object.keys(GOAL).some((g) => rows.filter((r) => r.goal === g).length > 1);
+}
+
+// Each goal's figures in a row of Compare: its chance, its median at its target, and the
+// monthly saving that would reach it (S6.6, S6.2).
+const COMPARED = /** @type {Record<string, [string, string, string | null]>} */ ({
+  retirement: ['Chance the Money Lasts', 'Median at Retirement', null],
+  savings: ['Chance of the Target', 'Median by the Date', 'Monthly Saving for a 90% Chance'],
+  education: ['Funded', 'Median When School Starts', 'Monthly Saving to Fund It'],
+});
+const COLOURS = ['--c1', '--c2', '--c3', '--c4', '--c5', '--c6', '--c7', '--c8'];
+
+/** Its figures, each amount drawn as one, blurred in privacy mode (S12.3). @param {any} a */
+function compared(a) {
+  if (a.kind === 'retirement') {
+    return [
+      `${pct(a.chance)} to ${a.horizonAge}`,
+      html`${shown(a.atRetirement)} (${a.retireYear})`,
+      null,
+    ];
+  }
+  const needed = a.neededMonthly === null ? 'none reaches it' : shown(a.neededMonthly);
+  if (a.kind === 'education') {
+    return [`${Math.round(num(a.funded))}%`, html`${shown(a.atStart)} (${a.firstYear})`, needed];
+  }
+  return [pct(a.chance), html`${shown(a.atTarget)} (${date(a.date)})`, needed];
+}
+
+/**
+ * Compare (S6.6): two or more projections of one goal type side by side, each one's answer
+ * in a row and their median paths on one chart, each worked out as it is when opened.
+ * @param {{ rows: any[] }} p
+ */
+function Compare({ rows }) {
+  useGuide('projections');
+  const goals = Object.keys(GOAL).filter((g) => rows.filter((r) => r.goal === g).length > 1);
+  const [goal, setGoal] = useState(goals[0] || 'retirement');
+  const of = rows.filter((r) => r.goal === goal);
+  const [picked, setPicked] = useState(/** @type {string[]} */ (of.map((r) => r.id)));
+  const chosen = of.filter((r) => picked.includes(r.id));
+  const [got, setGot] = useState(/** @type {Record<string, any>} */ ({}));
+  const [error, setError] = useState(/** @type {any} */ (null));
+  const want = chosen.map((r) => r.id).filter((i) => !got[i]);
+  useEffect(() => {
+    let live = true;
+    Promise.all(want.map((i) => api.get(`/projections/${i}`))).then((xs) => {
+      if (live && xs.length) {
+        setGot((g) => ({ ...g, ...Object.fromEntries(xs.map((x) => [x.id, x])) }));
+      }
+    }, (e) => live && setError(e));
+    return () => {
+      live = false;
+    };
+  }, [want.join()]);
+  const choose = (/** @type {string} */ g) => {
+    setGoal(g);
+    setPicked(rows.filter((r) => r.goal === g).map((r) => r.id));
+  };
+  const flip = (/** @type {string} */ i) =>
+    setPicked(picked.includes(i) ? picked.filter((x) => x !== i) : [...picked, i]);
+  const ready = chosen.map((r) => got[r.id]).filter(Boolean);
+  const drawn = ready.filter((x) => x.result.answer);
+  const cols = COMPARED[goal];
+  const years = [...new Set(drawn.flatMap((x) => x.result.years))].sort((a, b) => a - b);
+  return html`
+    <div class="toolbar mt"><b style=${{ fontSize: '16px' }}>Compare</b>
+      <${Chips} label="Goal type" value=${goal} onChange=${choose}
+        options=${goals.map((g) => [g, GOAL[g][0]])} /></div>
+    <div class="card mt" data-help="compare">
+      <div class="chips" role="group" aria-label="Projections to compare">${of.map((r) =>
+        html`
+          <button type="button" class=${'chip' + (picked.includes(r.id) ? ' on' : '')}
+            aria-pressed=${picked.includes(r.id) ? 'true' : 'false'} onClick=${() => flip(r.id)}>${r
+              .name}</button>
+        `
+      )}</div>
+      ${error
+        ? html`<${Failed} error=${error} />`
+        : chosen.length < 2
+        ? html`<${Empty}>Choose two or more to compare</${Empty}>`
+        : ready.length < chosen.length
+        ? html`<${Loading} lines=${chosen.length} />`
+        : html`
+          <div class="table-wrap mt">
+            <table class="t">
+              <caption class="sr-only">Their answers</caption>
+              <thead>
+                <tr><th>Projection</th>${cols.filter(Boolean).map((c) =>
+                  html`<th class="num">${c}</th>`
+                )}</tr>
+              </thead>
+              <tbody>${ready.map((x) => {
+                if (!x.result.answer) {
+                  return html`
+                    <tr>
+                      <td><a href=${`/ui/projections/${x.id}`}>${x.name}</a></td>
+                      <td
+                        colspan=${cols[2] ? 3 : 2} class="dim">${said(x.headline)}</td>
+                    </tr>
+                  `;
+                }
+                const figs = compared(x.result.answer);
+                return html`<tr><td><a href=${`/ui/projections/${x.id}`}>${x.name}</a> <span
+                  class="pill">${x.active ? 'active' : 'scenario'}</span></td>${
+                  figs.slice(
+                    0,
+                    cols[2] ? 3 : 2,
+                  ).map((f) => html`<td class="num">${f}</td>`)
+                }</tr>`;
+              })}</tbody>
+            </table>
+          </div>
+        `}
+    </div>
+    ${!error && chosen.length > 1 && ready.length === chosen.length
+      ? html`
+        <div class="card mt">
+          <h3>Median Paths</h3>
+          <${PathsChart} label="Their median paths by year" years=${years} paths=${drawn.map((
+            x,
+            i,
+          ) => ({
+            name: x.name,
+            color: COLOURS[i % COLOURS.length],
+            values: years.map((y) => {
+              const k = x.result.years.indexOf(y);
+              return k < 0 ? null : x.result.percentiles['50'][k];
+            }),
+          }))} />
+        </div>
+      `
+      : null}
   `;
 }
 
@@ -109,12 +263,8 @@ export default function Projections({ id }) {
 function Detail({ id, reloadList }) {
   const res = useApi(`/projections/${id}`, {}, ['share']);
   const x = /** @type {any} */ (res.data);
-  const [real, setReal] = useState('nominal');
   if (res.error) return html`<${Failed} error=${res.error} />`;
   if (!x) return html`<${Loading} lines=${8} />`;
-  const r = x.result;
-  const a = r.answer;
-  const mine = x.access.mine;
   const reload = () => {
     res.reload();
     reloadList();
@@ -126,22 +276,6 @@ function Detail({ id, reloadList }) {
         reload();
       }
     });
-  const p = real === 'real' ? r.real : r.percentiles;
-  const marks =
-    /** @type {[number, string][]} */ (a.kind === 'retirement'
-      ? [[a.retireYear, 'retires']]
-      : a.kind === 'education'
-      ? [[a.firstYear, 'school starts']]
-      : []);
-  // The cases and the bitcoin model follow the bitcoin in its mix: one not shared every
-  // account it is built on sees neither, the fan in their place (S6.3.1.4).
-  const cases = r.weights && Object.keys(r.scenarios || {}).length ? r.scenarios : null;
-  // No mix for one not shared every account it is built on: it is what they hold (S6.1).
-  const classes = r.weights
-    ? Object.entries(r.weights).map(([k, w]) =>
-      `${r.assumptions.classes[k] ? labelOf(k) : k} ${Math.round(num(w) * 100)}%`
-    ).join(', ')
-    : 'its mix: not shared with you';
   return html`
     <div class="toolbar mt">
       <b style=${{ fontSize: '16px' }}>${x.name}</b> <span class="small dim">${GOAL[x.goal]?.[0] ||
@@ -160,7 +294,7 @@ function Detail({ id, reloadList }) {
           openDialog(ShareDialog, { kind: 'projection', id: x.id, name: x.name }).then(
             reload,
           )}><${Icon} name="share" /> Share</${Action}>
-      ${!mine
+      ${!x.access.mine
         ? html`<label class="small dim" style=${{
           display: 'flex',
           gap: '6px',
@@ -194,71 +328,121 @@ function Detail({ id, reloadList }) {
       `
       : null}
     <div class="grid g-main mt">
-      <div class="card">
-        <h3>Projected Value · ${cases
-          ? 'Bear, Base and Bull'
-          : `Monte Carlo, ${r.runs.toLocaleString()} runs`}<span class="spacer"></span>
-        <${Chips} label="Dollars" value=${real} onChange=${setReal}
-          options=${[['nominal', 'Nominal'], ['real', "Today's dollars"]]} /></h3>
-        <${FanChart} label=${`${x.name}: projected value by year`} years=${r.years} p=${p}
-          paths=${real === 'nominal' ? cases : null} marks=${marks} />
-        <div class="small dim" data-help="projected-value">
-          <div>Starts from: ${dollars(r.start)} (${classes})</div>
-          <div>Returns (${mine ? 'your' : `${x.ownerName}'s`} assumptions): ${Object.keys(
-            r.weights || r.assumptions.classes,
-          ).map((k) =>
-            `${labelOf(k)} ${r.assumptions.classes[k].return}% ± ${
-              r.assumptions.classes[k].volatility
-            }%`
-          ).join(', ')}</div>
-          <div>Inflation: ${r.assumptions.inflation}% · Fees: ${x.inputs.fees}% a year</div>
-          ${r.weights &&
-              (r.noBitcoinPrice ||
-                (r.bitcoinModel !== 'assumption' && num(r.bitcoinShare ?? 0) > 0))
-            ? html`<div>Bitcoin: ${
-              r.noBitcoinPrice
-                ? 'no model, no price yet'
-                : `the ${MODEL_NAMES[r.bitcoinModel]} model`
-            }</div>`
-            : null}
-          <div>Seed: ${r.seed}</div>
-        </div>
-        ${r.leftOut?.length
-          ? html`<p class="small dim" data-help="left-out">Left out: ${
-            r.leftOut.map((
-              /** @type {any} */ o,
-            ) => `${o.name} ${dollars(o.value)}`).join('; ')
-          }</p>`
-          : null}
-      </div>
+      ${x.result.answer ? html`<${Projected} x=${x} />` : html`<${Unready} x=${x} />`}
       <div class="grid" style=${{ alignContent: 'start' }}>
-        ${a.kind === 'retirement'
-          ? html`
-            <div class="card kpi">
-              <div class="label">Chance the Money Lasts to ${a
-                .horizonAge}</div>
-              <div class=${'value ' + (num(a.chance) >= 0.9 ? 'up' : '')}>${pct(a.chance)}</div>
-              <div class="delta dim">median at retirement (${a.retireYear}) ${dollars(
-                a.atRetirement,
-              )}</div>
-            </div>
-          `
-          : a.kind === 'education'
-          ? html`<${EducationAnswer} a=${a} />`
-          : html`
-            <div class="card kpi">
-              <div class="label">Chance of ${dollars(a.target)} by ${date(a.date)}</div>
-              <div class=${'value ' + (num(a.chance) >= 0.9 ? 'up' : '')}>${pct(a.chance)}</div>
-              <div
-                class="delta dim">saving ${dollars(a.monthly)} a month; ${a.neededMonthly === null
-                  ? 'no monthly saving reaches it by then'
-                  : html`${
-                    dollars(a.neededMonthly)
-                  } a month would reach it with a 90% chance`}</div>
-            </div>
-          `}
+        ${x.result.answer ? html`<${Answer} a=${x.result.answer} />` : null}
         <${Inputs} x=${x} reload=${reload} />
       </div>
+    </div>
+  `;
+}
+
+/**
+ * Its fan or its bear, base and bull paths, and the assumptions in full under them (S6.9): what
+ * it starts from, the returns, inflation, fees, the bitcoin model, the seed, and what it leaves
+ * out. Read only, so a linked household's window shows it as its owner does (S12.10.3.4).
+ * @param {{ x: any }} p
+ */
+export function Projected({ x }) {
+  const [real, setReal] = useState('nominal');
+  const r = x.result;
+  const a = r.answer;
+  const p = real === 'real' ? r.real : r.percentiles;
+  const marks =
+    /** @type {[number, string][]} */ (a.kind === 'retirement'
+      ? [[a.retireYear, 'retires']]
+      : a.kind === 'education'
+      ? [[a.firstYear, 'school starts']]
+      : []);
+  // The cases and the bitcoin model follow the bitcoin in its mix: one not shared every
+  // account it is built on sees neither, the fan in their place (S6.3.1.4).
+  const cases = r.weights && Object.keys(r.scenarios || {}).length ? r.scenarios : null;
+  // No mix for one not shared every account it is built on: it is what they hold (S6.1).
+  const classes = r.weights
+    ? Object.entries(r.weights).map(([k, w]) =>
+      `${r.assumptions.classes[k] ? labelOf(k) : k} ${Math.round(num(w) * 100)}%`
+    ).join(', ')
+    : 'its mix: not shared with you';
+  return html`
+    <div class="card">
+      <h3>Projected Value · ${cases
+        ? 'Bear, Base and Bull'
+        : `Monte Carlo, ${r.runs.toLocaleString()} runs`}<span class="spacer"></span>
+      <${Chips} label="Dollars" value=${real} onChange=${setReal}
+        options=${[['nominal', 'Nominal'], ['real', "Today's dollars"]]} /></h3>
+      <${FanChart} label=${`${x.name}: projected value by year`} years=${r.years} p=${p}
+        paths=${real === 'nominal' ? cases : null} marks=${marks} />
+      <div class="small dim" data-help="projected-value">
+        <div>Starts from: ${shown(r.start)} (${classes})</div>
+        <div>Returns (${x.access?.mine ? 'your' : `${x.ownerName}'s`} assumptions): ${Object.keys(
+          r.weights || r.assumptions.classes,
+        ).map((k) =>
+          `${labelOf(k)} ${r.assumptions.classes[k].return}% ± ${
+            r.assumptions.classes[k].volatility
+          }%`
+        ).join(', ')}</div>
+        <div>Inflation: ${r.assumptions.inflation}% · Fees: ${x.inputs.fees}% a year</div>
+        ${r.weights &&
+            (r.noBitcoinPrice ||
+              (r.bitcoinModel !== 'assumption' && num(r.bitcoinShare ?? 0) > 0))
+          ? html`<div>Bitcoin: ${
+            r.noBitcoinPrice ? 'no model, no price yet' : `the ${MODEL_NAMES[r.bitcoinModel]} model`
+          }</div>`
+          : null}
+        <div>Seed: ${r.seed}</div>
+      </div>
+      ${r.leftOut?.length
+        ? html`<p class="small dim" data-help="left-out">Left out: ${
+          r.leftOut.map((/** @type {any} */ o, /** @type {number} */ i) =>
+            html`${i ? '; ' : ''}${o.name} ${shown(o.value)}`
+          )
+        }</p>`
+        : null}
+    </div>
+  `;
+}
+
+/**
+ * Why it can't be worked out yet, in place of its figures: a person it names without a birth
+ * year, or gone (R3.11, S10.10). Each is refused at its field at Run until set.
+ * @param {{ x: any }} p
+ */
+export function Unready({ x }) {
+  return html`
+    <div class="card">
+      <h3>Projected Value</h3>
+      <div class="notice warn" role="alert">
+        <${Icon} name="alert" />
+        <div>Not worked out:<ol
+        class="asks">${x.result.unready.map((/** @type {any} */ u) =>
+          html`<li>${u.message}</li>`
+        )}</ol></div>
+      </div>
+    </div>
+  `;
+}
+
+/** The goal type's answer (S6.2). @param {{ a: any }} p */
+export function Answer({ a }) {
+  if (a.kind === 'education') return html`<${EducationAnswer} a=${a} />`;
+  if (a.kind === 'retirement') {
+    return html`
+      <div class="card kpi">
+        <div class="label">Chance the Money Lasts to ${a.horizonAge}</div>
+        <div class=${'value ' + (num(a.chance) >= 0.9 ? 'up' : '')}>${pct(a.chance)}</div>
+        <div class="delta dim">median at retirement (${a.retireYear}) ${shown(
+          a.atRetirement,
+        )}</div>
+      </div>
+    `;
+  }
+  return html`
+    <div class="card kpi">
+      <div class="label">Chance of ${shown(a.target)} by ${date(a.date)}</div>
+      <div class=${'value ' + (num(a.chance) >= 0.9 ? 'up' : '')}>${pct(a.chance)}</div>
+      <div class="delta dim">saving ${shown(a.monthly)} a month; ${a.neededMonthly === null
+        ? 'no monthly saving reaches it by then'
+        : html`${shown(a.neededMonthly)} a month would reach it with a 90% chance`}</div>
     </div>
   `;
 }
@@ -273,11 +457,11 @@ export function EducationAnswer({ a }) {
       <div class="label">Funded for ${a.name}'s ${a.years} Years of School</div>
       <div class=${'value ' + (funded >= 100 ? 'up' : '')}>${funded}%</div>
       <div
-        class="delta dim">median ${dollars(a.atStart)} when school starts in ${a
-          .firstYear}, against ${dollars(a.needed)} needed then${a.neededMonthly === null
+        class="delta dim">median ${shown(a.atStart)} when school starts in ${a
+          .firstYear}, against ${shown(a.needed)} needed then${a.neededMonthly === null
           ? '; no monthly saving reaches it by then'
           : a.neededMonthly
-          ? html`; ${dollars(a.neededMonthly)} a month would fund it fully`
+          ? html`; ${shown(a.neededMonthly)} a month would fund it fully`
           : ''}</div>
     </div>
   `;
@@ -297,7 +481,7 @@ function labelOf(k) {
 }
 
 /** The actual balance against the baseline it was made active with. @param {{ x: any }} p */
-function Tracking({ x }) {
+export function Tracking({ x }) {
   const t = x.tracking;
   const at = (/** @type {number} */ k) =>
     t.band.map((/** @type {any[]} */ b) => [b[0], String(b[k])]);
@@ -400,6 +584,12 @@ function Inputs({ x, reload }) {
     setF(next);
   };
   const people = f.people || [];
+  // Each person's name and birth year, read from them as it was worked out (S10.10): none
+  // kept in its inputs.
+  const live = /** @type {any[]} */ (x.result.answer?.people || []);
+  const named = people.map((/** @type {any} */ p, /** @type {number} */ i) =>
+    live.find((l) => l.personId === p.personId) || { name: i ? 'Your partner' : '' }
+  );
   return html`
     <${DraftForm} f=${fd} class="card" where="the projection's inputs" what="This projection"
       label="Run" before=${before} read=${!x.access.writable} saved=${() => {
@@ -418,15 +608,22 @@ function Inputs({ x, reload }) {
               <div class="row">
                 <${Field} label=${i ? 'Partner retirement age' : 'Retirement age'}
                   id=${i ? 'partner-retirement-age' : 'retirement-age'}
-                  hint=${`${p.name || 'Born'} ${p.birthYear}`}
-                  error=${errAt(e, `inputs.people.${i}.retireAge`)}>
-                  <${SpinInput} min=${30} max=${90} value=${p.retireAge} onInput=${(
-                    /** @type {string} */ v,
-                  ) => {
-                    const next = copied(f);
-                    next.people[i].retireAge = Number(v);
-                    setF(next);
-                  }} />
+                  hint=${html`${named[i].name ? `${named[i].name}, born` : 'Born'} ${
+                    named[i].birthYear ?? '—'
+                  }${i ? '' : html`${' · '}<a href="/ui/profile">Profile</a>`}`}
+                  error=${errAt(e, `inputs.people.${i}.retireAge`) ||
+                    errAt(e, `inputs.people.${i}.birthYear`) ||
+                    errAt(e, `inputs.people.${i}.personId`)}>
+                  <${TypedInput} kind="count" above=${29} atMost=${90}
+                    value=${String(p.retireAge ?? '')} reset=${{ value: '65', label: '65' }}
+                    onInput=${(
+                      /** @type {string} */ v,
+                    ) => {
+                      // A blank is refused at Save, never read as 0 or 65 (R3.11).
+                      const next = copied(f);
+                      next.people[i].retireAge = v === '' ? null : Number(v);
+                      setF(next);
+                    }} />
                   </${Field}>
                   </div>
             `
@@ -449,6 +646,11 @@ function Inputs({ x, reload }) {
                     onInput=${set('contribution.growth')} />
                   </${Field}>
                   </div>
+                  <${Until} f=${f} setF=${setF} e=${e} first="At retirement"
+                    ages=${named.map((/** @type {any} */ p, /** @type {number} */ i) => [
+                      `age:${i}`,
+                      `At ${p.name ? `${p.name}'s` : i ? "your partner's" : 'your'} age`,
+                    ])} />
                   <${Field} label="Withdrawal" id="withdrawal" error=${errAt(
                     e,
                     'inputs.withdrawal.method',
@@ -478,23 +680,7 @@ function Inputs({ x, reload }) {
                 </${Field}>
             `
             : null}
-          ${(f.income || []).map((/** @type {any} */ inc, /** @type {number} */ i) =>
-            html`
-              <div class="row">
-                <${Field} label=${`${inc.label || 'Other income'} a month`} id=${'income-' + i}
-                  help="other-income" error=${errAt(e, `inputs.income.${i}.monthly`)}
-                  hint=${`From age ${inc.fromAge}`}>
-                  <${TypedInput} kind="money" value=${inc.monthly} onInput=${(
-                    /** @type {string} */ v,
-                  ) => {
-                    const next = copied(f);
-                    next.income[i].monthly = Number(v);
-                    setF(next);
-                  }} />
-                  </${Field}>
-                  </div>
-            `
-          )}
+          <${OtherIncome} f=${f} setF=${setF} e=${e} people=${named} />
         `
         : x.goal === 'education'
         ? html`<${EducationInputs} f=${f} set=${set} setF=${setF} e=${e} />`
@@ -512,6 +698,7 @@ function Inputs({ x, reload }) {
                     'monthly',
                   )} />
                   </${Field}>
+                  <${SavingUntil} f=${f} setF=${setF} e=${e} />
         `}
       <div class="row">
         <${Field} label="Fees a year (%)" id="fees" error=${errAt(e, 'inputs.fees')}>
@@ -531,6 +718,7 @@ function Inputs({ x, reload }) {
             ]} />
         </${Field}>
       </div>
+      <${Overrides} f=${f} setF=${setF} e=${e} x=${x} />
     </${DraftForm}>
   `;
 }
@@ -582,6 +770,256 @@ function EducationInputs({ f, set, setF, e }) {
     <${Field} label="Saving per month" id="monthly" error=${errAt(e, 'inputs.monthly')}>
       <${TypedInput} kind="money" min=${0} value=${f.monthly ?? ''} onInput=${set('monthly')} />
     </${Field}>
+    <${Until} f=${f} setF=${setF} e=${e} first="When school starts" saving
+      ages=${[[
+        'age',
+        `At ${list.find((p) => `person:${p.id}` === who)?.name || 'their'}'s age`,
+      ]]} />
+  `;
+}
+
+/**
+ * A savings target's saving stops by its date, or earlier at a household person's age
+ * (*until Jane is 60*) or on a date (S6.1.2). One chosen before and no longer listed stays.
+ * @param {{ f: any, setF: (f: any) => void, e: any }} p
+ */
+function SavingUntil({ f, setF, e }) {
+  const persons = useList('/persons');
+  const list = /** @type {any[]} */ (persons.data) || [];
+  const chosen = f.until?.personId;
+  const ages = /** @type {[string, string][]} */ ([
+    ...(chosen && !list.some((p) => p.id === chosen) ? [[`who:${chosen}`, 'At their age']] : []),
+    ...list.map((p) => [`who:${p.id}`, `At ${p.name}'s age`]),
+  ]);
+  return html`
+    <${Until} f=${f} setF=${setF} e=${e} first="By the target date"
+      ages=${ages}
+      saving />
+  `;
+}
+
+/**
+ * When contributions stop (S6.1.2): by default at retirement (when the last of its people
+ * retires), when school starts, or by the target date; or earlier, at a person's age or on a
+ * date. An age or a date left blank is refused at its field (R3.11).
+ * Education's and a savings target's are its saving's: *Saving until*.
+ * @param {{ f: any, setF: (f: any) => void, e: any, first: string,
+ *   ages: [string, string][], saving?: boolean }} p
+ */
+function Until({ f, setF, e, first, ages, saving }) {
+  const name = saving ? 'Saving until' : 'Until';
+  const id = saving ? 'saving-until' : 'until';
+  const u = f.until;
+  const mode = !u
+    ? ''
+    : 'date' in u
+    ? 'date'
+    : 'personId' in u
+    ? `who:${u.personId}`
+    : 'person' in u
+    ? `age:${u.person}`
+    : 'age';
+  const choose = (/** @type {string} */ v) =>
+    setF({
+      ...f,
+      until: v === ''
+        ? null
+        : v === 'date'
+        ? { date: '' }
+        : v === 'age'
+        ? { age: u?.age ?? null }
+        : v.startsWith('who:')
+        ? { age: u?.age ?? null, personId: v.slice(4) }
+        : { age: u?.age ?? null, person: Number(v.split(':')[1]) },
+    });
+  return html`
+    <div class="row">
+      <${Field} label=${name} id=${id} error=${errAt(e, 'inputs.until') ||
+        errAt(e, 'inputs.until.person') || errAt(e, 'inputs.until.personId')}>
+        <${Select} value=${mode} onChange=${choose}
+          options=${[['', first], ...ages, ['date', 'On a date']]} />
+      </${Field}>
+      ${mode === 'date'
+        ? html`
+          <${Field} label=${`${name} date`} id=${`${id}-date`} error=${errAt(
+            e,
+            'inputs.until.date',
+          )}>
+            <${TypedInput} kind="date" value=${u.date || ''} onInput=${(/** @type {string} */ v) =>
+              setF({ ...f, until: { date: v } })} />
+            </${Field}>
+        `
+        : mode
+        ? html`
+          <${Field} label=${`${name} age`} id=${`${id}-age`} error=${errAt(e, 'inputs.until.age')}>
+            <${SpinInput} min=${0} max=${120} value=${u.age ?? ''} onInput=${(
+              /** @type {string} */ v,
+            ) => setF({ ...f, until: { ...u, age: v === '' ? null : Number(v) } })} />
+            </${Field}>
+        `
+        : null}
+    </div>
+  `;
+}
+
+/**
+ * A retirement's other income (S6.2.1): Social Security, a pension, each a row with its name,
+ * whose it is, the age it starts at, a month's amount and whether it rises with inflation;
+ * added and removed. A blank age or amount is refused at its field (R3.11).
+ * @param {{ f: any, setF: (f: any) => void, e: any, people: any[] }} p
+ */
+function OtherIncome({ f, setF, e, people }) {
+  // Read, its rows are read values with no Add or Remove (S12.18.6).
+  const reading = useReading(undefined);
+  const rows = /** @type {any[]} */ (f.income || []);
+  const put = (/** @type {number} */ i, /** @type {string} */ k, /** @type {any} */ v) => {
+    const next = copied(f);
+    next.income[i][k] = v;
+    setF(next);
+  };
+  const whose = people.map((/** @type {any} */ p, /** @type {number} */ i) => [
+    String(i),
+    p.name || (i ? 'Your partner' : 'You'),
+  ]);
+  return html`
+    <h4 style=${{ margin: '8px 0' }} data-help="other-income">Other Income</h4>
+    ${rows.map((inc, i) =>
+      html`
+        <div style=${{ borderTop: '1px solid var(--border)', paddingTop: '8px' }}>
+          <div class="row">
+            <${Field} label="Name" id=${`income-label-${i}`} help="income-label"
+              error=${errAt(e, `inputs.income.${i}.label`)}>
+              <${Input} value=${inc.label || ''} onInput=${(/** @type {string} */ v) =>
+                put(i, 'label', v)} />
+              </${Field}>
+              <${Field} label="Whose" id=${`income-person-${i}`} help="income-person"
+                error=${errAt(e, `inputs.income.${i}.person`)}>
+                <${Select} value=${String(inc.person ?? 0)} options=${whose}
+                  onChange=${(/** @type {string} */ v) => put(i, 'person', Number(v))} />
+                </${Field}>
+                </div>
+                <div class="row">
+                  <${Field} label="From age" id=${`income-from-${i}`} help="income-from-age"
+                    error=${errAt(e, `inputs.income.${i}.fromAge`)}>
+                    <${SpinInput} min=${0} max=${120} value=${inc.fromAge ?? ''} onInput=${(
+                      /** @type {string} */ v,
+                    ) => put(i, 'fromAge', v === '' ? null : Number(v))} />
+                    </${Field}>
+                    <${Field} label="A month" id=${`income-monthly-${i}`} help="income-monthly"
+                      error=${errAt(e, `inputs.income.${i}.monthly`)}>
+                      <${TypedInput} kind="money" min=${0} value=${inc.monthly ?? ''} onInput=${(
+                        /** @type {string} */ v,
+                      ) => put(i, 'monthly', v === '' ? null : Number(v))} />
+                      </${Field}>
+                      </div>
+                      <div class="row" style=${{ alignItems: 'center', marginBottom: '8px' }}>
+            <${Switch} on=${inc.inflates !== false} label="Rises with inflation"
+              id=${`income-inflates-${i}`} help="income-inflates"
+              onChange=${(/** @type {boolean} */ on) => put(i, 'inflates', on)} /><span
+              class="small">Rises with inflation</span><span class="spacer"></span>
+            ${reading ? null : html`
+              <button type="button" class="icon-btn" title=${`Remove ${inc.label || 'this income'}`}
+                aria-label=${`Remove ${inc.label || 'this income'}`}
+                onClick=${() => setF({ ...f, income: rows.filter((_, k) => k !== i) })}><${Icon}
+                  name="x" /></button>
+            `}
+          </div>
+                      </div>
+      `
+    )}
+    ${reading ? null : html`
+      <button type="button" class="btn sm" data-help="other-income"
+        onClick=${() =>
+          setF({
+            ...f,
+            income: [...rows, {
+              label: '',
+              person: 0,
+              fromAge: null,
+              monthly: null,
+              inflates: true,
+            }],
+          })}><${Icon} name="plus" /> Add Income</button>
+    `}
+  `;
+}
+
+const CLASSES = /** @type {[string, string][]} */ ([
+  ['usStocks', 'US stocks'],
+  ['intlStocks', 'International stocks'],
+  ['bonds', 'Bonds'],
+  ['cash', 'Cash'],
+  ['crypto', 'Crypto'],
+  ['realEstate', 'Real estate'],
+  ['metals', 'Metals'],
+]);
+
+/**
+ * Its own figures in place of its owner's assumptions (S6.3): an asset class's return or
+ * volatility, or inflation. A blank one follows the assumptions, whose figure it shows.
+ * @param {{ f: any, setF: (f: any) => void, e: any, x: any }} p
+ */
+function Overrides({ f, setF, e, x }) {
+  const o = f.overrides || {};
+  // None while it can't be worked out: its blanks then show nothing.
+  const given = x.result.assumptions || { classes: {}, inflation: '' };
+  const own = x.inputs.overrides || {};
+  const put = (/** @type {string[]} */ path, /** @type {string} */ v) => {
+    const next = copied(o);
+    let at = next;
+    for (const k of path.slice(0, -1)) at = at[k] ??= {};
+    const last = path[path.length - 1];
+    if (v === '') delete at[last];
+    else at[last] = Number(v);
+    if (next.classes) {
+      for (const k of Object.keys(next.classes)) {
+        if (!Object.keys(next.classes[k]).length) delete next.classes[k];
+      }
+      if (!Object.keys(next.classes).length) delete next.classes;
+    }
+    setF({ ...f, overrides: Object.keys(next).length ? next : undefined });
+  };
+  // What a blank gets: the assumptions' figure, as it was last worked out with none of its
+  // own there; one saved over it hides theirs, so its blank shows nothing.
+  const shown = (/** @type {string} */ k, /** @type {string} */ fig) =>
+    own.classes?.[k]?.[fig] === undefined ? String(given.classes[k]?.[fig] ?? '') : '';
+  const cell = (/** @type {string} */ k, /** @type {string} */ fig, /** @type {string} */ name) => {
+    const err = errAt(e, `inputs.overrides.classes.${k}.${fig}`);
+    return html`<td class="num"><${TypedInput} kind="quantity" negative=${fig === 'return'}
+      value=${o.classes?.[k]?.[fig] ?? ''} placeholder=${shown(k, fig)}
+      aria-label=${`${name}: ${fig} (%)`} data-help=${`override-${fig}`}
+      aria-invalid=${err ? 'true' : undefined}
+      onInput=${(/** @type {string} */ v) => put(['classes', k, fig], v)} />${
+      err ? html`<div class="err" role="alert">${err}</div>` : null
+    }</td>`;
+  };
+  return html`
+    <details class="mt" open=${!!f.overrides}>
+      <summary class="small" data-help="assumptions">Assumptions</summary>
+      <div class="table-wrap">
+        <table class="t">
+          <caption class="sr-only">This projection's own figures</caption>
+          <thead>
+            <tr>
+              <th>Asset Class</th>
+              <th class="num">Return (%)</th>
+              <th
+                class="num">Volatility (%)</th>
+            </tr>
+          </thead>
+          <tbody>${CLASSES.map(([k, name]) =>
+            html`<tr><td>${name}</td>${cell(k, 'return', name)}${cell(k, 'volatility', name)}</tr>`
+          )}</tbody>
+        </table>
+      </div>
+      <${Field} label="Inflation (%)" id="override-inflation"
+        error=${errAt(e, 'inputs.overrides.inflation')}>
+        <${TypedInput} kind="quantity" value=${o.inflation ?? ''} placeholder=${own.inflation ===
+            undefined
+          ? String(given.inflation)
+          : ''} onInput=${(/** @type {string} */ v) => put(['inflation'], v)} />
+        </${Field}>
+        </details>
   `;
 }
 
@@ -589,20 +1027,31 @@ function EducationInputs({ f, set, setF, e }) {
  * What a projection is built on: a portfolio, chosen accounts, or a typed amount.
  * @param {{ value: any, onChange: (v: any) => void, error?: string | null }} p
  */
-function BuiltOn({ value, onChange, error }) {
+function BuiltOn({ value, onChange: given, error }) {
+  // Chosen here, no accounts ticked is the chooser's own blank, refused at Save; only as it
+  // came from the server does it mean none of them is shared with them.
+  const [picked, setPicked] = useState(false);
+  const reading = useReading(undefined);
+  const onChange = (/** @type {any} */ v) => {
+    setPicked(true);
+    given(v);
+  };
   const ports = useList('/portfolios');
   const accts = useList('/accounts');
+  const accounts = /** @type {any[]} */ (accts.data) || [];
   const options = /** @type {[string, string][]} */ ([
     ...(/** @type {any[]} */ (ports.data) || []).filter((p) => !p.implicit).map((p) => [
       `portfolio:${p.id}`,
       `Portfolio: ${p.name}`,
     ]),
-    ...(/** @type {any[]} */ (accts.data) || []).map((a) => [`accounts:${a.id}`, a.name]),
+    ['accounts', 'Chosen accounts'],
     ['typed', 'A typed amount (what if)'],
   ]);
   // Shared none of the accounts it is built on, or not its portfolio, a writer can't choose
   // among them: shown off, saying why, never as the first option; a save keeps them (S6.1).
-  const unseen = value.kind === 'accounts' && !value.ids?.length
+  const unseen = picked
+    ? null
+    : value.kind === 'accounts' && !value.ids?.length
     ? 'None of the accounts it is built on is shared with you: it stays built on them.'
     : value.kind === 'portfolio' && !value.id
     ? 'The portfolio it is built on isn’t shared with you: it stays built on it.'
@@ -614,24 +1063,38 @@ function BuiltOn({ value, onChange, error }) {
         </${Field}>
     `;
   }
-  const current = value.kind === 'portfolio'
-    ? `portfolio:${value.id}`
-    : value.kind === 'accounts'
-    ? `accounts:${value.ids?.[0]}`
-    : 'typed';
+  const current = value.kind === 'portfolio' ? `portfolio:${value.id}` : value.kind;
+  const ids = /** @type {string[]} */ (value.ids || []);
   return html`
-    <${Field} label="Built on" id="built-on" error=${error}
-      hint=${value.kind === 'accounts' && value.ids?.length > 1
-        ? `${value.ids.length} accounts`
-        : undefined}>
+    <${Field} label="Built on" id="built-on" error=${value.kind === 'accounts' ? null : error}>
       <${Select} value=${current} options=${options} onChange=${(/** @type {string} */ v) => {
         if (v === 'typed') onChange({ kind: 'typed', amount: 100000 });
-        else {
-          const [kind, id] = v.split(':');
-          onChange(kind === 'portfolio' ? { kind, id } : { kind, ids: [id] });
-        }
+        else if (v === 'accounts') onChange({ kind: 'accounts', ids: [] });
+        else onChange({ kind: 'portfolio', id: v.split(':')[1] });
       }} />
     </${Field}>
+    ${value.kind === 'accounts' && reading
+      ? html`
+        <div class="field"><label>Accounts</label><${ReadValue} data-help="built-on-accounts"
+          text=${accounts.filter((a) => ids.includes(a.id)).map((a) => a.name).join(', ')} /></div>
+      `
+      : value.kind === 'accounts'
+      ? html`
+        <fieldset class="field" style=${{ border: 0, padding: 0, margin: '0 0 14px' }}>
+          <legend class="small" style=${{ color: 'var(--fg-dim)' }}>Accounts</legend>
+          ${accounts.map((a) =>
+            html`<label class="list-item" style=${{ cursor: 'pointer' }}><input
+              type="checkbox" data-help="built-on-accounts" checked=${ids.includes(a.id)}
+              onChange=${() =>
+              onChange({
+                ...value,
+                ids: ids.includes(a.id) ? ids.filter((i) => i !== a.id) : [...ids, a.id],
+              })} /><span class="grow">${a.name}</span></label>`
+          )}
+          ${error ? html`<div class="err" role="alert">${error}</div>` : null}
+        </fieldset>
+      `
+      : null}
     ${value.kind === 'typed'
       ? html`
         <${Field} label="Amount" id="typed-amount">
@@ -663,17 +1126,26 @@ const AND = new Intl.ListFormat('en', { style: 'long', type: 'conjunction' });
 
 /**
  * Asks before turning off what it replaces (S6.7.1): the active plan for the same people or
- * beneficiary, or a savings target sharing an account with it, as the server reads them.
+ * beneficiary, or a savings target sharing an account with it, as the server reads them. Each
+ * is confirmed by name as one of the step's questions (S13.8.11.5): one made active after the
+ * dialog opened is asked about anew, never turned off unasked.
  * @param {{ close: (v?: any) => void, p: any }} props
  */
 function MakeActive({ close, p }) {
   useDialogGuide('dialog-make-active');
   const asks = useList(`/projections/${p.id}/replaces`);
+  const others = /** @type {any[] | null} */ (asks.data);
   const go = useSubmit(async () => {
-    await api.post(`/projections/${p.id}/activate`);
+    const confirm = (others || []).map((o) => ({ code: 'replaces-active', id: o.id }));
+    try {
+      await api.post(`/projections/${p.id}/activate`, { confirm });
+    } catch (e) {
+      if (/** @type {any} */ (e)?.code !== 'confirm-needed') throw e;
+      asks.reload();
+      throw new Error('Another plan became active meanwhile: it is named above now.');
+    }
     close(true);
   });
-  const others = /** @type {any[] | null} */ (asks.data);
   const why = (/** @type {any} */ o) =>
     o.accounts.length
       ? `is active on ${AND.format(o.accounts)}`
@@ -714,16 +1186,13 @@ function NewProjection({ close }) {
   const people = useList('/persons');
   const [child, setChild] = useState('');
   const save = useSubmit(async () => {
-    const p = /** @type {any} */ (me.data);
-    const born = p?.birthYear || fmt.thisYear() - 40;
-    const people = [{ name: p?.displayName || 'Me', birthYear: born, retireAge: 65 }];
-    if (who === 'couple' && p?.spouse) {
-      people.push({
-        name: p.spouse.displayName,
-        birthYear: p.spouse.birthYear || born,
-        retireAge: 65,
-      });
-    }
+    // Read before it is made, whether or not the dialog had it yet: the names and birth years
+    // are the profile's, never a stand-in for one not loaded.
+    const p = /** @type {any} */ (me.data || await api.get('/profile'));
+    // Each is the household person they are, their birth year read from them: one not set
+    // is refused at Save, never taken from another's (S6.2.1, S10.10, R3.11).
+    const people = [{ personId: p.personId, retireAge: 65 }];
+    if (who === 'couple' && p.partner) people.push({ personId: p.partner.personId, retireAge: 65 });
     const year = fmt.thisYear();
     const inputs = goal === 'retirement'
       ? {
@@ -778,15 +1247,25 @@ function NewProjection({ close }) {
         : null}
       ${goal === 'retirement'
         ? html`
-          <${Field} label="Who" id="who">
-            <${Select} value=${who} onChange=${setWho} options=${[['me', 'Me'], [
-              'couple',
-              'Me and my spouse',
-            ]]} />
+          <${Field} label="Who" id="who" error=${errAt(save.error, 'inputs.people.0.birthYear') ||
+            errAt(save.error, 'inputs.people.1.birthYear')}>
+            <${Select} value=${who} onChange=${setWho} options=${[
+              ['me', 'Me'],
+              // A couple is you and your partner, as Profile's relationships name them.
+              ...(/** @type {any} */ (me.data)?.partner
+                ? [['couple', `Me and ${/** @type {any} */ (me.data).partner.name}`]]
+                : []),
+            ]} />
             </${Field}>
         `
         : null}
-      <${FormError} error=${save.error} shown=${['name', 'builtOn', 'inputs.beneficiary']} />
+      <${FormError} error=${save.error} shown=${[
+        'name',
+        'builtOn',
+        'inputs.beneficiary',
+        'inputs.people.0.birthYear',
+        'inputs.people.1.birthYear',
+      ]} />
     </${Dialog}>
   `;
 }

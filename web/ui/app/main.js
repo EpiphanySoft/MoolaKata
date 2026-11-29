@@ -4,6 +4,7 @@ import { options, render } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { lazy, LocationProvider, Route, Router, useLocation } from 'preact-iso';
 import { html } from './html.js';
+import { said } from '../kit/amount.js';
 import { Dec } from '../kit/dec.js';
 import { api, readLinked, whenClosedYear, whenSignedOut } from '../api/client.js';
 import { applyTheme, helpOpen, theme } from '../store/prefs.js';
@@ -70,8 +71,8 @@ function App() {
   const s = session.value;
 
   useEffect(() => {
-    if (s && !s.user.needsSetup) connect(signOutLocally);
-  }, [s?.user?.id, s?.user?.needsSetup]);
+    if (s) connect(signOutLocally);
+  }, [s?.user?.id]);
 
   if (ended.value === 'locked') {
     return html`
@@ -84,7 +85,6 @@ function App() {
   if (ended.value === 'needs-admin') return html`<${SetupScreen} />`;
   if (PUBLIC_PATHS.some((p) => path.startsWith(p))) return html`<${PublicScreens} />`;
   if (!s) return ended.value ? html`<${PublicScreens} />` : null;
-  if (s.user.needsSetup) return html`<${SetupScreen} />`;
   if (LINKED) {
     return html`
       <${Router}>
@@ -148,16 +148,15 @@ whenSignedOut((code) => signOutLocally(code === 'account-disabled' ? 'disabled' 
 whenClosedYear((problem) =>
   confirmAction({
     title: 'Change a Filed Year?',
-    detail: problem?.detail || '',
+    detail: said(
+      problem?.amounts?.length
+        ? { text: problem.detail, amounts: problem.amounts }
+        : problem?.detail || '',
+    ),
   })
 );
 
 const root = document.getElementById('app');
-loadSession().then((info) => {
-  if (info && theme.value !== info.user.theme) {
-    // The profile's theme follows the user to a new browser; this browser remembers it after.
-    theme.value = info.user.theme;
-    applyTheme();
-  }
+loadSession().then(() => {
   if (root) render(html`<${Root} />`, root);
 });

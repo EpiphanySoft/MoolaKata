@@ -80,7 +80,9 @@ def test_a_retirement_projection_puts_in_a_twelfth_of_its_yearly_contribution(se
     c, _, cat, b = setup_budget(server)
     r = make(c, "Prjct", name="Retire at 62", goal="retirement",
              builtOn={"kind": "typed", "amount": "1000"},
-             inputs={"people": [{"birthYear": 1980}],
+             inputs={"people": [{"personId": _ok(make(c, "Persn", name="Sam", sex="male",
+                                                   birthYear=1980)).json()["id"],
+                                 "retireAge": 65}],
                      "contribution": {"amount": 7800, "growth": 0}, "horizonAge": 95,
                      "fees": 0.1})  # fmt: skip
     pid = _ok(r).json()["id"]
@@ -201,11 +203,11 @@ def test_a_budget_followed_no_longer_once_its_share_ends(server, frozen):
                 if x["kind"] == "cash-short"]  # fmt: skip
 
     assert bob.get("/ui/api/dashboard").json()["budget"] is not None
-    assert dips(bob) == ["Checking dips below $0 on the 25th"]
+    assert dips(bob) == ["Checking dips below zero on the 25th"]
     share(c, "budget", b["id"], users={bob_id: "none"})
     assert bob.get("/ui/api/dashboard").json()["budget"] is None
     assert dips(bob) == []
-    assert dips(c) == ["Checking dips below $0 on the 25th"]
+    assert dips(c) == ["Checking dips below zero on the 25th"]
 
 
 # ---------- a loan payment the schedule doesn't place (S7.3.3) ----------
