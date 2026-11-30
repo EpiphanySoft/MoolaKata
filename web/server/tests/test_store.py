@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import sqlite3
+from decimal import Decimal
 
 import pytest
 from alembic.autogenerate import compare_metadata
@@ -121,6 +122,83 @@ def test_a_server_kept_record_counts_its_saves_and_a_stale_copy_never_fails(db):
         now = s.get(LinkSent, sent.id)
         assert (now.hash, now.version, now.createdAt) == ("h3", 3, made)
         assert now.updatedAt > made
+
+
+def _versions(db, entity, row_id: str, *counters: str) -> tuple:
+    with db.read(unscoped="test") as s:
+        row = s.get(entity, row_id)
+        return tuple(getattr(row, c) for c in counters)
+
+
+def test_a_write_moves_only_the_counters_governing_what_it_changed(db):
+    """schema.md §2: each field names the counter that governs it. A user's last summary email
+    is watched by none, so writing it moves none; their name moves `version`, set to the value
+    it had or not."""
+    with db.tx(unscoped="test") as s:
+        u = new_user(s)
+    with db.tx(unscoped="test") as s:
+        s.get(User, u.id).alertSummaryAt = dt.datetime(2026, 3, 2, 12, tzinfo=dt.UTC)
+    assert _versions(db, User, u.id, "version") == (1,)
+    with db.tx(unscoped="test") as s:
+        s.get(User, u.id).displayName = "Jane Doe"
+    assert _versions(db, User, u.id, "version") == (2,)
+    with db.tx(unscoped="test") as s:
+        s.get(User, u.id).displayName = "Jane Doe"
+    assert _versions(db, User, u.id, "version") == (3,)
+
+
+def test_a_set_that_changes_nothing_while_its_stamp_stands_moves_no_counter(db):
+    """schema.md §2: a field set moves its counter when the write changes something its
+    counter governs or its stamp; a same value set, or a hand stamp, in the same moment as the
+    last save changes neither, so the version stays, as a budget's does under a stopped clock."""
+    from moolakata import clock
+    from moolakata.store.entities.accounts import Category
+
+    t0 = dt.datetime(2026, 3, 2, 12, tzinfo=dt.UTC)
+    clock.fix(t0)
+    try:
+        with db.tx(unscoped="test") as s:
+            cat = Category(id=ids.new_id("Cat"), name="Coffee", kind="expense")
+            s.add(cat)
+        with db.tx(unscoped="test") as s:
+            row = s.get(Category, cat.id)
+            row.name = row.name
+            row.updatedAt = clock.now()
+        assert _versions(db, Category, cat.id, "version") == (1,)
+        clock.fix(t0 + dt.timedelta(seconds=1))
+        with db.tx(unscoped="test") as s:
+            row = s.get(Category, cat.id)
+            row.name = row.name
+        assert _versions(db, Category, cat.id, "version", "updatedAt") == (
+            2, t0 + dt.timedelta(seconds=1),
+        )  # fmt: skip
+    finally:
+        clock.fix(None)
+
+
+def test_a_locked_records_unwatched_field_moves_no_version_and_its_lock_holds(db):
+    """schema.md §2: a return's gains as filed are watched by none, so the server keeps them
+    without making a person's draft of the return stale; its form moves its version, and a
+    write from a copy read before another save is still refused (S13.8.6)."""
+    from sqlalchemy.orm.exc import StaleDataError
+
+    from moolakata.store.entities.taxes import Filing, TaxBook
+
+    with db.tx(unscoped="test") as s:
+        book = TaxBook(id=ids.new_id("TaxBk"), ownerId=new_user(s).id, year=2025)
+        s.add(book)
+        s.flush()
+        f = Filing(id=ids.new_id("Filng"), bookId=book.id, jurisdiction="federal", form="1040")
+        s.add(f)
+    with db.tx(unscoped="test") as s:
+        s.get(Filing, f.id).filedGains = '{"gains": {}}'
+    assert _versions(db, Filing, f.id, "version", "filedGains") == (1, '{"gains": {}}')
+    with db.tx(unscoped="test") as s:
+        s.get(Filing, f.id).form = "1040-SR"
+    assert _versions(db, Filing, f.id, "version") == (2,)
+    with pytest.raises(StaleDataError), db.tx(unscoped="test") as s:
+        s.add(f)  # the copy read at version 1
+        f.form = "1040-NR"
 
 
 def _a_lot(s):
@@ -284,6 +362,90 @@ def _a_signup_request(s):
     return req, "passwordHash", (None, "h2")
 
 
+def _a_receipt(s, owner: str | None = None):
+    from moolakata.store.entities.receipts import Receipt
+
+    row = Receipt(
+        id=ids.new_id("Rcpt"), ownerId=owner or new_user(s).id, fileName="till.jpg",
+        mediaType="image/jpeg", size=10, sha256="0" * 64, fileId="f",
+    )  # fmt: skip
+    return row, "payee", ("Blue Bottle", "Blue Bottle Coffee")
+
+
+def _a_user(s):
+    return new_user(s), "displayName", ("Jane Doe", "J. Doe")
+
+
+def _a_person(s):
+    from moolakata.store.entities.education import Person
+
+    return Person(id=ids.new_id("Persn"), name="Bart", sex="male"), "name", ("Bartholomew", "B")
+
+
+def _an_account(s):
+    from moolakata.store.entities.accounts import Account
+
+    acct, _ = _an_account_and_instrument(s)
+    return s.get(Account, acct), "syncAccount", ("4471", "4472")
+
+
+def _a_share(s):
+    from moolakata.store.entities.sharing import SHARE_ENTITIES, AccessClass
+
+    acct, _ = _an_account_and_instrument(s)
+    read = s.scalar(select(AccessClass.id).where(AccessClass.name == "read"))
+    bart, lisa = new_user(s, "bart").id, new_user(s, "lisa").id
+    row = SHARE_ENTITIES["account"](
+        id=ids.new_id("AcShr"), targetId=acct, accessClassId=read, userId=bart
+    )
+    return row, "createdById", (bart, lisa)
+
+
+def _an_instrument(s):
+    from moolakata.store.entities.accounts import Instrument
+
+    _, inst = _an_account_and_instrument(s)
+    return s.get(Instrument, inst), "name", ("Vanguard Total Stock Market", "VTI")
+
+
+def _an_option_contract(s):
+    from moolakata.store.entities.accounts import Instrument, OptionContract
+
+    _, under = _an_account_and_instrument(s)
+    opt = Instrument(id=ids.new_id("Instr"), symbol="VTI260320C00300000", instrumentClass="option")
+    s.add(opt)
+    s.flush()
+    row = OptionContract(
+        id=ids.new_id("OptCt"), instrumentId=opt.id, underlyingId=under, right="call",
+        strike=Decimal(300), expiry=dt.date(2026, 3, 20),
+    )  # fmt: skip
+    return row, "multiplier", (10, 1000)
+
+
+def _a_receipt_link(s):
+    from moolakata.store.entities.receipts import ReceiptLink
+
+    acct, _ = _an_account_and_instrument(s)
+    receipt, _, _ = _a_receipt(s, new_user(s, "bart").id)
+    s.add(receipt)
+    s.flush()
+    row = ReceiptLink(
+        id=ids.new_id("RcLnk"), receiptId=receipt.id, kind="account", itemId=acct, statement=True
+    )
+    return row, "linkedById", (receipt.ownerId, new_user(s, "lisa").id)
+
+
+def _a_tax_book_change(s):
+    from moolakata.store.entities.taxes import TaxBook, TaxBookChange
+
+    acct, _ = _an_account_and_instrument(s)
+    book = TaxBook(id=ids.new_id("TaxBk"), ownerId=new_user(s, "bart").id, year=2025)
+    s.add(book)
+    s.flush()
+    row = TaxBookChange(id=ids.new_id("TxChg"), bookId=book.id, accountId=acct, gains=100)
+    return row, "gains", (200, 300)
+
+
 BACKGROUND = {
     "Lot": _a_lot,
     "Holding": _a_holding,
@@ -308,6 +470,26 @@ BACKGROUND = {
     "Setting": _a_setting,
     # The hourly prune clears a lapsed request's password hash (S10.1.4).
     "SignupRequest": _a_signup_request,
+    # The receipt reader's reading: the fields nobody typed (S9.8.4); its status and text are
+    # counted by its back-end counter.
+    "Receipt": _a_receipt,
+    # The daily alert summary (S12.11.5) and the hourly exchange's linked users (S11.4), with
+    # their persons.
+    "User": _a_user,
+    "Person": _a_person,
+    # The connector's unpairing or a new pairing turns its accounts' syncs off (S18.4.4).
+    "Account": _an_account,
+    # A linked server ending its link ends the shares naming its users (S11.6): every share
+    # table is mapped alike.
+    "AccountShare": _a_share,
+    # The price refresh's misses (S16.7), the bitcoin sync's coin (S1.6.2), and the
+    # connector's files bringing in symbols and option contracts (S18.8).
+    "Instrument": _an_instrument,
+    "OptionContract": _an_option_contract,
+    # The connector's statements, kept on their accounts (S18.8), and the move of a closed
+    # year's gains any write of the server's own records on its book (S2.8).
+    "ReceiptLink": _a_receipt_link,
+    "TaxBookChange": _a_tax_book_change,
 }
 
 
@@ -344,6 +526,8 @@ def _persons(s, owner: str, prefix: str):
         return PriceSource(id=ids.new_id("Src"), name="tiingo", enabled=True), "lastError"
     if prefix == "Setng":
         return Setting(id=ids.new_id("Setng"), key="householdName", value='"Home"'), "value"
+    if prefix == "Rcpt":
+        return _a_receipt(s, owner)[0], "payee"
     if prefix == "Conn":
         connector = Connector(id=ids.new_id("Cnctr"), state="paired")
         s.add(connector)
@@ -369,7 +553,7 @@ def _persons(s, owner: str, prefix: str):
     return row, "memo"
 
 
-@pytest.mark.parametrize("prefix", ["Txn", "Anchr", "Src", "Conn", "Setng"])
+@pytest.mark.parametrize("prefix", ["Txn", "Anchr", "Src", "Conn", "Setng", "Rcpt"])
 def test_a_persons_stale_save_of_a_counted_table_is_still_refused(server, admin_client, prefix):
     """schema.md §2: a counted table's version locks nothing in the store, but a person's save
     names the version its draft read (S13.8.6), and one older than a background write is

@@ -6,7 +6,7 @@ import { Amt } from '../kit/amount.js';
 import { canAdd, Record } from '../app/draft.js';
 import { DraftDialog, RecField, useDraft } from './draft-form.js';
 import { FIELDS } from '../api/fields.js';
-import { api } from '../api/client.js';
+import { api, ApiError } from '../api/client.js';
 import { useList, useSubmit } from '../app/hooks.js';
 import { symbol } from '../kit/format.js';
 import { useFormats } from '../kit/formats.js';
@@ -41,16 +41,20 @@ class OptionTxn extends Record {
   static defaults = { payee: null, memo: null, multiplier: null };
 }
 
-/** What a trade does to the account's cash: paid out to buy, received to sell, less fees. */
+/**
+ * What a trade does to the account's cash: paid out to buy, received to sell, less fees. Its
+ * fields hold only what reads as a number, or nothing (which Save refuses at its field), so
+ * the sum is always one.
+ */
 function cashOf(/** @type {OptionTxn} */ r) {
-  try {
-    const gross = dec(r.get('quantity') || 0).mul(dec(r.get('price') || 0)).mul(100).round(2);
-    const fees = dec(r.get('fees') || 0);
-    return String(r.get('kind').startsWith('buy') ? gross.neg().sub(fees) : gross.sub(fees));
-  } catch {
-    return null;
-  }
+  const gross = dec(r.get('quantity')).mul(dec(r.get('price'))).mul(100).round(2);
+  const fees = dec(r.get('fees'));
+  return String(r.get('kind').startsWith('buy') ? gross.neg().sub(fees) : gross.sub(fees));
 }
+
+/** Whether a trade's contracts and premium are both given, so what it comes to can be said. */
+const priced = (/** @type {OptionTxn} */ r) =>
+  !dec(r.get('quantity')).isZero() && !dec(r.get('price')).isZero();
 
 /**
  * `start` fills the dialog in: a position's **Close…** gives its contract itself
@@ -84,9 +88,9 @@ export function OptionTrade({ close, accountId, start }) {
   }, [accountId]);
   const rec = /** @type {OptionTxn | undefined} */ (f.draft?.records[0]);
   const cash = rec ? cashOf(rec) : null;
+  // A save runs only once the draft is read, so its trade is there.
   const before = () => {
-    if (!rec || cash === null) return false;
-    rec.set('amount', cash);
+    /** @type {OptionTxn} */ (rec).set('amount', cash);
   };
   return html`
     <${DraftDialog} f=${f} title=${start?.symbol ? `Close ${symbol(start.symbol)}` : 'Add Trade'}
@@ -117,7 +121,7 @@ export function OptionTrade({ close, accountId, start }) {
             <${RecField} rec=${rec} name="fees" label="Fees and commission" id="fees"
               reset=${{ value: FEES, label: '$0.65' }} />
           </div>
-          ${cash !== null && !dec(rec.get('price') || 0).isZero()
+          ${priced(rec)
             ? html`<p class="small dim">${
               dec(cash).isNegative() ? 'Paid' : 'Received'
             }: ${html`<${Amt} v=${String(dec(cash).abs())} />`}.</p>`
@@ -131,17 +135,22 @@ export function OptionTrade({ close, accountId, start }) {
 /** An option's end: expired, assigned (short) or exercised (long) (S3.4, S3.6). */
 /** @param {{ close: (v?: any) => void, row: any }} p */
 export function Settle({ close, row }) {
-  const fmt = useFormats();
   useDialogGuide('dialog-option-settle');
   const short = row.side === 'short';
   const held = dec(row.quantity).abs().toNumber(); // contracts: a whole number
   const [f, setF] = useState({
     how: row.inTheMoney === false ? 'expired' : short ? 'assign' : 'exercise',
-    date: row.expiry || fmt.today(),
+    // Opened from an option's row, which has its expiry (S3.4).
+    date: row.expiry,
     contracts: '',
   });
   const set = (/** @type {string} */ k) => (/** @type {any} */ x) => setF({ ...f, [k]: x });
   const save = useSubmit(async () => {
+    // A blank is refused at its field, never sent (R3.11): its **all** fills in those held.
+    if (!clean(f.contracts)) {
+      const required = { field: 'contracts', code: 'required', message: 'Required.' };
+      throw new ApiError(422, { detail: 'Required.', errors: [required] });
+    }
     await api.post(`/accounts/${row.accountId}/options/${row.instrumentId}/settle`, {
       how: f.how,
       date: f.date,
@@ -170,7 +179,7 @@ export function Settle({ close, row }) {
               noun="contracts" />
             </${Field}>
             </div>
-            <${FormError} error=${e} />
+            <${FormError} error=${e} shown=${['date', 'contracts']} />
             </${Dialog}>
   `;
 }

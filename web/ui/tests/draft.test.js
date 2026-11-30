@@ -235,6 +235,49 @@ Deno.test('a refusal lands on its record and field; a stale version saves nothin
   equal(await d.save(), { status: 'stale' });
 });
 
+Deno.test("a save's refusals replace the last one's (S12.15.4)", async () => {
+  const no = (/** @type {any} */ field, /** @type {string} */ message) =>
+    Object.assign(new Error('Nothing was saved.'), {
+      status: 422,
+      errors: [{ id: 'Txn_01k8nfgq4g0000000000000000', field, message }],
+    });
+  const { d } = draft(no(null, 'Shared with you to read only.'));
+  const t = d.load(Txn, read());
+  t.set('amount', Dec.parse('9.00'));
+  await d.save();
+  equal(t.refusals, [{ field: null, message: 'Shared with you to read only.' }]);
+  d.post = () => Promise.reject(no('payee', 'Name the payee.'));
+  await d.save();
+  equal(t.refusals, [{ field: 'payee', message: 'Name the payee.' }], 'the last one alone');
+  equal(t.error('payee'), 'Name the payee.', 'drawn at its field');
+  d.post = () => Promise.resolve({ saved: [] });
+  await d.save();
+  equal(t.refusals, [{ field: 'payee', message: 'Name the payee.' }], 'at its field until changed');
+});
+
+Deno.test('each refused save is counted, so a dialog in tabs brings one forward (S1.10.6)', async () => {
+  const refused = Object.assign(new Error('Nothing was saved.'), {
+    status: 422,
+    errors: [{ id: 'Txn_01k8nfgq4g0000000000000000', field: 'amount', message: 'Too much.' }],
+  });
+  const { d } = draft(refused);
+  const t = d.load(Txn, read());
+  equal(d.refusedSaves, 0);
+  t.set('amount', Dec.parse('9.00'));
+  await d.save();
+  await d.save();
+  equal(d.refusedSaves, 2, 'refused by the server, each time');
+  t.input('amount', '1.2.3');
+  await d.save();
+  equal(d.refusedSaves, 3, 'or before it is sent');
+  t.input('amount', '9.00');
+  d.post = () => Promise.reject(Object.assign(new Error('stale'), { status: 412 }));
+  await d.save();
+  d.post = () => Promise.resolve({ saved: [] });
+  await d.save();
+  equal(d.refusedSaves, 3, 'a stale or saved one is no refusal');
+});
+
 Deno.test('ids sort by when they were made, and repeat when counted', () => {
   let now = NOW;
   const make = idMaker({ now: () => now });
@@ -283,7 +326,7 @@ Deno.test('text that does not read yet is a change, and is never sent', async ()
   equal(d.changed, true, 'asked about before it is discarded');
   equal(d.ops(), []);
   equal((await d.save()).status, 'refused');
-  equal(d.formError, 'Correct the fields marked first.', 'said above the buttons');
+  equal(d.formError, 'Correct the fields marked first.', 'said in the bar');
   truthy(t.error('amount'), 'and refused at the field');
   equal(sent.length, 0);
   t.revert('amount');
@@ -405,13 +448,28 @@ Deno.test("a refusal at a field nothing drew is the form's to show (S12.15.4)", 
   t.refuse('payee', 'Name the payee.');
   t.refuse('costBasis', 'Only the owner sets it.');
   t.refuse(null, 'The record as a whole.');
-  equal(t.unshown(), [{ field: 'costBasis', message: 'Only the owner sets it.' }]);
+  equal(t.unshown(), [
+    { field: 'costBasis', message: 'Only the owner sets it.' },
+    { field: null, message: 'The record as a whole.' },
+  ], "one at no field is the form's too, until something draws it");
   equal(t.error('costBasis'), 'Only the owner sets it.');
-  equal(t.unshown(), [], 'once drawn, its field shows it');
+  equal(
+    t.unshown(),
+    [{ field: null, message: 'The record as a whole.' }],
+    'once drawn, its field shows it',
+  );
+  equal(t.error(null), 'The record as a whole.');
+  equal(t.unshown(), [], 'drawn by the component itself');
   const u = d.add(Txn, { payee: 'Other' });
   u.refuse('amount', 'Not a number.');
-  equal(u.errors.length, 1);
-  equal(u.unshown(), [], 'what reads them all shows them');
+  u.refuse(null, 'Shared with you to read only.');
+  equal(u.refusals, [
+    { field: 'amount', message: 'Not a number.' },
+    { field: null, message: 'Shared with you to read only.' },
+  ], 'read without drawing them');
+  equal(u.unshown().length, 2, 'reading them so draws none of them');
+  equal(u.errors.length, 2);
+  equal(u.unshown(), [], 'what draws them all shows them');
 });
 
 Deno.test('an Add off says why canAdd refuses it', () => {

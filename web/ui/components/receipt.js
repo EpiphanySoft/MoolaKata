@@ -1,6 +1,6 @@
 // A receipt (requirements S9): its card in a grid, uploading files, and the dialog that shows
 // one with its fields, what it is attached to, and the transactions it may belong to.
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { html } from '../app/html.js';
 import { Amt } from '../kit/amount.js';
 import { api } from '../api/client.js';
@@ -165,7 +165,18 @@ export function ReceiptDialog({ close, id, account }) {
     }
   }, [id]);
   const rec = /** @type {ReceiptRec | undefined} */ (f.draft?.get(id) ?? undefined);
-  // What reading fills in comes into the draft while nothing in it has changed.
+  // The draft and its save as they stand now: one read again while Delete asks first (what
+  // reading filled in) is the one Yes deletes (S9.5, S12.16).
+  const live = useRef(
+    /** @type {{ draft: any, rec: any, save: any }} */ ({
+      draft: null,
+      rec: null,
+      save: null,
+    }),
+  );
+  // What reading fills in of the person's fields (its `version`) comes into the draft while
+  // nothing in it has changed. The reading itself (`versionBackEnd`) is drawn from the receipt
+  // as read again, the draft and the version it saves against untouched (S9.8.4, S13.8.6).
   useEffect(() => {
     if (r && rec && !f.draft?.changed && rec.version !== r.version) f.reload();
   }, [r?.version]);
@@ -211,9 +222,11 @@ export function ReceiptDialog({ close, id, account }) {
   const file = `/ui/api/receipts/${id}/file`;
   return html`
     <${DraftDialog} f=${f} title=${r.fileName} wide close=${close} what="This receipt"
-      done=${rec.removed ? 'Receipt deleted' : 'Saved'} saveWhy=${whyRead(r)}
-      extra=${({ save }) =>
-        html`
+      done=${(/** @type {any} */ d) => (d.get(id)?.removed ? 'Receipt deleted' : 'Saved')}
+      saveWhy=${whyRead(r)}
+      extra=${({ save }) => {
+        live.current = { draft, rec, save };
+        return html`
           <${Action} class="btn danger" style=${{ marginRight: 'auto' }}
             disabled=${save.busy} why=${whyNot(r, 'deletable') ||
               (r.links.length || linkRecs.length
@@ -221,14 +234,14 @@ export function ReceiptDialog({ close, id, account }) {
                 : r.alsoKeptWith
                 ? 'It is kept with something not shared with you'
                 : null)} onClick=${async () => {
-              const draft = f.draft;
-              if (!draft) return;
               if (!(await confirmAction({ title: 'Delete This Receipt?' }))) return;
-              draft.remove(rec);
-              const o = await save.run().catch(() => null);
-              if (o?.status !== 'asks' && o?.status !== 'saved') draft.unremove(rec);
+              const now = live.current;
+              now.draft.remove(now.rec);
+              const o = await now.save.run().catch(() => null);
+              if (o?.status !== 'asks' && o?.status !== 'saved') now.draft.unremove(now.rec);
             }}>Delete</${Action}>
-        `}>
+        `;
+      }}>
       <div class="split" style=${{ alignItems: 'flex-start' }}>
         <div class="receipt-view">
           ${r.filePrunedAt
@@ -322,12 +335,7 @@ export function ReceiptDialog({ close, id, account }) {
             hint=${hint('payee', 'merchant')} disabled=${!canEdit} />
           <${RecField} rec=${rec} name="notes" label="Notes" id="receipt-notes"
             disabled=${!canEdit} />
-          ${f.draft
-            ? html`
-              <${TagsField} rec=${rec} draft=${f.draft} id="receipt-tags"
-                disabled=${!canEdit} />
-            `
-            : null}
+          <${TagsField} rec=${rec} draft=${draft} id="receipt-tags" disabled=${!canEdit} />
           <h4 class="small dim" data-help="attached-to" id="x-attached-to">Attached To</h4>
           ${kept.length || added.length
             ? [...kept, ...added].map((/** @type {any} */ l) =>

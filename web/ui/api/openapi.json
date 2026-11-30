@@ -20332,6 +20332,8 @@
               "strike-invalid",
               "symbol-invalid",
               "symbol-missing",
+              "symbol-unwatchable",
+              "symbol-watched",
               "sync-account-missing",
               "tag-invalid",
               "tag-taken",
@@ -20386,6 +20388,7 @@
               "value-invalid",
               "value-missing",
               "version-required",
+              "watch-fixed",
               "weight-invalid",
               "word-wrong",
               "words-wrong",
@@ -20889,6 +20892,8 @@
                   "strike-invalid",
                   "symbol-invalid",
                   "symbol-missing",
+                  "symbol-unwatchable",
+                  "symbol-watched",
                   "sync-account-missing",
                   "tag-invalid",
                   "tag-taken",
@@ -20943,6 +20948,7 @@
                   "value-invalid",
                   "value-missing",
                   "version-required",
+                  "watch-fixed",
                   "weight-invalid",
                   "word-wrong",
                   "words-wrong",
@@ -22169,6 +22175,10 @@
           "version": {
             "title": "Version",
             "type": "integer"
+          },
+          "versionBackEnd": {
+            "title": "Versionbackend",
+            "type": "integer"
           }
         },
         "required": [
@@ -22195,6 +22205,7 @@
           "keep",
           "filePrunedAt",
           "version",
+          "versionBackEnd",
           "matches",
           "text",
           "suggested",
@@ -22508,6 +22519,10 @@
           "version": {
             "title": "Version",
             "type": "integer"
+          },
+          "versionBackEnd": {
+            "title": "Versionbackend",
+            "type": "integer"
           }
         },
         "required": [
@@ -22533,7 +22548,8 @@
           "filled",
           "keep",
           "filePrunedAt",
-          "version"
+          "version",
+          "versionBackEnd"
         ],
         "title": "ReceiptRow",
         "type": "object"
@@ -24806,7 +24822,7 @@
         "properties": {
           "contracts": {
             "examples": [
-              12.5
+              1
             ],
             "format": "decimal",
             "title": "Contracts",
@@ -24824,8 +24840,7 @@
         },
         "required": [
           "how",
-          "date",
-          "contracts"
+          "date"
         ],
         "title": "Settle",
         "type": "object"
@@ -29412,6 +29427,17 @@
             "title": "Id",
             "type": "string"
           },
+          "keyCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keycount"
+          },
           "kind": {
             "title": "Kind",
             "type": "string"
@@ -29419,6 +29445,17 @@
           "script": {
             "title": "Script",
             "type": "string"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Threshold"
           },
           "used": {
             "title": "Used",
@@ -29434,6 +29471,8 @@
           "kind",
           "value",
           "script",
+          "threshold",
+          "keyCount",
           "gapLimit",
           "addresses",
           "used"
@@ -29589,6 +29628,239 @@
           "rules"
         ],
         "title": "WashOut",
+        "type": "object"
+      },
+      "WatchRecord": {
+        "additionalProperties": false,
+        "description": "An entry as the Watchlist's Add makes it: a symbol, and whether it names a coin (a coin\nand a listed share may share a ticker, S2.1).",
+        "properties": {
+          "coin": {
+            "default": false,
+            "title": "Coin",
+            "type": "boolean"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "title": "WatchRecord",
+        "type": "object",
+        "x-creates": {
+          "who": "own"
+        },
+        "x-entity": "Watch"
+      },
+      "WatchedOut": {
+        "additionalProperties": false,
+        "properties": {
+          "closeDate": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closedate"
+          },
+          "dayChange": {
+            "anyOf": [
+              {
+                "examples": [
+                  12.5
+                ],
+                "format": "decimal",
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daychange"
+          },
+          "delayMinutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delayminutes"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "instrumentClass": {
+            "title": "Instrumentclass",
+            "type": "string"
+          },
+          "instrumentId": {
+            "title": "Instrumentid",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "examples": [
+                  12.5
+                ],
+                "format": "decimal",
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price"
+          },
+          "priceKind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "quote",
+                  "close"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pricekind"
+          },
+          "quotedAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quotedat"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "spark": {
+            "items": {
+              "examples": [
+                12.5
+              ],
+              "format": "decimal",
+              "type": "number"
+            },
+            "title": "Spark",
+            "type": "array"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "unknownSymbol": {
+            "title": "Unknownsymbol",
+            "type": "boolean"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "yearChange": {
+            "anyOf": [
+              {
+                "examples": [
+                  12.5
+                ],
+                "format": "decimal",
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yearchange"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "instrumentId",
+          "symbol",
+          "name",
+          "instrumentClass",
+          "priceKind",
+          "price",
+          "quotedAt",
+          "delayMinutes",
+          "closeDate",
+          "source",
+          "stale",
+          "dayChange",
+          "yearChange",
+          "spark",
+          "unknownSymbol"
+        ],
+        "title": "WatchedOut",
+        "type": "object"
+      },
+      "WatchlistView": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WatchedOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "quoteMinutes": {
+            "title": "Quoteminutes",
+            "type": "integer"
+          },
+          "quoting": {
+            "title": "Quoting",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "quoteMinutes",
+          "quoting"
+        ],
+        "title": "WatchlistView",
         "type": "object"
       },
       "WhereView": {
@@ -39841,6 +40113,45 @@
         ]
       }
     },
+    "/ui/api/settings/links/{link_id}/copy-key/saved": {
+      "post": {
+        "description": "The access key's words saved, as its dialog confirms (S11.9.2.1): the pull of everything\ninto the copy begins now, as a job (S13.8.7), after Create the Access Key and Reset Copy\nalike (S11.9.8), not at the next exchange.",
+        "operationId": "copy_key_saved_ui_api_settings_links__link_id__copy_key_saved_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "title": "Link Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Copy Key Saved",
+        "tags": [
+          "links"
+        ]
+      }
+    },
     "/ui/api/settings/links/{link_id}/end": {
       "post": {
         "description": "End a link, or reject a request, or withdraw an invitation.",
@@ -40015,7 +40326,7 @@
     },
     "/ui/api/settings/links/{link_id}/reset-copy": {
       "post": {
-        "description": "The copy deleted and taken again in full, as a job (S11.9.8, S13.8.7); the password\nagain if given over 10 minutes ago (S13.7.2).",
+        "description": "The copy deleted and its key forgotten, as a job (S11.9.8, S13.8.7); the password again\nif given over 10 minutes ago (S13.7.2). It is taken again in full once its new words are\nsaved (`copy-key/saved`): a copy with no key has nothing to pull into.",
         "operationId": "reset_copy_ui_api_settings_links__link_id__reset_copy_post",
         "parameters": [
           {
@@ -41979,6 +42290,30 @@
         "summary": "Reset Two Step",
         "tags": [
           "users"
+        ]
+      }
+    },
+    "/ui/api/watchlist": {
+      "get": {
+        "operationId": "watchlist_ui_api_watchlist_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchlistView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Watchlist",
+        "tags": [
+          "watchlist"
         ]
       }
     },

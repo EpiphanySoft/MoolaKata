@@ -243,9 +243,10 @@ export function countedIds(now) {
 
 /**
  * A rule an entity class declares for a field (S17.3.9.3): it applies only `when`, and is
- * `otherwise` when it doesn't; or it is `requiredWhen`; or it is set to `value` when `setWhen`.
- * @typedef {{ when?: (r: any) => boolean, otherwise?: any, requiredWhen?: (r: any) => boolean,
- *   setWhen?: (r: any) => boolean, value?: any }} Rule
+ * `otherwise` when it doesn't; or it is set to `value` when `setWhen`. Whether one must have a
+ * value is the server's to say, at Save.
+ * @typedef {{ when?: (r: any) => boolean, otherwise?: any, setWhen?: (r: any) => boolean,
+ *   value?: any }} Rule
  */
 
 let serial = 0;
@@ -327,12 +328,6 @@ export class Record {
   applies(name) {
     const rule = this.cls.rules[name];
     return !rule?.when || rule.when(this);
-  }
-
-  /** Whether a field must have a value, by its declared rule. @param {string} name */
-  required(name) {
-    const rule = this.cls.rules[name];
-    return !!rule?.requiredWhen?.(this) || (this.applies(name) && !this.spec(name).nullable);
   }
 
   /**
@@ -563,13 +558,28 @@ export class Record {
     return [...this.#errors].map(([field, message]) => ({ field, message }));
   }
 
-  /** The refusals at fields nothing drawn asked for (a field its dialog doesn't have), which
-   * show above the buttons instead (S12.15.4). */
+  /** Every refusal on the record, read without drawing any (which tab holds one): `unshown`
+   * still names those nothing drew. */
+  get refusals() {
+    this.#tick.value;
+    return [...this.#errors].map(([field, message]) => ({ field, message }));
+  }
+
+  /** The refusals nothing drawn asked for: at a field its dialog doesn't have, or at the
+   * record as a whole where the dialog doesn't draw that itself. A dialog says them in its bar
+   * under the title (S12.15.4). */
   unshown() {
     this.#tick.value;
     return [...this.#errors]
-      .filter(([field]) => field != null && !this.#asked.has(field))
+      .filter(([field]) => !this.#asked.has(field))
       .map(([field, message]) => ({ field, message }));
+  }
+
+  /** Let go of the last save's refusals nothing drew: the next save's answer replaces what
+   * the bar said (S12.15.4). One at a field stays there until the field changes. */
+  unrefuse() {
+    for (const k of [...this.#errors.keys()]) if (!this.#asked.has(k)) this.#errors.delete(k);
+    this.#tick.value++;
   }
 
   /** @param {string | null} name @param {import('../kit/amount.js').Words} message */
@@ -718,6 +728,9 @@ export class Draft {
   formError = null;
   /** Whether the last save was refused for want of the password again (S13.7.2). */
   reauth = false;
+  /** The saves refused so far: a dialog in tabs brings the first refused one forward after
+   * each (S1.10.6). */
+  refusedSaves = 0;
   #lastBody = '';
   #key = '';
 
@@ -919,6 +932,7 @@ export class Draft {
     if (this.records.some((r) => !r.removed && r.unread)) {
       for (const r of this.records) if (!r.removed && r.unread) r.refuseUnread();
       this.formError = 'Correct the fields marked first.';
+      this.refusedSaves++;
       this.#tick.value++;
       return { status: 'refused', message: this.formError };
     }
@@ -933,6 +947,7 @@ export class Draft {
     }
     this.formError = null;
     this.reauth = false;
+    for (const r of this.records) r.unrefuse();
     try {
       const answer = await this.post(body, this.#key);
       this.asks = [];
@@ -954,6 +969,7 @@ export class Draft {
         else this.formError = refusal(x);
       }
       if (!(err.errors || []).length) this.formError = err.message;
+      this.refusedSaves++;
       this.#tick.value++;
       return { status: 'refused', message: err.message };
     }

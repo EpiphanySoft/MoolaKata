@@ -55,11 +55,20 @@
     letter-spacing: .04em;
   }
   .app.collapsed .brand-text,
-  .app.collapsed .nav-label,
-  .app.collapsed .user-text,
   .app.collapsed .nav-badge,
   .app.collapsed .nav-head {
     display: none;
+  }
+  /* A collapsed sidebar's link keeps its words for a screen reader (S12.8), drawn as nothing. */
+  .app.collapsed .nav-label,
+  .app.collapsed .user-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
   }
   .collapse-btn {
     position: absolute;
@@ -1360,6 +1369,22 @@
 @layer components {
   .toolbar .in {
     width: auto;
+  }
+  /* The Watchlist's Add (S12.2.12): the symbol's label beside its field, its refusal under it. */
+  .watch-add .field {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+  }
+  .watch-add .field .err {
+    flex-basis: 100%;
+  }
+  .watch-coin {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
 }
 

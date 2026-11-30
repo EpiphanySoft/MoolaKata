@@ -96,17 +96,13 @@ export class LoanRec extends Record {
   /** @override */
   static rules = {
     // A whole payment counts in the category chosen; split, by the schedule, each part in
-    // the category named for it, kept while it counts whole (S1.9.7).
-    budgetCategoryId: {
-      when: (/** @type {LoanRec} */ r) => !isSplit(r),
-      requiredWhen: (/** @type {LoanRec} */ r) => !isSplit(r),
-    },
-    ...Object.fromEntries(BUDGET_PARTS.map(([f]) => [f, { requiredWhen: isSplit }])),
+    // the category named for it, kept while it counts whole (S1.9.7). A blank one is the
+    // server's to refuse at Save, at its field.
+    budgetCategoryId: { when: (/** @type {LoanRec} */ r) => !isSplit(r) },
     // Points come whole: the day paid and what they paid for, once an amount is typed (S1.9.6).
-    pointsPaidOn: { when: hasPoints, requiredWhen: hasPoints },
+    pointsPaidOn: { when: hasPoints },
     pointsPurpose: {
       when: hasPoints,
-      requiredWhen: hasPoints,
       setWhen: (/** @type {LoanRec} */ r) => hasPoints(r) && r.get('pointsPurpose') == null,
       value: 'purchase',
     },
@@ -841,7 +837,8 @@ export function TermsCard({ a, rec }) {
  */
 function Dated({ rec, name, label, what, add, none }) {
   const key = what === 'rate' ? 'rate-resets' : 'recasts';
-  const rows = /** @type {any[]} */ (rec.get(name) || []);
+  // The terms always hold the list, empty or not (S1.9).
+  const rows = /** @type {any[]} */ (rec.get(name));
   const set = (/** @type {any[]} */ next) => rec.set(name, next);
   const put = (/** @type {number} */ i, /** @type {string} */ k, /** @type {string} */ x) =>
     set(rows.map((r, j) => (j === i ? { ...r, [k]: k === 'date' ? x : clean(x) } : r)));
@@ -859,7 +856,7 @@ function Dated({ rec, name, label, what, add, none }) {
               </${Field}>
               <${Field} label=${what === 'rate' ? 'Rate' : 'Fee'} help=${key} id=${`${what}-${i}`}>
                 <${TypedInput} kind=${what === 'rate' ? 'percent' : 'money'}
-                  value=${r[what] == null ? '' : String(r[what])}
+                  value=${String(r[what])}
                   onInput=${(/** @type {string} */ x) => put(i, what, x)} />
                 </${Field}>
                 <button type="button" class="icon-btn" aria-label="Remove"
@@ -911,10 +908,10 @@ export function LoanDocuments({ a }) {
     }
   };
   const detach = async (/** @type {any} */ r) => {
+    // Listed because it is kept on the loan other than as a statement: that link is there.
     const ln = r.links.find((/** @type {any} */ l) =>
       l.kind === 'account' && l.itemId === a.id && !l.statement
     );
-    if (!ln) return;
     await saveNow((draft) => {
       const x = draft.load(ReceiptLinkRec, {
         id: ln.id,

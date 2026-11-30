@@ -1,6 +1,6 @@
 """Maps each entity onto its table (requirements S14.1.2). Imported once, at start."""
 
-from sqlalchemy import event
+from sqlalchemy import Column, event, inspect
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import registry
 
@@ -53,6 +53,7 @@ from .tables import (
     users,
     wallets,
 )
+from .tables._base import COUNTER, counter_of
 
 mapper_registry = registry()
 _done = False
@@ -73,8 +74,8 @@ def _map(entity, table, **kw) -> None:
 
 def _versioned(entity, table, **kw) -> None:
     """A table written only within a person's save (schema.md §2): its version is the lock a
-    save is checked against."""
-    _map(entity, table, version_id_col=table.c.version, **kw)
+    save is checked against. `_touch` moves it, only when a field it governs changes."""
+    _map(entity, table, version_id_col=table.c.version, version_id_generator=False, **kw)
 
 
 # The tables the server writes in the background, outside a person's save (schema.md §2): the
@@ -93,7 +94,8 @@ def map_all() -> None:
     if _done:
         return
     _done = True
-    _versioned(User, users.User)
+    # The daily alert summary (S12.11.5) and the hourly exchange's linked users (S11.4).
+    _counted(User, users.User)
     _versioned(UserTimeZone, users.UserTimeZone)
     _versioned(Group, users.Group)
     _versioned(AccessToken, users.AccessToken)
@@ -106,13 +108,10 @@ def map_all() -> None:
     _counted(AlertState, alerts.AlertState)
     for entity, table in (
         (acc.Category, accounts.Category),
-        (acc.Account, accounts.Account),
-        (acc.Instrument, accounts.Instrument),
         (acc.ImportMapping, accounts.ImportMapping),
         (acc.Rule, accounts.Rule),
         (acc.StatementLayout, accounts.StatementLayout),
         (acc.Loan, loans.Loan),
-        (acc.OptionContract, options.OptionContract),
         (acc.Strategy, options.Strategy),
         (acc.WalletKey, wallets.WalletKey),
         (acc.PayoffPlan, loans.PayoffPlan),
@@ -120,12 +119,10 @@ def map_all() -> None:
         (tx.Filing, taxes.Filing),
         (tx.TaxBookDependent, taxes.TaxBookDependent),
         (tx.EstimatedPayment, taxes.EstimatedPayment),
-        (tx.TaxBookChange, taxes.TaxBookChange),
         (tx.TaxDocument, taxes.TaxDocument),
         (gv.GivingPlan, giving.GivingPlan),
         (gv.Organisation, giving.Organisation),
         (gv.Donation, giving.Donation),
-        (ed.Person, people.Person),
         (ed.Relationship, people.Relationship),
         (ed.GiftPlan, people.GiftPlan),
         (ed.Occasion, people.Occasion),
@@ -148,6 +145,15 @@ def map_all() -> None:
     # the sync's proposals.
     _counted(acc.Import, accounts.Import)
     _counted(acc.ImportLeftOut, accounts.ImportLeftOut)
+    # The connector's unpairing, or a new pairing, turns its accounts' syncs off (S18.4.4).
+    _counted(acc.Account, accounts.Account)
+    # The price refresh's misses (S16.7), the bitcoin sync's coin (S1.6.2), and the symbols
+    # and option contracts the connector's files bring in (S18.8).
+    _counted(acc.Instrument, accounts.Instrument)
+    _counted(acc.OptionContract, options.OptionContract)
+    # A closed year's gains moved by any write of the server's own, recorded on its book (S2.8).
+    _counted(tx.TaxBookChange, taxes.TaxBookChange)
+    _counted(ed.Person, people.Person)  # a linked user's own, kept by the exchange (S11.4)
     _counted(acc.Transaction, accounts.Transaction)
     _counted(acc.Anchor, accounts.Anchor)
     _counted(acc.HoldingCheck, accounts.HoldingCheck)
@@ -161,10 +167,13 @@ def map_all() -> None:
     _counted(pr.PriceSource, prices.PriceSource)  # the price refresh's run (S16.7)
     _counted(pr.Price, prices.Price)
     _versioned(pr.TypedPrice, prices.TypedPrice)
+    _versioned(pr.WatchedInstrument, prices.WatchedInstrument)
+    _counted(pr.Quote, prices.Quote)  # the quote task's (S4.4)
     _versioned(sh.Portfolio, sharing.Portfolio)
     _versioned(sh.AccessClass, shares.AccessClass)
+    # A linked server ending its link ends the shares naming its users (S11.6).
     for kind, entity in sh.SHARE_ENTITIES.items():
-        _versioned(entity, shares.SHARES[kind])
+        _counted(entity, shares.SHARES[kind])
     _map(sh.PortfolioAccount, sharing.PortfolioAccounts)
     _versioned(bd.Budget, budgets.Budget)
     _versioned(bd.BudgetLine, budgets.BudgetLine)
@@ -173,8 +182,8 @@ def map_all() -> None:
     _versioned(bd.BudgetReviewViewer, budgets.BudgetReviewViewer)
     _versioned(bd.BudgetAccount, budgets.BudgetAccount)
     _map(bd.BudgetLeaveOut, budgets.BudgetLeaveOuts)
-    _versioned(rc.Receipt, receipts.Receipt)
-    _versioned(rc.ReceiptLink, receipts.ReceiptLink)
+    _counted(rc.Receipt, receipts.Receipt)  # the receipt reader's readings (S9.8.4)
+    _counted(rc.ReceiptLink, receipts.ReceiptLink)  # the connector's statements kept (S18.8)
     _map(rc.ReceiptTag, receipts.ReceiptTags)
     _map(ed.GiftPerson, people.GiftPersons)
     _counted(acc.WashSale, options.WashSale)
@@ -204,9 +213,47 @@ def map_all() -> None:
     _counted(Activity, activity.Activity)
 
 
+def set_fields(mapper, target) -> list[Column]:
+    """The fields this write sets, to the value they had or not, its counters aside: each one
+    set since the record was read or last saved."""
+    state = inspect(target)
+    out = []
+    for prop in mapper.column_attrs:
+        col = prop.columns[0]
+        if col.name.startswith(COUNTER) or col.table is not mapper.local_table:
+            continue
+        if prop.key in state.committed_state:
+            out.append(col)
+    return out
+
+
+def _changes(state, key: str) -> bool:
+    """Whether a field set holds another value than the one it was read with."""
+    h = state.attrs[key].history
+    return bool(h.added) and not (h.deleted and h.added[0] == h.deleted[0])
+
+
 @event.listens_for(Kept, "before_update", propagate=True)
 def _touch(mapper, connection, target) -> None:
-    target.updatedAt = _now()
-    if type(target) in COUNTED:
-        # Counted in the database, so a save from a copy read earlier is counted too.
-        target.version = mapper.local_table.c.version + 1
+    """A write stamps `updatedAt` and moves each counter governing a field it sets, to the
+    value it had or not, by 1, and no other (schema.md §2), so a handler needn't: a field
+    nothing watches moves none. A counter moves only when the write changes something it
+    governs or the stamp: a same value set in the moment of the last save, under a stopped
+    clock, changes neither."""
+    written = set_fields(mapper, target)
+    if not written:
+        return
+    state = inspect(target)
+    now = _now()
+    stamped = state.committed_state.get("updatedAt", target.updatedAt) != now
+    changed = {counter_of(c) for c in written if _changes(state, c.key)}
+    target.updatedAt = now
+    table = mapper.local_table
+    governing = {c for c in map(counter_of, written) if c is not None}
+    for counter in sorted(c for c in governing if stamped or c in changed):
+        if counter == COUNTER and mapper.version_id_col is not None:
+            # The lock: the next version, checked against the one the copy was read at.
+            target.version = target.version + 1
+        else:
+            # Counted in the database, so a save from a copy read earlier is counted too.
+            setattr(target, counter, table.c[counter] + 1)

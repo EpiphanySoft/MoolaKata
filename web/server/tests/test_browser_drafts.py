@@ -465,7 +465,7 @@ def test_save_in_the_question_saves_and_closes(browser, household):
     page.keyboard.press("Escape")
     wait(page, "text=Save your changes?", problems)
     page.click('.dialog-ask-buttons button:has-text("Save")')
-    wait(page, ".dialog .notice", problems)
+    wait(page, ".dialog .info-bar", problems)
     assert page.locator(".dialog-ask").count() == 0, "a refusal shows in the dialog"
     assert "Correct the fields marked first." in page.inner_text(".dialog")
     amount_of(page).fill("12.00")
@@ -501,7 +501,7 @@ def test_back_asks_and_text_that_doesnt_read_counts_as_a_change(browser, househo
     page, problems = opened(browser, h, b)
     amount_of(page).fill("1.2.3")
     page.click(".dialog footer button.primary")
-    wait(page, ".dialog .notice", problems)
+    wait(page, ".dialog .info-bar", problems)
     assert "Correct the fields marked first." in page.inner_text(".dialog")
     page.go_back()
     wait(page, "text=Save your changes?", problems)
@@ -576,7 +576,7 @@ def test_a_record_changed_meanwhile_saves_nothing_and_reloads(browser, household
     made(save_plan(h.c, b, f"{months_back(0)}-01", lines))
     amount_of(page, 0).fill("150.00")
     page.click(".dialog footer button.primary")
-    wait(page, "text=changed since you opened it", problems)
+    wait(page, "text=changed since you opened this", problems)
     after = {x["categoryId"]: x["amount"] for x in plan_of(h, b)}
     assert float(after[dining]) == 333, "nothing saved"
     page.click('.dialog footer button:has-text("Reload")')
@@ -1244,7 +1244,13 @@ def test_a_kept_document_opens_to_change_it_and_to_remove_it(browser, household)
 def test_a_donations_acknowledgement_is_kept_with_save(browser, household):
     """Its file uploaded, the acknowledgement counts as received once the dialog saves."""
     h = household
-    opener = 'tr:has-text("St. Mark") .row-tool'
+    # The household is shared with other tests, which add and acknowledge donations of their
+    # own: this one makes its own, by an amount no other has, and judges that one alone.
+    church = next(o for o in giving_of(h)[1] if o["name"].startswith("St. Mark"))
+    mine = made(make(h.c, "Dnatn", date=f"{months_back(1)}-03", kind="cash",
+                     organisationId=church["id"], amount="417.23"))  # fmt: skip
+    assert not mine["acknowledged"]
+    opener = 'tr:has-text("417.23") .row-tool'
     page, problems = signed_in(browser, h, "/ui/giving/donations", opener)
     page.click(opener)
     wait(page, ".dialog footer button.primary:enabled", problems)
@@ -1254,7 +1260,7 @@ def test_a_donations_acknowledgement_is_kept_with_save(browser, household):
     wait(page, "text=1 acknowledgement to keep on Save", problems)
     page.click(".dialog footer button.primary")
     wait(page, ".dialog", problems, state="detached")
-    (d,) = giving_of(h)[2]
+    (d,) = [d for d in giving_of(h)[2] if d["id"] == mine["id"]]
     assert d["acknowledged"]
     assert problems == []
     page.close()

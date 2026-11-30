@@ -6,9 +6,9 @@
        was acquired (bought, a gift, inherited), the **cost basis** (price plus premium,
        fees, shipping and improvements; a gift's carried-over basis; an inherited item's
        value at death), the quantity, where it is kept, a serial or certificate number, its
-       condition or grade, the insured value and policy, **notes** (Markdown), and photos
-       and documents (purchase receipt, appraisal, certificate, title), stored as receipts
-       (S9). Its dates (acquired, each valuation and improvement, the sale) are never after
+       condition or grade, the insured value and policy, **notes** (Markdown, up to 20,000
+       characters, as an account's), and photos and documents (purchase receipt, appraisal,
+       certificate, title), stored as receipts (S9). Its dates (acquired, each valuation and improvement, the sale) are never after
        today: a cost or value not yet real isn't counted. A gift kept at the giver's basis
        may carry the day the giver's holding began (**held since**, on or before the date
        acquired; blank, the date acquired): its sale's term counts from it, while its value
@@ -48,7 +48,11 @@
        **General**, its fields; **Valuation**, a chart of its value at each month's end since
        it was acquired (and today's, or the sale's), its value and basis, the loans it
        secures, its valuations, a property's improvements, its photos and documents, and its
-       sale; **Notes**, its notes. A new item's Valuation tab is off until it is added.
+       sale; **Notes**, its notes. A new item's Valuation tab is off until it is added. A
+       save refused at its fields brings forward the tab holding the first of them, once,
+       and the person then moves between the tabs as they like; each tab holding a refusal
+       carries a red mark in its name until it is put right, and the next refused save brings
+       the first such tab forward again.
     7. **Its transactions are transfers only**: the money paid for an item, or received for
        one, as the other half of a transfer from or to the bank account it came through, so
        it counts neither as spending nor as income. They never change the account's value,

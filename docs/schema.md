@@ -50,8 +50,8 @@ answers keep the API's camelCase fields.
   ```
   The length is the prefix's length + 1 + 26.
 - **Record fields.** Each table with an `id` also has `version`, an integer that starts at 1
-  and goes up with every save, `createdAt` and `updatedAt`. What the version does depends on
-  who writes the table:
+  and goes up with every save of a field it governs (below), `createdAt` and `updatedAt`. What
+  the version does depends on who writes the table:
   - **Locked** are the tables written only within a person's save: what a person edits
     through a draft (requirements S12.15, S13.8.11), what the server works out with it, and
     what a person's own action writes, such as an access token they make: every table with
@@ -59,13 +59,34 @@ answers keep the API's camelCase fields.
     (`If-Match`, requirements S13.8.6), and one made against an older version is refused as
     stale.
   - **Counted** are the tables the server writes in the background, outside a person's save
-    (a scheduled task, a sync, a worker, a refresh), whatever else writes them too: `Activity`,
-    `Alert`, `AlertState`, `Anchor`, `Connection`, `Connector`, `Holding`, `HoldingCheck`,
-    `Import`, `ImportLeftOut`, `Link`, `LinkFile`, `LinkSent`, `LinkedItem`, `Lot`,
-    `OneTimeToken`, `Price`, `PriceSource`, `QueuedEmail`, `RecoveryCode`, `Secret`, `Session`,
-    `Setting`, `SignupRequest`, `Transaction`, `TransferMatch`, `WalletAddress`, `WashSale`. The version
+    (a scheduled task, a sync, a worker, a refresh), whatever else writes them too:
+    `Account`, `AccountShare`, `Activity`, `Alert`, `AlertState`, `Anchor`, `BudgetShare`,
+    `Connection`, `Connector`, `GiftPlanShare`, `GivingPlanShare`, `Holding`,
+    `HoldingCheck`, `Import`, `ImportLeftOut`, `Instrument`, `Link`, `LinkFile`, `LinkSent`,
+    `LinkedItem`, `Lot`, `OneTimeToken`, `OptionContract`, `Person`, `PersonShare`,
+    `PortfolioShare`, `Price`, `PriceSource`, `ProjectionShare`, `QueuedEmail`, `Quote`,
+    `Receipt`, `ReceiptLink`, `RecoveryCode`, `Secret`, `Session`, `Setting`,
+    `SignupRequest`, `TaxBookChange`, `TaxBookShare`, `Transaction`, `TransferMatch`,
+    `User`, `WalletAddress`, `WashSale`. The version
     only counts their saves, each one adding 1 in the database, and locks nothing: a write is
     never refused for it.
+  - **Each field names the counter that governs it**: `versioned` in its column's `info`, a
+    counter column of its own table or none. The counters are the columns named with the
+    `version` prefix: `version`, the row's own, which a person's draft is saved against, and any
+    other a table keeps for fields its people's drafts don't hold, named for what it counts: a
+    receipt's `versionBackEnd` counts the writes of its reading (its status, text, suggestions
+    and scan's total, requirements S9.8.4), and its API returns it, read only, so a screen sees
+    a reading come without the draft being made stale. A field that declares nothing is governed
+    by `version`; a counter is never itself governed. A field nothing watches declares none
+    (`versioned=None`): a user's last daily summary of alerts (requirements S12.11.5), what
+    signing in keeps on them (when, the addresses they came from, the last code step, a password
+    hash made again, S10.1), the time zone they have now, kept from their time zones' records
+    (S14.9.2), a return's gains as filed (S2.8), an instrument's missed prices (S4.2.2). A write
+    that sets a field, to the value it had or not, stamps `updatedAt` and adds 1 to each counter
+    governing a field it sets, and to no other, so a handler needn't; a counter moves only when
+    the write changes a field it governs or the stamp, so a same value set in the moment of the
+    last save moves none. A person's save is checked only against the counter governing what it
+    writes (S13.8.6), so the server's writes of the other fields never make it stale.
 - **Made in the browser.** A record a browser dialog creates (requirements S12.15.3) takes
   an ID the browser makes the same way: the UUIDv7 from its clock and `crypto.getRandomValues`,
   with the table's prefix. The server accepts it only in exactly this form, with the prefix of
@@ -152,6 +173,7 @@ and each prefix is unique.
 | Prjct  | Projection       | How money will grow toward a goal; an active one is tracked against its baseline.                     |
 | Pyoff  | PayoffPlan       | A saved overpayment plan for a loan; one may be the plan being followed.                              |
 | QExpn  | QualifiedExpense | A qualified education expense a 529's withdrawals are matched with.                                   |
+| Quote  | Quote            | A watched instrument's latest intraday quote, with its time and delay: replaced by the next.          |
 | RCode  | RecoveryCode     | A two-step recovery code, as its hash, usable once.                                                   |
 | RcLnk  | ReceiptLink      | What a receipt is attached to: a transaction, an account, an item, a gift, a donation.                |
 | Rcpt   | Receipt          | An uploaded file, encrypted on disk, with a date, an amount and what it is attached to.               |
@@ -186,6 +208,7 @@ and each prefix is unique.
 | WAddr  | WalletAddress    | An address a bitcoin wallet watches, typed or derived from its key; worked out again.                 |
 | WKey   | WalletKey        | An extended public key or an address a bitcoin wallet account holds, as entered.                      |
 | WashS  | WashSale         | A loss disallowed as a wash sale, moved to its replacement's basis; worked out again from the trades. |
+| Watch  | WatchedInstrument | An instrument on a user's Watchlist, followed without being held.                                    |
 | XfrMt  | TransferMatch    | A bitcoin transfer out of one of the owner's accounts and in to another, proposed as a pair.          |
 
 ## 4. Soft deletes
@@ -239,7 +262,9 @@ Records are never removed from the database: they are marked deleted. The except
       wash sales, worked out again from the trades whenever they change, and a bitcoin
       wallet's addresses, derived again from its keys and its explorer or node, a budget's
       month figures, worked out again when what they come from changes (requirements
-      S7.3.10), and what a link brings in, replaced from each pull.
+      S7.3.10), and what a link brings in, replaced from each pull;
+   6. **quotes**: a watched instrument's latest intraday quote (requirements S4.4), replaced by
+      the next, and removed once no Watchlist holds its instrument.
 
    Activity entries and alerts are never deleted at all: Activity is kept as it was
    written, and alerts are resolved, then age out of the list
@@ -287,7 +312,7 @@ as they change.
    | its date | `Transaction`, `Anchor`, `Holding` (as of), `HoldingCheck` (as of), `Reconciliation` (the statement's), `Donation`, `QualifiedExpense`; `Receipt` (its own date, or when it was uploaded) |
    | an event | `Account`: deleted, or closed (`closedOn`) with nothing in it still open; `Lot`: the sale of its last share; `Import`: its latest transaction's end; `BudgetLine`: the month before a later line for its category starts; `Gift`, given or received: the later of its occasion and its purchase; `Occasion` with a year: its date; `GivingPlan`: the end of its year; `Item`: its sale; `AccessToken`: expiry or revoking; `SignupRequest`: decided, or expired unconfirmed; `Link`: unlinked; `Connector`: unpaired or replaced; `Connection`: removed; `Relationship`: its `to` date; `Strategy`: its last option leg closed |
    | when deleted | `TransferMatch`, `Budget`, `Portfolio`, `Projection`, `AssumptionSet`, `UserTimeZone`, `Person`, `GiftPlan`, a `Gift` still an idea or planned, `Organisation`, `PayoffPlan`, `Group`, the share tables (`AccountShare`, …), `PriceSource`, `ImportMapping`, `StatementLayout`, `Rule`; a remote `User` with its link |
-   | its parent's | `BudgetMove`, `BudgetReview`, `BudgetReviewViewer`, `BudgetLeaveOuts`, `Reimbursement`, `Split`, `LotPick`, `StrategyLeg`, `TransactionTags`, `RuleTags`, `ReceiptTags`, `WalletKey`, `TransactionWalletKeys`, `OptionContract`, `BudgetAccount`, `PortfolioAccounts`, `CountedAccount`, `ShownProjections`, `GiftPersons`, `ReceiptLink`, `EducationPlan`, `Contribution`, `Loan`, `ItemValuation`, `Improvement`, `UserGroups`, `LinkColour`; a yearly `Occasion` |
+   | its parent's | `BudgetMove`, `BudgetReview`, `BudgetReviewViewer`, `BudgetLeaveOuts`, `Reimbursement`, `Split`, `LotPick`, `StrategyLeg`, `TransactionTags`, `RuleTags`, `ReceiptTags`, `WalletKey`, `TransactionWalletKeys`, `OptionContract`, `BudgetAccount`, `PortfolioAccounts`, `CountedAccount`, `ShownProjections`, `GiftPersons`, `ReceiptLink`, `EducationPlan`, `Contribution`, `Loan`, `ItemValuation`, `Improvement`, `UserGroups`, `LinkColour`, `WatchedInstrument`; a yearly `Occasion` |
    | `Activity` | when it was written |
 
 3. **What a foreign key does**: each foreign key is declared with one of these, for when
@@ -315,7 +340,7 @@ as they change.
 
    | Ruling | Keys |
    |---|---|
-   | **deleted with** | `accountId` of `Transaction`, `Anchor`, `Holding`, `HoldingCheck`, `Lot`, `Import`, `Reconciliation`, `WalletKey`, `EducationPlan`, `QualifiedExpense`, `Loan`, `PayoffPlan`, `Item`, `Rule`; `Split.transactionId`; `Lot.transactionId` (also keeps ref); `LotPick.lotId`, `LotPick.saleId` (also keeps ref); `TransactionTags`, `RuleTags`, `ReceiptTags`, `TransactionWalletKeys` both keys; `Strategy.accountId`, `StrategyLeg.strategyId`; `CorporateAction.accountId`; `TransferMatch.outId`, `TransferMatch.inId`; `OptionContract.instrumentId`; `Price.instrumentId`, `TypedPrice.instrumentId`; `BudgetLine.budgetId`; `BudgetAccount.budgetId`; `BudgetMove.budgetId`, `BudgetMove.transactionId` (the landed money it gives); `BudgetReview.budgetId`; `BudgetReviewViewer.reviewId`; `BudgetLeaveOuts` both keys; `Reimbursement.spendingId`, `splitId` and `paybackId`; `PortfolioAccounts.portfolioId`; `CountedAccount`, `ShownProjections`, `UserGroups`, `LinkColour` both keys; `GiftPlan.personId`; `Occasion.giftPlanId`; `GiftPersons.giftId`; `ReceiptLink.receiptId`; `TaxBookFiler.bookId`, `TaxBookAccount.bookId`, `Filing.bookId`, `EstimatedPayment.filingId`, `TaxDocument.bookId`, `TaxDocument.filingId`, `TaxBookDependent.bookId`; `TaxDependentAccounts` both keys; `Contribution.transactionId`; `ItemValuation.itemId`, `Improvement.itemId`, `ResidencePeriod.itemId`, `ResidencePeriod.personId`; each share table's `targetId`, `userId` and `groupId`; `AccessToken.userId`; `User.linkId`; `Connection.ownerId` (a user's sign-ins go with them) |
+   | **deleted with** | `accountId` of `Transaction`, `Anchor`, `Holding`, `HoldingCheck`, `Lot`, `Import`, `Reconciliation`, `WalletKey`, `EducationPlan`, `QualifiedExpense`, `Loan`, `PayoffPlan`, `Item`, `Rule`; `Split.transactionId`; `Lot.transactionId` (also keeps ref); `LotPick.lotId`, `LotPick.saleId` (also keeps ref); `TransactionTags`, `RuleTags`, `ReceiptTags`, `TransactionWalletKeys` both keys; `Strategy.accountId`, `StrategyLeg.strategyId`; `CorporateAction.accountId`; `TransferMatch.outId`, `TransferMatch.inId`; `OptionContract.instrumentId`; `Price.instrumentId`, `TypedPrice.instrumentId`; `BudgetLine.budgetId`; `BudgetAccount.budgetId`; `BudgetMove.budgetId`, `BudgetMove.transactionId` (the landed money it gives); `BudgetReview.budgetId`; `BudgetReviewViewer.reviewId`; `BudgetLeaveOuts` both keys; `Reimbursement.spendingId`, `splitId` and `paybackId`; `PortfolioAccounts.portfolioId`; `CountedAccount`, `ShownProjections`, `UserGroups`, `LinkColour`, `WatchedInstrument` both keys; `GiftPlan.personId`; `Occasion.giftPlanId`; `GiftPersons.giftId`; `ReceiptLink.receiptId`; `TaxBookFiler.bookId`, `TaxBookAccount.bookId`, `Filing.bookId`, `EstimatedPayment.filingId`, `TaxDocument.bookId`, `TaxDocument.filingId`, `TaxBookDependent.bookId`; `TaxDependentAccounts` both keys; `Contribution.transactionId`; `ItemValuation.itemId`, `Improvement.itemId`, `ResidencePeriod.itemId`, `ResidencePeriod.personId`; each share table's `targetId`, `userId` and `groupId`; `AccessToken.userId`; `User.linkId`; `Connection.ownerId` (a user's sign-ins go with them) |
    | **keeps ref** | `Transaction.importId`, `instrumentId`, `reconciliationId`; `Transaction.transferId` and `optionTransactionId`, both ways; `Transaction.corporateActionId` (deleting the action deletes its transactions); `CorporateAction.instrumentId`; `Lot.transactionId`, `Lot.instrumentId`; `LotPick.saleId`; `Holding.instrumentId`; `HoldingCheck.importId`, `HoldingCheck.instrumentId`; `OptionContract.underlyingId`; `Strategy.underlyingId`, `StrategyLeg.instrumentId`; `Gift.transactionId`; `Donation.transactionId`, `Donation.instrumentId`; `ReceiptLink.itemId` (the receipt ends no earlier than what it is linked to); `TaxDocument.receiptId`; `QualifiedExpense.transactionId`; `Loan.securedById`; `User.personId`; `Connection.connectorId` (a Connection outlives a replaced pairing only as history) |
    | **keeps name** | `categoryId` of `Transaction`, `Split`, `BudgetLine`, `Rule`; `BudgetMove.fromCategoryId`, `toCategoryId`, `cardId`; a `Loan`'s budget categories; `BudgetAccount.movedFromId`, `paidFromId`; `BudgetLine.heldInId`, `BudgetLine.projectionId`; `BudgetAccount.accountId`, `PortfolioAccounts.accountId`; what a `Projection` is built on (it waits for its owner to choose again before recomputing); the people a retirement `Projection` names (`inputs.people[].personId`, each read live for their name and birth year; one deleted waits for its owner to choose again); `GiftPersons.personId`; `Donation.organisationId`, `fromAccountId`, `dafAccountId`; `TaxBookAccount.accountId`, `TaxDocument.accountId`, `TaxBookDependent.personId`; `Filing.resultTransactionId`, `EstimatedPayment.transactionId`; `EducationPlan.beneficiaryId`; `Contribution.fromPersonId`; `Relationship.person1Id`, `person2Id`; every key to a user or person not listed elsewhere |
    | **nullifies** | `Anchor.importId`, `Holding.importId`; `User.activeBudgetId` (the user then follows none until they choose); an account's `connectionId` (its sync turns off, requirements S18.6.4) |
@@ -343,10 +368,10 @@ ever read for them.
    | child (its key) | the records of one record: `Transaction` (`accountId`), `Split` (`transactionId`), `BudgetLine` (`budgetId`), `Filing` (`bookId`), `Occasion` (`giftPlanId`), `ImportLeftOut` (`importId`), … | generated: seen as the record its `NOT NULL` key names is; `writable` and `deletable` are that record's `writable`, `configurable` its `configurable`, never `shareable` |
    | share (its share kind) | each shareable kind's share table, `<Table>Share` (`AccountShare`, …), made from its root's declaration | generated: whoever holds `shareable` on its item reads and changes it; its grantee reads it, directly or through a group |
    | rule (its share kind, for a root) | `TaxBook`, `Person`, `GiftPlan` (roots with rules of their own); `Receipt`, `ReceiptLink`, `Gift`, `Donation`, `Organisation`, `Reimbursement`, `TransferMatch`, `Relationship`, `WashSale`, `Alert`, `ImportMapping`, `StatementLayout`, `TaxBookFiler`, `Activity`, `User`, `Group`, `LinkedItem` | written by hand in `store/access_views.py`, one function each, citing its requirement |
-   | per-user (its user column) | `AccessToken`, `AlertState`, `BudgetReviewViewer`, `CountedAccount`, `LinkColour`, `TypedPrice`, `Tag`, `Rule`, `AssumptionSet`, `UserTimeZone`, `Connection` | generated: its user's alone, `writable` and `deletable`; `Connection` also `configurable` (its credentials) |
+   | per-user (its user column) | `AccessToken`, `AlertState`, `BudgetReviewViewer`, `CountedAccount`, `LinkColour`, `TypedPrice`, `WatchedInstrument`, `Tag`, `Rule`, `AssumptionSet`, `UserTimeZone`, `Connection` | generated: its user's alone, `writable` and `deletable`; `Connection` also `configurable` (its credentials) |
    | admin | `Setting`, `PriceSource`, `Connector`, `Link`, `LinkFile`, `LinkSent`, `QueuedEmail`, `SignupRequest` | generated: every admin holds everything; no one else reads it |
    | relation | the many-to-many tables (§1.2) | none: a query asks for one side's records and joins that side's view, and the other side's when it returns both |
-   | household | `Category`, `Instrument`, `OptionContract`, `Price`, `TaxFigure` | none: every signed-in user reads it |
+   | household | `Category`, `Instrument`, `OptionContract`, `Price`, `Quote`, `TaxFigure` | none: every signed-in user reads it |
    | server | `Secret`, `TaskRun`, `DataVersion`, `Session`, `RecoveryCode`, `OneTimeToken` | none: only the server's own code reads it |
 
 2. **Columns.** One row per live record and user who reads it:
