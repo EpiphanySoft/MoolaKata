@@ -1,40 +1,25 @@
 # Mutation testing
 
-How an area's tests are measured by mutation (requirements S17.5.12), and what to do with what
-it finds. Mutation covers the server's Python; the browser app's code has none
-([F#690](https://github.com/MojoKata/MoolaKata/issues/690)). Coverage says a line ran; a mutation run says whether any test would notice if the
-line were wrong. Its first runs found gaps behind 98% covered files, four bugs among them
-(#368, #369, #374, #375), and test data that hid a change by giving the same answer either
-way.
+How the server's tests are measured by mutation (requirements S17.5.12). Coverage says a line
+ran; a mutation run says whether any test would notice if the line were wrong. Mutation covers
+the server's Python; the browser app's code has none
+([F#690](https://github.com/MojoKata/MoolaKata/issues/690)). Its first runs found gaps behind
+98% covered files, four bugs among them (#368, #369, #374, #375), and test data that hid a
+change by giving the same answer either way.
+
+The process is the shared `mutation` skill's
+([`agents/skills/mutation/SKILL.md`](../agents/skills/mutation/SKILL.md)): the outcomes, the
+runs, the baseline and its records, tests a run can't use, staleness, how a survivor is
+settled and who decides, the bulk round, its report and when an area is done. This document
+holds what is MoolaKata's own: its commands (`web/dev.sh mutate`, the skill's script with this
+project's config, `web/server/mutation.toml`), where its records live, its areas, and the
+cases it always settles one way.
 
 ## The outcomes, by example
 
-| Outcome | Meaning | What is done |
-|---|---|---|
-| 🎉 killed | a test noticed the change | nothing: the goal |
-| ⏰ timeout | the change made the tests hang | counts as caught |
-| 🙁 survived, a gap | the tests miss a real mistake | a test; a walk item if it shows a bug |
-| 🙁 survived, an equivalent | the change alters no output | marked, listed, or the code rewritten |
-| 🫥 no tests | no chosen test reaches the code | tests written, or the test map looked at |
-
-The rules for each (REVIEW.md §11.8, *Each survivor* below):
-
-1. **Killed** and **timeout** need nothing. A timeout is a change that left a loop running far
-   longer than the tests take unchanged, and a bug like it would hang the tests in CI.
-2. **A survivor that is a gap** gets a fast test, named for the rule it pins, with data that
-   tells the change apart. A test that only catches the survivor, changing nothing the code
-   does, is written without asking. One that shows the code is wrong is a bug: it gets an
-   issue and goes to the area's walk, as does a test that would be slow.
-3. **An equivalent** is marked `# pragma: no mutate` with its reason on the line above, only
-   when every change on its statement is equivalent, since a mark silences them all.
-   Otherwise it stays unmarked and is listed with the area's results (`record --equivalent`).
-   Rewriting the code so the change can't exist is better than either. Equivalents left are
-   named at the area's walk.
-4. **No tests** is a gap wider than a survivor: nothing reaches the code. Tests are written
-   for it; but on the CI baseline, a route module's *no tests* may be the map missing a test
-   that reaches it another way (from a process the test starts), so it is looked at first.
-
-Each sweep ends with no survivor unsettled in its area.
+What follows each outcome, and how a survivor is settled, is the skill's (*The outcomes*,
+*Settling a survivor*); the outcomes as a run here prints them are under *A run*. Three
+examples show them on small code.
 
 ### Example 1: killed and survived
 
@@ -71,7 +56,7 @@ on each side of it catches both:
 ```
 
 It pins what the code does and changes nothing, so it is written without asking. Had the
-requirement said day 30 *is* late, the survivor would have shown a bug, for the walk.
+requirement said day 30 *is* late, the survivor would have shown a bug, for the round's walk.
 
 ### Example 2: no tests and timeout
 
@@ -136,10 +121,36 @@ test catches, so the line stays unmarked and change 3 is listed as an equivalent
 
 ## When
 
-At the end of each area's hardening (a review walk's fix cycle), over the modules the area
-owns, once its other tests are in; its first run is the CI baseline's (below), made before the
-sweeps. Not in `web/check`: every test that reaches a function
-runs once per change to it, so a run takes minutes to hours, not seconds.
+In bulk rounds (the skill's *The bulk round*), never at the end of each pull request. An
+area's sweep (REVIEW.md §11.6) fixes its findings and coverage; its mutation work joins the
+next round. The areas are the coverage site's, as `mutation.toml` maps modules to them.
+Between rounds, a fix's run takes only the lines it changed (`plan --changed`, *The CI
+baseline*). The first round starts from the CI baseline (below). Not in
+`web/check`: every test that reaches a function runs once per change to it, so a run takes
+minutes to hours, not seconds.
+
+A round here:
+
+1. **The full run**: `web/dev.sh mutate baseline` (*The CI baseline*) over every area whose
+   record isn't current (the plan leaves out modules whose settled run is current), with its
+   `rest` rounds (`mutate plan --rest`) until nothing is unrun, then `gather`, which records
+   each area's run as `docs/hardening/mutation/baseline-<area>.json` and its survivors in
+   `docs/hardening/mutation/survivors/`. A fork's run (`--repo`, `--ref`) may take the fork's
+   20 jobs at once; on MojoKata/MoolaKata, 14. These starting records land in a pull request
+   of their own, the records and the survivors and nothing else, merged before any lane
+   starts.
+2. **The lanes**: each batch is proven by `web/dev.sh mutate run <its modules> --only-file
+   <the batch's names>`, a fresh map, and queues its questions in the relay's progress file.
+3. **The walk**: one, once every lane is done.
+4. **The final round's pull requests**: groups of the coverage site's areas, a large area
+   alone, each with its areas' lane tests and answers. Each lists the modules it makes stale
+   (`web/dev.sh mutate stale`).
+5. **The closing run**: once they all merge, the same loop on `main` over the round's areas.
+   One closing pull request records each area's settled run from it, with the closing pull
+   request's number (*The record*), and settles the survivors it still finds. It may change
+   code and tests: a leftover that needs the code changed is asked in a short walk thru and
+   changed there, without running again. Its record names each module it changes as stale on
+   purpose, with why, and those modules join the next round.
 
 ## A run
 
@@ -147,22 +158,31 @@ runs once per change to it, so a run takes minutes to hours, not seconds.
 web/dev.sh mutate run moolakata/valuation.py moolakata/ledger/lots.py moolakata/loans/
 ```
 
-Modules are paths under `web/server/src`; a folder means every module in it. The command:
+Modules are paths under `web/server/src`; a folder means every module in it. The command is
+the mutation skill's script (`agents/skills/mutation/mutate.py`, its *Scripts* part) with this
+project's config, `web/server/mutation.toml`, which holds what is MoolaKata's own: the paths,
+the slow tests, the unfit list, the areas and the CI jobs' shape. It:
 
-1. **Copies the server** to `web/.dev/mutate/web` (mutmut changes the code it tests, so never
-   the checkout), laid out as the repository: mutmut runs the tests from the copy's
-   `mutants/`, where the code takes the copy for `web/` and its parent for the root, so a path
-   a test takes relative to the root reads as in the checkout. What the server reads from
-   beside itself is linked in (`ui`, `audit.json`, `coverage-floor.json`, `dev.sh`, `install`,
-   and `server` to the copy itself; `connector`, `docs`, `.github`, `publish`, `.dockerignore`
-   a level up; `VERSION` copied where the build and the code look for it).
-2. **Installs the lock's `mutation` group** in the copy (mutmut, pinned and audited like any
-   tool in `uv.lock`; `setup` never installs it).
+1. **Tests HEAD, in a worktree of it** (mutmut changes the code it tests, so never the
+   checkout): `web/.dev/mutate/tree`, made afresh each run, its submodules worktrees of the
+   checkout's own at the commits HEAD pins. It holds what the repository does, so a path a test
+   reads reads as in the checkout; the code finds the root by its `web/VERSION`, from
+   `web/server/mutants/src` as from `web/server/src`. A run refuses changes not committed to
+   the modules it tests or the test files it chooses: commit them first. On CI there is no
+   worktree: the runner's checkout is a clean throwaway tree, and mutmut runs in it.
+2. **Installs the lock's `mutation` group** in the tree (mutmut, pinned and audited like any
+   tool in `uv.lock`; `setup` never installs it), and unpacks the vendored browser libraries
+   from their committed tarballs, as `setup` does: git ignores the unpacked ones, which tests
+   read.
 3. **Chooses the tests**: every fast test file that imports one of the modules, plus any named
    with `--tests` (a test that reaches a module only through the API is named that way). The
    generated worlds, the browser's tests and the audit's are never chosen: run once per
-   change, a world takes hours, and a rule is pinned by a fast test.
-4. **Writes mutmut's settings** in the copy and **runs it** with `--workers` (6 by default)
+   change, a world takes hours, and a rule is pinned by a fast test. Nor are those on the
+   unfit list (*Tests a run can't use*, below).
+4. **Collects the tests in `mutants/`**, as mutmut's stats will: a file that fails to collect
+   there and collects on the tree is dropped and named; one that fails on the tree too stops
+   the run (*Tests a run can't use*).
+5. **Writes mutmut's settings** in the tree and **runs it** with `--workers` (6 by default)
    from a fresh `mutants/` folder, so the map of which tests reach which function is built
    from the tests as they are (a rerun reusing the last map never tries tests added since).
    mutmut runs in its forkserver mode: its main process only imports and collects the tests,
@@ -177,14 +197,16 @@ Modules are paths under `web/server/src`; a folder means every module in it. The
    Each change's tests run in one process, and a test's temporary folder goes when it passes
    (pytest keeps them otherwise, and a session over a well-tested module, a copy of the store
    each test, reaches a gigabyte: enough sessions filled a CI runner's disk).
-5. **Watches its memory** as PSS (its workers rename themselves `mutmut: <change>`, and share
+6. **Watches its memory** as PSS (its workers rename themselves `mutmut: <change>`, and share
    pages) and stops the run past `--limit` (15 GB by default, inside the project's budget of
    about 20 GB; six workers peaked at 7 to 11 GB). A change's worker that writes more than `--worker-limit`
    of its own (3 GB by default, beyond the pages it shares with the process it was forked
    from) is stopped and the change counted killed: such a change keeps allocating, and before
    mutmut's time limit ended it, one grew a worker to 9.3 GB and stopped a whole run.
-6. **Prints** the outcomes by file and the survivors by function, and writes each survivor's
+7. **Prints** the outcomes by file and the survivors by function, and writes each survivor's
    change (its diff, with the unchanged lines around it) to `web/.dev/mutate/survivors.txt`.
+   Should mutmut's stats or its clean run fail on a test, the run drops it and runs mutmut
+   again (*Tests a run can't use*).
    `web/dev.sh mutate summary` prints them again.
 
 `--only <names or globs>` reruns chosen changes
@@ -202,8 +224,8 @@ Each change ends in one of these:
 | 🔇 | skipped | mutmut was told not to run it |
 | 🧙 | caught by type check | a type checker refused the change (not used here) |
 
-In the copy, `.venv/bin/mutmut show <name>` prints one change and `.venv/bin/mutmut browse`
-walks them all.
+In the tree's `web/server`, `.venv/bin/mutmut show <name>` prints one change and
+`.venv/bin/mutmut browse` walks them all.
 
 ## The CI baseline
 
@@ -217,14 +239,15 @@ same, and a split job's part runs its whole job again), or instead the earlier r
 changes to run (`rest`).
 
 1. **The test map** (6 jobs): the fast tests run once under coverage, each test's setup, call
-   and teardown measured in a context named by its file (`moolakata.dev.testmap`, through
-   `web/dev.sh mutate testrun`); `mutate testmap` combines the parts into `map.json`, each
+   and teardown measured in a context named by its file (the skill's `mutation_testmap`
+   plugin, through `web/dev.sh mutate testrun`); `mutate testmap` combines the parts into `map.json`, each
    module's reaching test files. A route module is reached through HTTP, not imported, so the
    files importing it are not enough; `run --map` takes both.
-2. **The plan**: `mutate plan` packs each area's modules into jobs of about the size, the
+2. **The plan**: first the preflight (below) collects every test file a job may use in
+   `mutants/`, and a file that fails to collect fails the run there. Then `mutate plan` packs each area's modules into jobs of about the size, the
    largest first (a module larger than the size is a job of its own), as the coverage site
    draws its areas, leaving out the modules whose settled run is current. Then, so that one
-   large module doesn't set the run's length, it makes the jobs' changes in a copy (mutmut's
+   large module doesn't set the run's length, it makes the jobs' changes in the checkout (mutmut's
    own generation, no test run) and splits each job of more changes than its share (the run's
    changes over the jobs at once, and never under 500) into jobs that each run some of them,
    dealt out so one function's are spread (`loans-1.r0-1`, …: round 0 of its rest, which a
@@ -233,7 +256,8 @@ changes to run (`rest`).
    its own test session, so the share is counted in changes. A job no test file reaches is
    never split.
 3. **The jobs**: each runs `mutate run <modules> --map map.json --workers 4 --limit 12` (a
-   split job's with `--only-file`, its changes; a runner has 4 CPUs and 16 GB) and stops it
+   split job's with `--only-file`, its changes; a runner has 4 CPUs and 16 GB), in the
+   runner's own checkout, and stops it
    at 5½ hours, before the runner's 6; mutmut saves each outcome as it comes, so what it
    finished is kept, and the rest counts as not run.
    `mutate export` keeps the outcomes, the survivors and the log as the job's artifact
@@ -255,8 +279,9 @@ reached its summary; for runs exported before that, `gather` makes the missing d
 from mutmut's own mutants of the checkout (no test runs: the same code and the same mutmut
 name the same changes), for each module whose code is still what the runs mutated. A line is
 where the change's unchanged and removed lines are found once in its function, else empty.
-The records and the survivors are committed; the area's sweep settles its record with `record baseline-<area> --pr N`
-after a full run of its modules. A job that ran out of time leaves changes not run, and the
+The records and the survivors are committed in a pull request of their own, the round's
+starting records (*When*); the round's closing pull request records each area's settled run,
+from the closing run, with its own number. A job that ran out of time leaves changes not run, and the
 `rest` input runs them: given the runs (as `gather` takes them), `mutate plan --rest` splits
 each job's unrun changes into jobs (`auth-1.r1-1`, …, round 1) that run only those (`run
 --only-file`); with the `jobs` input too, only those jobs' (another's may be under way). mutmut runs the quickest changes first, so those left are the slowest, each at
@@ -268,15 +293,14 @@ run's job, then each round's). More time per job isn't to be had (a runner stops
 6 hours). `gather` with every run
 takes each change's outcome from whichever job finished it; a round that leaves some unrun again
 is followed by another, numbered after it. A job stopped before its
-first change (the memory limit, or a test failing in the copy) is run again by name, with the
+first change (the memory limit, or a test failing on the tree too) is run again by name, with the
 `jobs` input, once the cause is fixed; `gather <first run> <rerun>` takes a later run's job over
-the earlier one's, and records no area with a job that ran nothing. A fix's run, or a sweep's
-once its fixes have changed code its run already settled, takes the `changed` input instead: a
+the earlier one's, and records no area with a job that ran nothing. A fix's run between rounds takes the `changed` input instead: a
 commit, and `mutate plan --changed` makes the changed modules' mutants and keeps those on the
 lines written since it (every line a change takes away among them), in jobs of about 100
 changes by area (`ledger.c-1`, …) that run only those. A module no test file
 reaches (one run only as a subprocess, where coverage doesn't follow) has nothing to run: its
-job says so, and `gather` names it for the area's sweep.
+job says so, and `gather` names it for the round.
 
 Each record keeps every module's content as the runs mutated it (`first_content`, git blob
 ids from each run's commit); `gather` records no area whose modules two runs saw differently,
@@ -294,43 +318,67 @@ A pull request that changes the workflow or these tools runs a trial on two smal
 jobs at once, at least 20 changes a job) that one of them is split, so the whole chain is
 checked before it is merged.
 
+## Tests a run can't use
+
+Some tests fail under mutmut alone (the skill's *Tests a run can't use*, which its script
+does as its *Scripts* part says). mutmut's stats run every test of a job in one session that
+stops at its first failure, so one such test leaves the job nothing run: `test_dev_sh.py`,
+reading `web/pins` as it collected, stopped 43 jobs of a run, about 35 minutes each. Here:
+
+1. The unfit list is `[unfit]` in `web/server/mutation.toml`. A file on it is never a run's
+   test; a test listed by its id is deselected.
+2. A run prints each test it drops with its error in brief and an `[unfit]` entry suggested
+   with a guess at its kind. A CI job keeps its drops as `dropped.txt` in its artifact, and
+   `gather` and `record` list them in the area's record as `dropped`: each test, its kind, and
+   the job and run that dropped it (a run here, `local`).
+3. Whoever ran the run settles each drop (for a CI run, whoever records it), as the skill
+   says: the test goes on the unfit list with its real reason, or changes so it no longer
+   depends on mutmut (reading a module's source from the tree, say). A record is committed
+   only with its `dropped` empty, which `test_mutate.py` checks of every committed record (one
+   written before drops were recorded lists none).
+
+## The preflight
+
+```sh
+web/dev.sh mutate preflight [<module>...]
+```
+
+makes the tree as a run does and collects there, in `mutants/`, as above, every test file a job
+may use (the fast tests, not those on the unfit list), with the named modules' changes made
+first (none by default: the code as it is). It names each file that fails to collect, as one a
+run drops or one that fails on the tree too, with its error, and exits non-zero if there is any.
+Like a run, it refuses test files changed and not committed. It takes about 15 seconds once the
+tree's environment is installed. It runs:
+
+1. In the **mutate** workflow's plan job, before the jobs are planned, so a test that can't
+   collect fails the run before any job starts.
+2. In the checks (`check.yml`), as the **mutation preflight** job, on a pull request that
+   changes the server's tests, the mutation tools (the `agents` submodule, which holds the
+   skill's script, `mutation.toml`, `dev/mutate.py`), the mutate or check workflow, or what the
+   run's tree is made from (the server's `pyproject.toml` and `uv.lock`, `paths.py`,
+   `dev.sh`), and on every push to `main`.
+3. By hand, before starting the workflow.
+
 ## Checking one change by hand
 
 ```sh
 web/dev.sh mutate check moolakata.ledger.performance.x_twr__mutmut_6 tests/test_figures.py
 ```
 
-runs one test file against one change, with the changed code ahead of the installed one
-(without that, the original code is imported and every change seems to survive), and says
-whether it was caught. It copies the test file in first, so a test just written can be tried.
+runs one test file against one change in the last run's tree, with the changed code ahead of
+the installed one (without that, the original code is imported and every change seems to
+survive), and says whether it was caught. It copies the test file in from the checkout first,
+so a test just written can be tried before it is committed.
 
 ## Each survivor
 
-Read every survivor, by function and line, and settle it one of three ways:
+Each survivor is settled as the `mutation` skill says (*Settling a survivor*): a test, with
+data that tells the change apart (a return of 21% over two steps came out 21% with the first
+step skipped, too); a change to the code (#375: a lot without its transaction, made
+impossible); or a mark, `# pragma: no mutate`, with its reason on the line above.
 
-1. **A test.** Most survivors are a rule no test states, or test data that hides the change
-   (a return of 21% over two steps came out 21% with the first step skipped, too). Write a
-   fast test, plain values where the code allows, named for the rule it pins, with data that
-   tells the change apart: a value exactly on a bound, two parts of different sizes, a
-   rounding remainder.
-2. **A change to the code.** A survivor on code that can't matter (a line never reached, a
-   parameter never read, a guard that restates another) is a reason to remove the code, not
-   to mark it. A survivor in a data shape nothing makes is a reason to make the shape
-   impossible (#375: a lot without its transaction).
-3. **A mark**, only when no output can differ, said on the line above:
-
-   ```python
-   # Ids are unique, so the first four decide: no sort key changes the order.
-   events.sort(key=lambda e: e[:4])  # pragma: no mutate
-   ```
-
-   mutmut honours a mark only at the end of a statement's first line, never inside brackets,
-   and a statement spread over lines takes `# pragma: no mutate start` and `# pragma: no
-   mutate end` around it. A mark silences every change on its statement, the caught ones
-   too: where a statement's other changes are caught, leave it unmarked and list its
-   equivalents with the area's results instead.
-
-Three kinds of survivor are settled the same way every time:
+Three kinds of survivor are settled the same way every time, so the lanes apply them as written and
+queue no question for them:
 
 - **An access check that restates the session's scoping** (an `editable` that refuses another
   user's record or a deleted one, when the caller's access view already hides both) is kept
@@ -347,7 +395,7 @@ Three kinds of survivor are settled the same way every time:
   differ.
 
 A survivor that shows a wrong answer is a bug: it gets its issue, and a test that fails on the
-code as it was.
+code as it was, and is an item of its own in the round's walk.
 
 ## The record
 
@@ -355,21 +403,23 @@ Each area's runs are kept in `docs/hardening/mutation/<name>.json`, for the hard
 (requirements S17.5.8.6):
 
 ```sh
-web/dev.sh mutate record taxes --first                           # after the area's first run
-web/dev.sh mutate record taxes --pr 38 --found '#411' --equivalent 3   # after the settling run
+web/dev.sh mutate record taxes --first                           # after the round's full run
+web/dev.sh mutate record taxes --pr 38 --found '#411' --equivalent 3   # a settled run, in pull request #38
 ```
 
 `--from <dir>...` reads the run from directories `export` wrote (a CI job's artifacts)
 instead of the last run here.
 
-`--first` keeps the first run's outcomes, in total and by file, and its modules. The second,
-after a full run once every survivor is settled (not an `--only` rerun, which holds only the
-changes it reran), keeps that run's outcomes and any module it ran that the first skipped as
-current, the pull request it is settled in, the review ids
-of the bugs it found, the equivalents left, and each module's content as git names it. A
-module whose content on `main` differs from it has changed since its run, and its area's
-mutation counts as needing another. The records are committed with the area's work.
+`--first` keeps the first run's outcomes, in total and by file, and its modules (`gather`
+writes it for every area of a CI run). The second, from the round's closing run (a full run on
+`main`, not an `--only` rerun, which holds only the changes it reran), keeps that run's
+outcomes and any module it ran that the first skipped as current, the closing pull request's
+number, the review ids of the bugs the round found, the equivalents left, and each module's
+content as git names it. Both runs' records list the tests the run dropped (`dropped`),
+settled before the record is committed. A module whose content on `main` differs from it has
+changed since its run, and its area's mutation counts as needing another. The first records are
+committed in the round's starting pull request, the settled ones in the closing pull request,
+which names each module it changes after the closing run as stale on purpose, with why.
 
-The area's pull request also carries the run: the outcomes by file, the survivors by function
-with what was done about each, a table of what is done and what is left (nothing, at the end),
-and the equivalents left unmarked. Each issue it closes names its commit.
+The final round's pull requests and the closing one carry the round's report, as the skill
+lists it (*The round's report, and done*). Each issue they close names its commit.
