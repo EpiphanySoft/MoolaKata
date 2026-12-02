@@ -296,3 +296,22 @@ Doubts:
 
 - test_auth_edges.py still imports `kinds`, `mails` and `set_public_url` from test_users.py, as it did at main 62ab54cb before the relay; the same rule would move them to a shared helper module too (a mail one beside devmode.py). Left as they were, since only `dev_services` was asked; a few lines to move if wanted.
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): all 34 killed there, each by the test meant for it (checked by its failing test's name); the scratch copy is deleted.
+
+## Batch 14
+
+Files: `web/server/tests/told.py` (new: a shared test helper module holding `mails`, `last_link` and `kinds`, moved from test_users.py), `web/server/tests/devmode.py` (`set_public_url`, moved from test_users.py, beside `dev_services`), `web/server/tests/test_users.py` (those four removed and imported from told.py and devmode.py, its `email` import dropped; a new section at its end, "a password changed, called directly": `test_a_password_change_is_refused_at_the_current_password_unless_it_was_found_right_and_is` and `test_a_changed_password_is_the_users_own_doing_and_mailed_with_the_tokens_it_stopped` (parametrized over 0, 1 and 2 access tokens), calling `change_password` in a session scoped to the user, as the profile route runs, with batch 9's `frozen` clock and tokens made by `tokens.make`), and the other files that imported from test_users.py, now importing from told.py and devmode.py: `test_auth_edges.py`, `test_mail.py`, `test_twostep.py`, `test_tokens.py` (its `PW` now its own constant, make_user's password, as test_mail.py has it). No test file imports test_users.py any more. Nothing stubbed: the real mailer writes to the test server's mail folder.
+
+Counts (36): killed 36, standing 0, queued 0, bug 0, still left 0.
+
+Killed by the proof: every survivor of `change_password` (2: a current password found right with no new one chosen is refused, not an AttributeError; 8, 17-19: password-wrong's words at `currentPassword`; 36, 37: the kind `user.password-changed`) and of `_set_password` (2: changed now; 14-18, 22-28: the activity's actor, subject, owner and admins' flag; 33: mailed to the user's address; 39, 40: its subject; 45-61: its body whole, for no token, one and two: "and its access token revoked", "and its 2 access tokens revoked", nothing for none).
+
+Also queued, not counted (killed above, by note 3):
+
+- `moolakata.auth.users.x_change_password__mutmut_2`: shape: `new is None` in the guard: the profile route passes `new` None only when `checked` is None, so `checked is None` alone refuses it today; killed by a direct test of the case (found right, nothing chosen). `new` could be made required, or the route's two values one.
+
+Proof: MojoKata/MoolaKata:46970969924, success: killed 36, survived 0. Its one mutate job, auth.n-1, about 53 minutes (3:38 to 4:31 PM); the run 3:08 to 4:31 PM.
+
+Doubts:
+
+- The helper move went past the three names asked (`kinds`, `mails`, `set_public_url` for test_auth_edges.py): test_mail.py, test_twostep.py and test_tokens.py imported the same helpers (and `last_link`, `PW`) from test_users.py, so they moved with them. Other test files still import from other test files (test_accounts.py, test_options.py and more, outside this lane's areas); left as they are.
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): all 36 killed there; the scratch copy is deleted.
