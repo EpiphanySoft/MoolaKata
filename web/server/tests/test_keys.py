@@ -924,15 +924,18 @@ def test_a_welcome_phrases_token_is_256_random_bits():
 def test_a_welcome_phrase_is_gone_at_the_hours_instant(monkeypatch):
     """S15.4.4: a phrase is held for an hour, as the connector's welcome holds its own; from
     that instant on it is gone."""
-    import time
+    import functools
 
     from moolakata.keys import welcome
 
-    now = [time.monotonic()]
+    now = [1000.0]
     monkeypatch.setattr(welcome.time, "monotonic", lambda: now[0])
+    # An offer's own clock was bound at import, so it is given the set one too: on a real
+    # instant the hour's end can land a rounding either side, `(m + 3600) - m != 3600`.
+    monkeypatch.setattr(welcome, "Offer", functools.partial(welcome.Offer, made=now[0]))
     offers = welcome.Phrases()
     token, made = offers.offer()
-    now[0] = made.made + welcome.LIFE - 1
+    now[0] = 1000.0 + welcome.LIFE - 1
     assert offers.get(token) is made
-    now[0] = made.made + welcome.LIFE
+    now[0] = 1000.0 + welcome.LIFE
     assert offers.get(token) is None

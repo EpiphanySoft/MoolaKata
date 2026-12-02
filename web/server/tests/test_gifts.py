@@ -474,3 +474,71 @@ def test_deleting_a_person_deletes_every_gift_plan_for_them(server, jane):
         for plan_id in (sam["plan"]["id"], his["id"]):
             gp = s.get(GiftPlan, plan_id)
             assert gp.deleted and gp.version == 2, plan_id
+
+
+def test_a_plan_is_found_only_by_whom_it_is_shared_with_as_far_as_it_is_shared(
+    server, jane, admin_client
+):
+    """S7.7, R3.14: a gift plan is found by its owner, with what they hold of it, and its
+    person whole, with their wedding, only when they see them; by someone it isn't
+    shared with not at all, even read as the server; and by someone it is shared with to
+    change, never to delete. The access check is the function's own, so it holds on a
+    session that isn't scoped to the user."""
+    from test_people import add, relate
+
+    from moolakata import gifts
+    from moolakata.errors import Problem
+
+    make_user(server, "john", sex="male")
+    make_user(server, "bart")
+    john, bart = sign_in(server, "john"), sign_in(server, "bart")
+    bart_id = bart.get("/ui/api/session").json()["user"]["id"]
+    ann, bob = add(john, "Ann Roe"), add(john, "Bob Roe", sex="male")
+    # An admin adds a relationship between others (S10.10.4).
+    relate(admin_client, ann["id"], bob["id"], "spouse", fromDate="2015-06-01")
+    plan = make(jane, "GfPln", personId=ann["id"])
+    assert plan.status_code == 200, plan.text
+    plan = plan.json()
+    r = share(jane, "gift-plan", plan["id"], users={bart_id: "write"})
+    assert r.status_code == 200, r.text
+    assert saved(change(john, "Persn", ann, private=True))["private"]
+    lisa = person(jane)
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    john_id = john.get("/ui/api/session").json()["user"]["id"]
+    with server.db.read(unscoped="test") as s:
+        hers = gifts.plan_by_id(s, jane_id, plan["id"])
+        assert (hers.plan.id, hers.person, hers.name) == (plan["id"], None, "Ann Roe")
+        assert (hers.perms.mine, hers.perms.writable, hers.perms.deletable) == (True, True, True)
+        assert gifts.wedding_of(s, ann["id"]) == dt.date(2015, 6, 1)
+        assert hers.wedding(s) is None, "Ann's, whom Jane doesn't see"
+        seen = gifts.plan_by_id(s, jane_id, lisa["plan"]["id"])
+        assert (seen.person.id, seen.name) == (lisa["id"], "Lisa Doe")
+        with pytest.raises(Problem) as missing:
+            gifts.plan_by_id(s, john_id, plan["id"])
+        assert (missing.value.status, missing.value.code, missing.value.detail) == (
+            404,
+            "not-found",
+            "Not found",
+        )
+        assert gifts.plan_by_id(s, bart_id, plan["id"], "write").perms.writable
+        with pytest.raises(Problem) as kept:
+            gifts.plan_by_id(s, bart_id, plan["id"], "deletable")
+        assert (kept.value.status, kept.value.code) == (403, "read-only")
+
+
+def test_a_wedding_is_the_persons_own_marriage_while_it_holds(server, jane, admin_client):
+    """S7.7.1: the wedding anniversary is the start of the person's own marriage, and none
+    once it has ended, nor from another's marriage or a relation that isn't a marriage."""
+    from test_people import add, relate
+
+    from moolakata import gifts
+
+    wed, divorced, sister, alone = (add(jane, n)["id"] for n in ("Wed", "Div", "Sis", "Alone"))
+    spouse, ex = add(jane, "Spouse", sex="male")["id"], add(jane, "Ex", sex="male")["id"]
+    # An admin adds a relationship between others (S10.10.4).
+    relate(admin_client, divorced, ex, "spouse", fromDate="2001-05-05", toDate="2010-01-01")
+    relate(admin_client, sister, wed, "family", fromDate="1990-03-03")
+    relate(admin_client, wed, spouse, "spouse", fromDate="2015-06-01")
+    with server.db.read(unscoped="test") as s:
+        assert gifts.wedding_of(s, wed) == dt.date(2015, 6, 1)
+        assert [gifts.wedding_of(s, p) for p in (divorced, sister, alone)] == [None, None, None]

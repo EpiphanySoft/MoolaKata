@@ -137,10 +137,24 @@ def test_the_phrase_unlocks_once_and_wrong_ones_are_counted(locked, master_key):
     assert "key.verified" in kinds
 
 
-def test_ten_wrong_phrases_lock_the_unlock_out(locked):
+def test_ten_wrong_phrases_lock_the_unlock_out(locked, monkeypatch):
     """S16.3: Settings can't be read while locked, so the unlock counts by the defaults: the
     tenth wrong phrase is still judged, and locks the address for 15 minutes."""
-    _, c = locked
+    from types import SimpleNamespace
+
+    from moolakata.ratelimit import SignInGuard
+    from moolakata.ui import unlock
+
+    srv, c = locked
+    now = [1000.0]
+    srv.sign_in = SignInGuard(clock=lambda: now[0])
+
+    async def pause(seconds):
+        # The fifth to tenth are slowed (S13.7.5.1): the guard's clock steps by each pause
+        # instead of the test waiting them out.
+        now[0] += seconds
+
+    monkeypatch.setattr(unlock, "asyncio", SimpleNamespace(sleep=pause))
     other = " ".join(phrase.to_words(os.urandom(16)))
     for _ in range(10):
         r = c.post("/ui/api/unlock", json={"phrase": other}, headers={"Origin": ORIGIN})
