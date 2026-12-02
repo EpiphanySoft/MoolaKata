@@ -318,7 +318,13 @@ def test_a_connection_needs_a_paired_connector(server, admin_client):
             "accountId": "4417",
         },
     )
-    assert r.status_code == 409 and r.json()["errors"][0]["code"] == "no-connector"
+    assert r.status_code == 409, r.text
+    e = r.json()["errors"][0]
+    assert (e["field"], e["code"], e["message"]) == (
+        None,
+        "no-connector",
+        "No MoolaKata Connector is paired.",
+    )
 
 
 def test_an_ofx_connection_may_name_how_many_days_back_each_run_asks_for(server, paired):
@@ -549,3 +555,64 @@ def test_a_connection_is_its_callers_own_only_while_it_is_live(server, paired):
     assert mine(jane) is False
     setting("new", deleted=True)
     assert mine(jane) is False
+
+
+def test_a_connection_is_made_with_a_known_driver_a_name_of_1_to_60_letters_and_recorded(
+    server, paired
+):
+    """S18.6, R3.7: a Connection's driver is Schwab or OFX Direct Connect and its name, trimmed,
+    1 to 60 letters, both ends taken, and one name once among its owner's; each refusal at its
+    field in its words. Making one is recorded in Activity (S10.8), naming its driver and name."""
+    import json
+
+    from moolakata.store.entities.core import Activity
+
+    jane = make_user(server, "jane").id
+    c = sign_in(server, "jane")
+    schwab = {"appKey": "k1"}
+
+    def refused(r, field: str, code: str, words: str) -> None:
+        assert r.status_code == 422, r.text
+        e = r.json()["errors"][0]
+        assert (e["field"], e["code"], e["message"]) == (field, code, words)
+
+    r = make(c, "Conn", driver="plaid", label="Plaid", settings=schwab)
+    refused(r, "driver", "driver-invalid", "Schwab or OFX Direct Connect.")
+    made = make(c, "Conn", driver="schwab", label=" J ", settings=schwab)
+    assert made.status_code == 200, made.text
+    assert made.json()["label"] == "J"
+    longest = make(c, "Conn", driver="schwab", label="x" * 60, settings=schwab)
+    assert longest.status_code == 200, longest.text
+    r = make(c, "Conn", driver="schwab", label="J", settings=schwab)
+    refused(r, "label", "label-taken", "You already have a connection with that name.")
+    cid = made.json()["id"]
+    with server.db.read(unscoped="test") as s:
+        (entry,) = s.query(Activity).filter_by(subjectId=cid).all()
+        assert (entry.kind, entry.actorId, entry.subjectKind, entry.ownerId) == (
+            "connection.created",
+            jane,
+            "connection",
+            jane,
+        )
+        assert json.loads(entry.detail) == {"driver": "schwab", "label": "J"}
+
+
+def test_a_connections_name_is_taken_only_by_its_owners_live_connection(server, paired):
+    """S18.6: a name is refused only while a live Connection of the same owner holds it;
+    another user's of that name, or a deleted one, leaves it free."""
+    from moolakata.store.entities.connector import Connection
+
+    jane, john = make_user(server, "jane").id, make_user(server, "john").id
+    c = sign_in(server, "jane")
+    schwab = {"appKey": "k1"}
+    connection(server, john, label="Shared name")
+    connection(server, jane, label="Live")
+    gone = connection(server, jane, label="Deleted")
+    # Deleted but not removed (Remove does both): the deletion alone frees the name.
+    with server.db.tx(unscoped="test") as s:
+        s.get(Connection, gone).mark_deleted(jane)
+    for label in ("Shared name", "Deleted"):
+        r = make(c, "Conn", driver="schwab", label=label, settings=schwab)
+        assert r.status_code == 200, (label, r.text)
+    r = make(c, "Conn", driver="schwab", label="Live", settings=schwab)
+    assert r.status_code == 422 and r.json()["errors"][0]["code"] == "label-taken", r.text
