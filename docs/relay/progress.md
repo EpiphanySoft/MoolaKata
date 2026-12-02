@@ -227,3 +227,24 @@ Doubts:
 
 1. x__source_delete__mutmut_19 (`deletedById` left None) is killed by reading the stored row: as batch 35's doubt 1 for `createdById`, nothing in `src/` or `web/ui/` may read a PriceSource's `deletedById` today; if the owner thinks an unread column isn't behaviour, it turns into `remove:`.
 2. The test of who may type a price for an instrument doesn't cover an account the typer reads but can't change (the `p.writable` part of `_held_writable`), as no survivor here asked for it.
+
+## Batch 39
+
+35 survivors in `moolakata/ui/prices.py` `_typed_told` (11), `_typed_create` (14), `_typed_editable` (5), `_typed_update` (1), `_typed_delete` (2) and `_typed_read` (2).
+
+Files: `web/server/tests/test_prices_edges.py`: helper `_trades` (a user's one-share buys of some symbols, 20 days ago, in an account of their own) and new tests `test_a_typed_price_is_one_a_day_for_each_instrument_and_its_typer` (S4.10; Jane's second AAPL price for a day: 409 at `date`, `price-typed`, "You typed a price for that day: change it."; her MSFT that day, John's AAPL that day, and her MSFT again once removed are saved; the save's answer has `source` "manual"; the removed row's `deletedById` is Jane's), `test_a_typed_price_saved_changed_or_removed_tells_every_stream_its_instrument` (S12.6; one save making AAPL and MSFT prices publishes `("prices", {"instrumentId": …})` once for each, to every stream; a change and a removal each publish their own instrument's), `test_a_typed_price_is_changed_only_by_its_typer_while_it_is_live` (S4.10, S13.8.11; `_typed_editable` called directly in an unscoped session: Jane's live price is returned, her removed one, John's and an id of none are 404 `not-found`, "Not found"); `pytest`, `Problem`, `TypedPrice` and `ui.prices` imported. Stub: `server.events.publish` (the live stream, the outside boundary, as `test_watchlist_quotes.py` and `test_categories.py` do), leaving out the save's own "saved" event. Rows otherwise built through test sessions and the save; no stubs of the module's internals.
+
+Counts: killed 33, standing 2, queued 0, bug 0, still left 0 (35).
+
+Killed: x__typed_told__mutmut_3, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16; x__typed_create__mutmut_11, 21, 23, 27, 28, 29, 30, 33, 34, 35, 36, 49; x__typed_editable__mutmut_6, 12, 19, 20, 21 (6 as the standing access-check kind, tested unscoped); x__typed_update__mutmut_21; x__typed_delete__mutmut_1, 3; x__typed_read__mutmut_16, 17.
+
+Standing:
+
+- x__typed_create__mutmut_12 (`Typed.userId == ctx.caller.id` dropped), 14 (`Typed.deleted == false()` dropped): standing: filter. `_typed_create` runs in the typer's save session (`db.tx(user=c.id)`), and TypedPrice is per-user (schema.md §7), its view keeping the typer's own live rows only, so another user's price or a removed one is never read there. Tried on a scratch copy before the proof: both survive John's same-day price and the re-typed MSFT.
+
+Proof: MojoKata/MoolaKata:46987152480 (note 10), killed 33, survived 2 (the 2 standing above). The helper found the run on its first try.
+
+Doubts:
+
+1. x__typed_delete__mutmut_1 (`deletedById` left None) is killed by reading the stored row: as batch 35's doubt 1 and 38's doubt 1, nothing in `src/` or `web/ui/` may read a TypedPrice's `deletedById` today; if the owner thinks an unread column isn't behaviour, it turns into `remove:`.
+2. The "Not found" words of `_typed_editable` are pinned as batch 36's doubt 2 did for sources (the save's refusal at the record, which the dialog shows).
