@@ -13,8 +13,9 @@ from test_users import kinds, mails
 from moolakata import clock
 from moolakata.auth import twostep
 from moolakata.auth.tokens import digest
+from moolakata.errors import Problem
 from moolakata.store.entities.core import Activity, Secret
-from moolakata.store.entities.users import RecoveryCode, Session, User
+from moolakata.store.entities.users import OneTimeToken, RecoveryCode, Session, User
 from moolakata.store.repos import secrets as secret_repo
 
 PW = "a long user passphrase"
@@ -466,3 +467,68 @@ def test_an_admins_reset_is_logged_as_the_admins_doing_and_tells_the_user_how_to
         "was just turned off. Ada Admin, an admin, turned it off for you. Sign in with your "
         "password, and turn it on again in Profile.\n\nIf you didn't do this, tell an admin.\n"
     )
+
+
+def test_a_new_sign_in_takes_the_place_of_its_users_waiting_one_and_no_other(server, frozen):
+    # One sign-in waits for its code at a time for each user: another user's waiting sign-in,
+    # and the user's links of other kinds, are left as they are.
+    jane, bob = make_user(server, "jane"), make_user(server, "bob")
+    with server.db.tx(unscoped="test") as s:
+        s.add(
+            OneTimeToken(
+                tokenHash=digest("jane's reset"),
+                purpose="reset",
+                userId=jane.id,
+                createdAt=T0,
+                expiresAt=T0 + dt.timedelta(hours=1),
+            )
+        )
+        twostep.start_sign_in(s, s.get(User, jane.id))
+        bobs = twostep.start_sign_in(s, s.get(User, bob.id))
+        again = twostep.start_sign_in(s, s.get(User, jane.id))
+    with server.db.read(unscoped="test") as s:
+        rows = {(t.userId, t.purpose, t.tokenHash) for t in s.scalars(select(OneTimeToken))}
+    assert rows == {
+        (jane.id, "reset", digest("jane's reset")),
+        (bob.id, "two-step", digest(bobs)),
+        (jane.id, "two-step", digest(again)),
+    }
+
+
+def test_a_sign_in_waiting_for_its_code_ends_at_its_very_end_with_the_words_shown(server, frozen):
+    make_user(server, "jane")
+    seed, _ = turn_on(sign_in(server, "jane"))
+    later(30)
+    with new_client(server) as b:
+        token = b.post("/ui/api/session", json={"login": "jane", "password": PW}).json()[
+            "twoStepToken"
+        ]
+        later(twostep.SIGN_IN_MINUTES * 60)
+        r = b.post("/ui/api/session/two-step", json={"token": token, "code": code(seed)})
+    words = "That took too long. Sign in again."
+    assert (r.status_code, r.json()["code"], r.json()["detail"]) == (401, "two-step-expired", words)
+
+
+def test_a_sign_in_token_found_at_its_end_is_dropped(server, frozen):
+    jane = make_user(server, "jane")
+    with server.db.tx(unscoped="test") as s:
+        token = twostep.start_sign_in(s, s.get(User, jane.id))
+    later(twostep.SIGN_IN_MINUTES * 60)
+    # The refusal is caught inside the unit of work, so what it changed is committed.
+    with server.db.tx(unscoped="test") as s, pytest.raises(Problem):
+        twostep.pending_user(s, token)
+    with server.db.read(unscoped="test") as s:
+        assert s.scalars(select(OneTimeToken)).all() == []
+
+
+def test_a_good_code_says_which_kind_it_was(server, frozen):
+    # The sign-in is logged and mailed by the kind (S10.1.9): the app's code, or a recovery code.
+    jane = make_user(server, "jane")
+    seed, codes = turn_on(sign_in(server, "jane"))
+    later(30)
+    with server.db.tx(unscoped="test") as s:
+        user = s.get(User, jane.id)
+        key = server.keys.secrets
+        assert twostep.check_code(s, key, user, code(seed)) == "code"
+        assert twostep.check_code(s, key, user, codes[0]) == "recovery-code"
+        assert twostep.check_code(s, key, user, codes[0]) is None

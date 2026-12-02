@@ -651,6 +651,19 @@ def test_the_last_admin_stays(admin_client, server):
         assert r.status_code == 422 and r.json()["errors"][0]["code"] == "group-built-in"
 
 
+def test_one_of_two_admins_may_be_switched_off_and_the_last_is_refused_with_the_words_shown(
+    admin_client, server
+):
+    amy = make_user(server, "amy", admin=True)
+    rows = {u["username"]: u for u in admin_client.get("/ui/api/users").json()["items"]}
+    assert saved(change(admin_client, "User", rows["amy"], active=False))["id"] == amy.id
+    r = change(admin_client, "User", rows["admin"], active=False)
+    words = "This is the last active admin. Make someone else an admin first."
+    assert r.status_code == 409
+    [error] = r.json()["errors"]
+    assert (error["field"], error["code"], error["message"]) == ("active", "last-admin", words)
+
+
 def test_groups(admin_client, server):
     a, b = make_user(server, "amy"), make_user(server, "ben")
     r = make(admin_client, "Group", name="Household", memberIds=[a.id])
@@ -797,3 +810,79 @@ def test_making_an_admin_needs_the_password_again(admin_client, server):
         groupIds=[admins],
     )
     assert r.status_code == 403 and r.json()["errors"][0]["code"] == "reauth-required"
+
+
+# ---------- who is an admin, and a live invitation, called directly ----------
+
+
+def test_admins_are_the_live_active_local_members_of_the_admins_group(server):
+    # S10.1.8. Read unscoped, as a sign-up's confirmation finds the admins to tell.
+    from moolakata import ids
+    from moolakata.store.entities.links import Link
+    from moolakata.store.entities.users import Group, UserGroup
+
+    amy = make_user(server, "amy", admin=True)
+    ben = make_user(server, "ben")
+    cat, dan, eve, fay = (make_user(server, n, admin=True) for n in ("cat", "dan", "eve", "fay"))
+    with server.db.tx(unscoped="test") as s:
+        family = Group(id=ids.new_id("Group"), name="Family")
+        s.add(family)
+        s.flush()
+        s.add(UserGroup(userId=ben.id, groupId=family.id, createdAt=accounts.now()))
+        admins = accounts.admins_group(s).id
+        [left] = s.scalars(
+            select(UserGroup).where(UserGroup.userId == cat.id, UserGroup.groupId == admins)
+        ).all()
+        left.mark_deleted(None)
+        s.get(User, dan.id).active = False
+        s.get(User, eve.id).mark_deleted(None)
+        link = Link(
+            id=ids.new_id("Link"),
+            state="active",
+            role="joiner",
+            peerName="doe-parents",
+            householdName="Jeremy & Candace",
+            address="https://parents.test",
+            peerKey="k" * 43,
+        )
+        s.add(link)
+        s.flush()
+        # A linked server's user (S10.3.3) has no password here: it signs in there.
+        remote = s.get(User, fay.id)
+        remote.linkId, remote.remoteId, remote.passwordHash = link.id, "User_x", None
+    with server.db.read(unscoped="test") as s:
+        first = s.scalars(select(User).where(User.username == "admin")).one().id
+        assert sorted(accounts.admin_ids(s)) == sorted([first, amy.id])
+
+
+@pytest.fixture
+def frozen():
+    from moolakata import clock
+
+    clock.fix(dt.datetime(2026, 10, 13, 12, 0, 0, tzinfo=dt.UTC))
+    yield clock.now()
+    clock.fix(None)
+
+
+def test_an_invitation_is_live_for_its_own_user_until_its_very_end(server, frozen):
+    from moolakata.auth.tokens import digest
+    from moolakata.store.entities.users import OneTimeToken
+
+    ann, eve = make_user(server, "ann"), make_user(server, "eve")
+    with server.db.tx(unscoped="test") as s:
+        for user, purpose, ends in (
+            (ann, "invitation", frozen + dt.timedelta(seconds=1)),
+            (eve, "invitation", frozen),
+            (eve, "reset", frozen + dt.timedelta(hours=1)),
+        ):
+            s.add(
+                OneTimeToken(
+                    tokenHash=digest(f"{user.username} {purpose}"),
+                    purpose=purpose,
+                    userId=user.id,
+                    createdAt=frozen,
+                    expiresAt=ends,
+                )
+            )
+    with server.db.read(unscoped="test") as s:
+        assert (accounts.invited(s, ann.id), accounts.invited(s, eve.id)) == (True, False)
