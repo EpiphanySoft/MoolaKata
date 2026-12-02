@@ -1300,3 +1300,95 @@ def test_a_wallet_shared_to_read_is_read_but_never_synced_by_its_reader(server, 
         "share-read-only",
         "You can read this account but not change it.",
     ), r.text
+
+
+# ---------- the wallet as Settings shows it (S1.6.1, S1.6.4)
+
+FOURTH = keys.extended(ZPUB).address(0, 3)  # receive 3
+
+
+class Paid:
+    """An explorer where 1.5 BTC came in at receive 0 and 1 BTC at receive 3, and nothing else."""
+
+    def history(self, addresses):
+        paid = ((FIRST, "a", 150_000_000), (FOURTH, "b", 100_000_000))
+        return [sources.Tx(t * 64, T1, sats, 0, {a}) for a, t, sats in paid if a in addresses]
+
+
+def _synced(jane, monkeypatch, text: str) -> tuple[str, dict]:
+    w = new_account(jane, name="Cold storage", type="crypto-wallet")
+    saved(wallet(jane, w["id"], text))
+    monkeypatch.setattr(sync, "source", lambda srv, s: Paid())
+    r = jane.post(f"/ui/api/accounts/{w['id']}/wallet/sync")
+    assert r.status_code == 200, r.text
+    return w["id"], r.json()["wallet"]
+
+
+def test_a_wallet_holds_its_bitcoin_in_whole_sats_never_another_coin_or_a_share_named_btc(
+    server, jane, monkeypatch
+):
+    """S1.6.4: what a wallet holds is its ledger's bitcoin, in whole sats: never another coin,
+    nor a listed share whose ticker is BTC too (S2.1); none while no bitcoin is known at all."""
+    from moolakata.store.repos import ledger as repo
+
+    with server.db.tx(unscoped="test") as s:
+        repo.instrument(s, "ADA", "Cardano", "crypto")
+        repo.instrument(s, "BTC", "Grayscale Bitcoin Mini Trust", "etf")
+    w = new_account(jane, name="Cold storage", type="crypto-wallet")
+    saved(wallet(jane, w["id"], ZPUB))
+    assert jane.get(f"/ui/api/accounts/{w['id']}/wallet").json()["balanceSats"] == 0
+    monkeypatch.setattr(sync, "source", lambda srv, s: Paid())
+    v = jane.post(f"/ui/api/accounts/{w['id']}/wallet/sync").json()["wallet"]
+    assert v["balanceSats"] == 250_000_000, "2.5 BTC"
+
+
+def test_each_key_lists_its_own_addresses_and_used_ones_and_a_descriptor_its_k_of_n(
+    server, jane, monkeypatch
+):
+    """S1.6.1, S1.6.1.4: each key is listed with the addresses it watches and the used ones
+    among them, its own alone; a descriptor with its signatures needed and its keys, an
+    extended key or an address with neither."""
+    from test_descriptors import TR_XPUB, as_xpub
+
+    multi = (
+        f"wsh(sortedmulti(2,[aaaaaaaa/48'/0'/0'/2']{as_xpub(ZPUB)}/<0;1>/*,"
+        f"{TR_XPUB}/<0;1>/*,{XPUB}/<0;1>/*))"
+    )
+    _, v = _synced(jane, monkeypatch, f"{ZPUB}\n{multi}\n{TYPED}")
+    got = {k["kind"]: (k["threshold"], k["keyCount"], k["addresses"], k["used"]) for k in v["keys"]}
+    assert got == {
+        "xpub": (None, None, 24 + 20, 2),  # receive 3 used: receive 0 to 23
+        "descriptor": (2, 3, 20 + 20, 0),
+        "address": (None, None, 1, 0),
+    }
+
+
+def test_a_chain_shows_its_used_addresses_and_the_ten_past_its_last_used_each_as_last_read(
+    server, jane, monkeypatch
+):
+    """S1.6.1: of a key's chain, the addresses up to ten past its last used one are shown, and
+    a typed address always; each with when it was last read."""
+    _, v = _synced(jane, monkeypatch, f"{ZPUB}\n{TYPED}")
+    shown = {}
+    for a in v["addresses"]:
+        shown.setdefault(a["chain"], []).append(a["index"])
+    assert shown == {0: list(range(14)), 1: list(range(10)), None: [None]}
+    assert v["checkedAt"] is not None
+    assert {a["checkedAt"] for a in v["addresses"]} == {v["checkedAt"]}, "one read read them all"
+
+
+def test_a_wallets_version_is_its_own_keys_alone(server, jane):
+    """S13.8.6: a wallet's keys carry one version, their own: it goes up with a key added, and
+    never with another wallet's keys."""
+    one = new_account(jane, name="Cold storage", type="crypto-wallet")
+    two = new_account(jane, name="Hot", type="crypto-wallet")
+    saved(wallet(jane, one["id"], ZPUB))
+
+    def version() -> int:
+        return jane.get(f"/ui/api/accounts/{one['id']}/wallet").json()["version"]
+
+    before = version()
+    saved(wallet(jane, two["id"], YPUB))
+    assert version() == before
+    saved(wallet(jane, one["id"], f"{ZPUB}\n{XPUB}"))
+    assert version() > before
