@@ -109,6 +109,51 @@ def test_the_oldest_upload_gives_way_past_what_may_be_held_at_once(server, jane)
     assert first not in imports._held and second in imports._held
 
 
+def test_a_persons_oldest_uploads_give_way_until_what_they_hold_fits(monkeypatch):
+    """S13.7.6: a new upload lets go of its person's oldest held ones, one at a time, only
+    until all they hold is within what may be in flight; exactly that much stays, and someone
+    else's are never let go."""
+    from moolakata import middleware
+
+    monkeypatch.setattr(imports, "_held", {})
+    monkeypatch.setattr(middleware, "IN_FLIGHT", 10)
+    start = dt.datetime(2026, 9, 1, 12, 0, tzinfo=dt.UTC)
+
+    def hold(size: int, seconds: int, user: str = "Usr_jane") -> str:
+        monkeypatch.setattr(clock, "_fixed", start + dt.timedelta(seconds=seconds))
+        return imports._hold(b"x" * size, "Acct_a", user, "export.csv")
+
+    def janes() -> set:
+        return {k for k, h in imports._held.items() if h.userId == "Usr_jane"}
+
+    other = hold(9, 0, user="Usr_john")
+    a = hold(4, 1)
+    b = hold(6, 2)
+    assert janes() == {a, b}, "exactly what may be in flight stays"
+    c = hold(4, 3)
+    assert janes() == {b, c}, "the oldest goes, and only it"
+    d = hold(7, 4)
+    assert janes() == {d}, "both older ones go when one isn't enough"
+    assert other in imports._held
+
+
+def test_an_upload_is_swept_only_once_past_its_time(monkeypatch):
+    """S1.3.2: an upload waits 30 minutes; the routes still take it at its last instant
+    (`_held_for`), so the next upload sweeps it only after that."""
+    monkeypatch.setattr(imports, "_held", {})
+    start = dt.datetime(2026, 9, 1, 12, 0, tzinfo=dt.UTC)
+    monkeypatch.setattr(clock, "_fixed", start)
+    first = imports._hold(b"x", "Acct_a", "Usr_jane", "export.csv")
+    until = start + dt.timedelta(minutes=imports.HELD_MINUTES)
+    assert imports._held[first].until == until
+    monkeypatch.setattr(clock, "_fixed", until)
+    imports._hold(b"x", "Acct_a", "Usr_jane", "export2.csv")
+    assert first in imports._held
+    monkeypatch.setattr(clock, "_fixed", until + dt.timedelta(microseconds=1))
+    imports._hold(b"x", "Acct_a", "Usr_jane", "export3.csv")
+    assert first not in imports._held
+
+
 def test_another_persons_upload_is_gone_to_you(server, jane):
     """S1.3.3: what someone else uploaded is never reached by its id."""
     make_user(server, "john")

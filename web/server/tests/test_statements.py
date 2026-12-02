@@ -185,6 +185,53 @@ def test_a_line_left_out_teaches_no_skip():
     ]
 
 
+def test_a_layout_keeps_what_it_learned_and_takes_each_kept_sections_sign():
+    """S1.3.3.4: what an institution's layout learned before is kept; each section a kept line
+    is in takes that line's sign (money in for any amount above nothing, a cent's worth too),
+    and a line in no section teaches none."""
+    row = statements.StatementRow
+    day = dt.date(2026, 9, 3)
+    layout = {"signs": {"fees": -1, "deposits": -1}, "skip": ["service charge"]}
+    kept = [
+        row(day, "PAYROLL", Decimal("2410.00"), section="deposits"),
+        row(day, "INTEREST", Decimal("0.50"), section="interest paid"),
+        row(day, "GROCER", Decimal("-40.00"), section="withdrawals"),
+        row(day, "TRANSFER", Decimal("5.00")),
+    ]
+    assert statements.learn(layout, kept) == {
+        "signs": {"fees": -1, "deposits": 1, "interest paid": 1, "withdrawals": -1},
+        "skip": ["service charge"],
+    }
+
+
+@pytest.mark.xfail(
+    strict=True, reason="mutation bug: a kept line of 0.00 teaches its section money out"
+)
+def test_a_kept_line_of_nothing_teaches_its_section_no_sign():
+    """S1.3.3.4: a section's sign is the sign its kept lines had; a line of 0.00 has none, so it
+    neither turns a section learned before nor teaches a new one."""
+    row = statements.StatementRow
+    day = dt.date(2026, 9, 3)
+    kept = [
+        row(day, "PAYROLL", Decimal("2410.00"), section="deposits"),
+        row(day, "ADJUSTMENT", Decimal("0.00"), section="deposits"),
+        row(day, "SERVICE CHARGE WAIVED", Decimal("0.00"), section="fees"),
+        row(day, "ROUNDING", Decimal("0.00"), section="adjustments"),
+    ]
+    assert statements.learn({"signs": {"fees": -1}}, kept)["signs"] == {
+        "fees": -1,
+        "deposits": 1,
+    }
+
+
+def test_at_most_the_fifty_newest_lines_to_ignore_are_kept():
+    """The lines to ignore (S1.3.3.4) are kept to the fifty asked for last; one more lets the
+    oldest go."""
+    skip = [f"line {i}" for i in range(50)]
+    assert statements.ignoring(skip, [], []) == skip
+    assert statements.ignoring(skip, ["Line 50"], []) == [*skip[1:], "line 50"]
+
+
 # ---------- through the server ----------
 
 
@@ -757,6 +804,24 @@ def test_a_cards_section_and_dr_are_the_accounts_side_and_no_balances_stay_none(
         (Decimal("-10.00"), 92, "purchases", False),
     ]
     assert (st.card, st.opening, st.closing, st.difference) == (True, None, None, None)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="mutation bug: a line's cr or dr in small letters isn't read as its sign"
+)
+def test_a_lines_cr_or_dr_signs_it_in_either_case():
+    """S1.3.3.1: a line's own sign comes before its section's, and CR or DR is read in either
+    case, as `parse_amount` and `_explicit` read it (a scan may give either)."""
+    st = parse(
+        "Deposits\n09/03 FEE 10.00 DR\n09/04 FEE 10.00 dr\n"
+        "Withdrawals\n09/05 RETURN 2.00 CR\n09/06 RETURN 2.00 cr"
+    )
+    assert _rows(st) == [
+        (Decimal("-10.00"), 92, "deposits", False),
+        (Decimal("-10.00"), 92, "deposits", False),
+        (Decimal("2.00"), 92, "withdrawals", False),
+        (Decimal("2.00"), 92, "withdrawals", False),
+    ]
 
 
 def test_an_institution_is_named_in_the_first_eight_lines_and_cut_at_80():
