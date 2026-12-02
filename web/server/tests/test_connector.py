@@ -1477,6 +1477,40 @@ def test_confirm_and_accept_are_recorded_for_admins_by_the_admin_who_did_them(
     ]
 
 
+def test_a_report_under_either_key_records_what_the_connector_runs_and_where_from(server, paired):
+    """S18.5, S18.2.4.4: every report, under the action key or the status key, records the
+    connector's version and protocol and the address it came from; one from no address keeps
+    the last, and only a move away from the known address is recorded, once, for admins, from
+    where to where."""
+
+    def heard(locked: bool, version: str, protocol: int, address: str | None) -> tuple:
+        with server.db.read(unscoped="test") as s:
+            row = manage.paired(s)
+        if locked:
+            manage.apply_locked(server, row, version, protocol, address=address)
+        else:
+            manage.apply_report(server, row, {"locked": False}, version, protocol, address)
+        with server.db.read(unscoped="test") as s:
+            row = manage.paired(s)
+            return (row.connectorVersion, row.protocol, row.locked,
+                    row.lastAddress, row.knownAddress, row.newAddress)  # fmt: skip
+
+    def moves() -> list:
+        return [
+            (a.actorId, a.forAdmins, json.loads(a.detail))
+            for a in activity_rows(server)
+            if a.kind == "connector.address-changed"
+        ]
+
+    first, second = "192.0.2.10", "198.51.100.7"
+    assert heard(False, "0.2.0", 1, first) == ("0.2.0", 1, False, first, first, None)
+    assert heard(False, "0.2.1", 2, None) == ("0.2.1", 2, False, first, first, None)
+    assert moves() == []
+    assert heard(True, "0.2.2", 3, second) == ("0.2.2", 3, True, second, first, second)
+    assert heard(True, "0.2.3", 4, second) == ("0.2.3", 4, True, second, first, second)
+    assert moves() == [(None, True, {"from": first, "to": second})]
+
+
 def test_the_pairing_code_carries_the_connectors_own_address_else_the_public_url(server, admin):
     """S18.4.1: Settings › Connector's address, else the public URL, and never
     the link address, whose proxy may pass only /link/."""
@@ -1630,6 +1664,59 @@ def test_a_report_keeps_only_what_each_field_can_hold(server, paired, admin):
         assert r.status_code == 200, (connections, r.text)
         assert r.json()["connections"][0]["id"] == cid
     assert kept().state == "needs-sign-in"
+
+
+def test_a_reports_entries_are_each_read_on_their_own_and_each_live_one_answered_whole(
+    server, paired
+):
+    """Protocol §4.2, S18.6.4: a report's entries are read one by one: one that isn't a
+    Connection's, or is a removed one's, is passed over and the rest still count. A removed
+    Connection is unchanged and named removed whether or not it is deleted; each live one is
+    answered with its owner's name, driver, label, settings, accounts and sealed box."""
+    jane = make_user(server, "jane").id
+    live = connection(server, jane)
+    gone = connection(server, jane, label="Jane's old Schwab login")
+    with server.db.tx(unscoped="test") as s:
+        s.get(Connection, live).settings = '{"appKey": "k"}'
+        s.get(Connection, gone).state = "removed"
+    reps = ["x", {"id": gone, "state": "ok"}, {"id": live, "state": "failing", "message": "no"}]
+    out = paired.call("/connector/v1/report", {"locked": False, "connections": reps}).json()
+    with server.db.read(unscoped="test") as s:
+        c = s.get(Connection, live)
+        assert (c.state, c.message) == ("failing", "no")
+        at = c.sealedAt.isoformat()
+        assert s.get(Connection, gone).state == "removed"
+    assert out == {
+        "connections": [
+            {
+                "id": live,
+                "ownerName": "Jane",
+                "driver": "schwab",
+                "label": "Jane's Schwab login",
+                "settings": {"appKey": "k"},
+                "accounts": [],
+                "sealed": {"ciphertext": "c2VhbGVk", "sealedAt": at},
+            }
+        ],
+        "removed": [gone],
+        "confirmed": True,
+    }
+
+
+def test_a_reported_message_keeps_200_characters_and_a_sign_in_address_under_2000(server, paired):
+    """Protocol §4.2, §7: a Connection's message is kept to its first 200 characters, and a
+    reported sign-in address only while under 2000 characters, as the sign-in call takes it."""
+    jane = make_user(server, "jane").id
+    cid = connection(server, jane)
+    page = "https://api.schwabapi.com/v1/oauth/authorize?state="
+    for length, kept in ((1999, True), (2000, False)):
+        address = page + "s" * (length - len(page))
+        rep = {"id": cid, "message": " " + "w" * 200 + "!", "signInAddress": address}
+        paired.call("/connector/v1/report", {"locked": False, "connections": [rep]})
+        with server.db.read(unscoped="test") as s:
+            c = s.get(Connection, cid)
+            assert c.message == "w" * 200
+            assert c.signInAddress == (address if kept else None), length
 
 
 def test_a_report_is_unlocked_only_when_it_says_locked_false(server, paired, admin):
