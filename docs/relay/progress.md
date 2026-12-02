@@ -1022,3 +1022,42 @@ Doubts:
   instruments (its query has no `NOT deleted`), unlike `repo.instrument`.
 - Local tries used a scratch copy of the package (with `web/VERSION`, `docs` and `web/ui`
   linked), deleted after: 35 killed, the 2 queued survived.
+
+## Batch 20
+
+Files: `web/server/tests/test_wallets.py`.
+
+Counts (39): killed 38, standing 0, queued 1, bug 0, still left 0.
+
+Killed: `x_checked__mutmut_1`, `_2`, `_4`, `_8`–`_10`, `_13`–`_15` (S1.6.1: 200,000 characters
+are taken, 200,001 refused at `walletKeys`, `too-long`, "At most 200,000 characters of keys and
+addresses."); `_20`, `_29` (S1.6.3: a seed phrase refused at `walletKeys`, `secret-refused`,
+"That looks like a seed phrase. MoolaKata never accepts one, …", naming what it looked like);
+`_32`, `_34`, `_38`–`_40` (a bad address refused at `walletKeys` in the parser's own words:
+batch 3's `test_a_bad_key_or_address_is_refused_at_the_field_in_its_own_words`, already on the
+branch, catches them); `_41`, `_42`, `_44`, `_48`–`_50` (1,000 addresses taken, 1,001 refused at
+`walletKeys`, `too-many`, "At most 1,000 keys and addresses a wallet."); `_56`–`_71` (S1.6.1.2:
+a gap limit of 1 and of 200 taken, 0 and 201 refused at `gapLimit`, `gap-invalid`, "From 1 to
+200 unused addresses: 20 is usual.").
+
+Queued:
+
+- `moolakata.ui.wallets.x_checked__mutmut_16`: equivalent: with `what = None` the text goes on
+  to `bk.parse`, whose first step is the same `secret_kind` check raising `Refused("secret-refused",
+  REFUSAL.format(what=what))`, which `checked` turns into the same refusal at `walletKeys` with the
+  same code and words. remove: `checked`'s own secret check restates `parse`'s (one of the two
+  could go; `parse` is also what other callers of the keys use).
+
+Proof: `dongryphon/MoolaKata:46940446383`, killed 38, survived 1 (the one queued). One mutate job
+(39 changes) ran about 50 minutes.
+
+Doubts:
+
+- The tests call `wallets.checked` directly (a public function, the form's whole check), with
+  addresses made by encoding (as `test_a_wallets_keys_are_bounded` does) rather than derived; no
+  stand-ins.
+- Found beyond the batch: the table's check allows a gap limit of 1 to 1000
+  (`ck_WalletKey_gapLimit`, `BETWEEN 1 AND 1000`), where S1.6.1.2 and `checked` say 1 to 200. Not
+  wrong (the API refuses first), but the two bounds differ; the owner may want them the same.
+- Local tries used a scratch copy of the package (with `web/VERSION`, `docs` and `web/ui`
+  linked), deleted after: 38 killed, `_16` survived.
