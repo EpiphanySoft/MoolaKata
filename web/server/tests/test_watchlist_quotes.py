@@ -5,6 +5,7 @@ what each test says."""
 
 import datetime as dt
 import json
+import threading
 from decimal import Decimal as D
 from zoneinfo import ZoneInfo
 
@@ -503,6 +504,30 @@ def test_a_stop_while_spy_is_asked_ends_the_run_and_keeps_nothing(market):
     assert dt.date(*THANKSGIVING) not in server.market_days  # asked again at the next run
 
 
+@pytest.mark.parametrize("spy_watched", [True, False])
+def test_spy_is_asked_as_a_fund_of_a_source_built_with_the_servers_client_and_the_runs_limits(
+    market, spy_watched
+):
+    """S4.4.1: SPY's word is asked as any quote is: of a source built to call out under the
+    task's limits, by the id of the SPY watched (none when nobody watches it)."""
+    server = market
+    SHUT.update(AAPL=et(2026, 11, 25, 15, 59), SPY=et(2026, 11, 25, 15, 59))
+    enable(server, "hosted-test")
+    jane = make_user(server, "jane")
+    watch(server, jane, "AAPL")
+    spy = watch(server, jane, "SPY", "etf") if spy_watched else ""
+    clock.fix(et(*THANKSGIVING, 10, 30).astimezone(dt.UTC))
+    quotes.refresh(server)
+    ASKED.clear()
+    clock.fix(et(*THANKSGIVING, 12, 30).astimezone(dt.UTC))
+    ctx = TaskContext("quotes", threading.Event(), ProviderLimits())
+    quotes.refresh(server, ctx)
+    # Built with a client, and no share asked after it.
+    assert [(Ref(spy, "SPY", "etf"), True)] == ASKED
+    assert server.market_days == {dt.date(*THANKSGIVING): True}
+    assert ctx.limits.delay("hosted-test") > 0  # the call counted against the run's limits
+
+
 def test_the_interval_is_read_at_each_run():
     minutes = [120]
     started = dt.datetime(2026, 11, 18, 12, tzinfo=dt.UTC)
@@ -565,9 +590,29 @@ class Second(Quoting):
         return Intraday(D("7"), clock.now())
 
 
+# What the source that calls out was asked, and whether it was built with a client.
+ASKED: list[tuple[Ref, bool]] = []
+
+
+@register
+class Hosted(Quoting):
+    """A source that calls out and keeps limits, as CBOE does."""
+
+    name = "hosted-test"
+    label = "Hosted"
+    hosts = ("quotes.example",)
+    limits = ((1, 60.0),)
+
+    def intraday(self, ref):
+        ASKED.append((ref, self.client is not None))
+        self.wait()
+        return super().intraday(ref)
+
+
 @pytest.fixture
 def market(server):
     CALLS.clear()
+    ASKED.clear()
     SHUT.clear()
     DOWN.clear()
     RAISE.clear()
@@ -681,8 +726,6 @@ def test_a_quote_nobody_watches_goes(market):
 
 
 def test_the_task_stops_when_the_server_does(market):
-    import threading
-
     server = market
     enable(server, "quoting-test")
     watch(server, make_user(server, "jane"), "AAPL")
