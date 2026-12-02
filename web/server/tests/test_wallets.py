@@ -1160,3 +1160,143 @@ def test_a_kept_transaction_leaves_the_others_judged(server, jane, monkeypatch):
     sync.sync_account(server, w["id"])
     got = _off_chain(server, w["id"])
     assert (got["1" * 64][0], got["2" * 64][0]) == (False, True)
+
+
+# ---------- a wallet's keys, their addresses and who may read them (S1.6.1)
+
+BIP49_FIRST = "37VucYSaXLCAsxYyAPfbSi9eh4iEcbShgf"  # YPUB's receive 0
+BIP44_FIRST = "1LqBGSKuX5yYUonjxT5qGfpUsXKYYWeabA"  # XPUB's receive 0
+
+
+def _me(c) -> str:
+    return c.get("/ui/api/session").json()["user"]["id"]
+
+
+def test_each_key_of_a_wallet_watches_its_own_addresses_in_its_own_script(jane):
+    """S1.6.1: a zpub, a ypub and an xpub in one wallet each watch their own 20 receive and 20
+    change addresses, written in the key's own script (native segwit, wrapped segwit, legacy)."""
+    w = new_account(jane, name="Cold storage", type="crypto-wallet")
+    saved(wallet(jane, w["id"], f"{ZPUB}\n{YPUB}\n{XPUB}"))
+    v = jane.get(f"/ui/api/accounts/{w['id']}/wallet").json()
+    assert v["watched"] == 120
+    assert [(k["kind"], k["addresses"]) for k in v["keys"]] == [("xpub", 40)] * 3
+    first = {a["keyId"]: a["address"] for a in v["addresses"] if (a["chain"], a["index"]) == (0, 0)}
+    assert [first[k["id"]] for k in v["keys"]] == [FIRST, BIP49_FIRST, BIP44_FIRST]
+
+
+def test_an_address_typed_after_the_key_that_derives_it_is_watched_once(jane):
+    """S1.6.1: an address the wallet's key already watches, typed in a later save, adds no
+    second row: the key's row holds it."""
+    w = new_account(jane, name="Cold storage", type="crypto-wallet")
+    saved(wallet(jane, w["id"], ZPUB))
+    saved(wallet(jane, w["id"], f"{ZPUB}\n{FIRST}"))
+    v = jane.get(f"/ui/api/accounts/{w['id']}/wallet").json()
+    assert [k["kind"] for k in v["keys"]] == ["xpub", "address"]
+    assert v["watched"] == 40
+    assert [a["address"] for a in v["addresses"]].count(FIRST) == 1
+
+
+def test_an_address_used_in_another_wallet_never_moves_this_ones_gap(server, jane, monkeypatch):
+    """S1.6.1: the gap runs from the last address used in this wallet; the same address used in
+    another of the owner's wallets doesn't count."""
+    far = keys.extended(ZPUB).address(0, 19)
+
+    class Used:
+        def history(self, addresses):
+            return [sources.Tx("a" * 64, T1, 50_000, 0, {far})] if far in addresses else []
+
+    hot = new_account(jane, name="Hot", type="crypto-wallet")
+    saved(wallet(jane, hot["id"], far))
+    monkeypatch.setattr(sync, "source", lambda srv, s: Used())
+    assert jane.post(f"/ui/api/accounts/{hot['id']}/wallet/sync").json()["wallet"]["used"] == 1
+    cold = new_account(jane, name="Cold storage", type="crypto-wallet")
+    saved(wallet(jane, cold["id"], ZPUB))
+    v = jane.get(f"/ui/api/accounts/{cold['id']}/wallet").json()
+    assert (v["watched"], v["used"]) == (40, 0)
+
+
+def test_keys_taken_out_in_one_save_are_deleted_at_its_one_moment_by_its_saver(server, jane):
+    """S1.6.1.3, schema.md §4.1: each key taken out is deleted, not erased, by the one who saved,
+    and every key one save takes out shares that save's moment."""
+    from sqlalchemy import select
+
+    from moolakata import clock
+    from moolakata.store.entities.accounts import WalletKey
+
+    w = new_account(jane, name="Cold storage", type="crypto-wallet")
+    saved(wallet(jane, w["id"], f"{ZPUB}\n{YPUB}"))
+    start = clock.now()
+    saved(wallet(jane, w["id"], XPUB))
+    with server.db.read(unscoped="test") as s:
+        rows = s.scalars(select(WalletKey).where(WalletKey.accountId == w["id"])).all()
+        gone = {k.value: (k.deletedById, k.deletedAt) for k in rows if k.deleted}
+    assert set(gone) == {ZPUB, YPUB}
+    assert {by for by, _ in gone.values()} == {_me(jane)}
+    [at] = {when for _, when in gone.values()}
+    assert at.replace(tzinfo=dt.UTC) >= start
+
+
+def test_extend_returns_how_many_addresses_it_added(server, jane):
+    """A key's addresses extended: the count added, 0 when none is (`sync_account` reads it to
+    stop once a round adds nothing). A typed address is added once; an xpub past a used address
+    adds the gap's worth beyond it."""
+    from sqlalchemy import select
+
+    from moolakata import ids
+    from moolakata.bitcoin import wallet as bw
+    from moolakata.store.entities.accounts import WalletAddress, WalletKey
+
+    w = new_account(jane, name="Cold storage", type="crypto-wallet")
+    saved(wallet(jane, w["id"], ZPUB))
+    with server.db.tx(unscoped="test") as s:
+        [z] = bw.keys_of(s, w["id"])
+        assert bw.extend(s, z) == 0, "nothing used: the 20 a chain are there"
+        second = s.scalars(
+            select(WalletAddress).where(
+                WalletAddress.keyId == z.id, WalletAddress.chain == 0, WalletAddress.idx == 1
+            )
+        ).one()
+        second.used = True
+        assert bw.extend(s, z) == 2, "receive 1 used: receive 20 and 21; change none"
+        assert bw.extend(s, z) == 0
+        [e] = keys.parse(TYPED)
+        k = WalletKey(id=ids.new_id("WKey"), accountId=w["id"], kind=e.kind, value=e.value,
+                      script=e.script, gapLimit=20)  # fmt: skip
+        s.add(k)
+        s.flush()
+        assert bw.extend(s, k) == 1
+        assert bw.extend(s, k) == 0, "watched once"
+
+
+def test_only_a_wallet_is_read_or_synced_and_the_refusal_says_so(server, jane):
+    """S1.6.1: a wallet's keys and addresses are a self-custody wallet's alone."""
+    b = new_account(jane, name="Brokerage", type="brokerage")
+    words = "Only a self-custody wallet holds keys and addresses."
+    for r in (
+        jane.get(f"/ui/api/accounts/{b['id']}/wallet"),
+        jane.post(f"/ui/api/accounts/{b['id']}/wallet/sync"),
+    ):
+        assert r.status_code == 422
+        assert (r.json()["code"], r.json()["errors"]) == (
+            "not-a-wallet",
+            [{"field": None, "code": "not-a-wallet", "message": words}],
+        ), r.text
+
+
+def test_a_wallet_shared_to_read_is_read_but_never_synced_by_its_reader(server, jane):
+    """S10.4: one the wallet is shared with at Read sees it, but reading it from the chain
+    changes it, so only one who writes it may."""
+    from edits import share
+
+    w = new_account(jane, name="Cold storage", type="crypto-wallet")
+    saved(wallet(jane, w["id"], ZPUB))
+    john_id = make_user(server, "john").id
+    john = sign_in(server, "john")
+    assert share(jane, "account", w["id"], users={john_id: "read"}).status_code == 200
+    assert john.get(f"/ui/api/accounts/{w['id']}/wallet").json()["watched"] == 40
+    r = john.post(f"/ui/api/accounts/{w['id']}/wallet/sync")
+    assert r.status_code == 403
+    assert (r.json()["code"], r.json()["detail"]) == (
+        "share-read-only",
+        "You can read this account but not change it.",
+    ), r.text

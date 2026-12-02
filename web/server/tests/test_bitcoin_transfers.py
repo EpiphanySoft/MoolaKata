@@ -380,3 +380,40 @@ def test_a_pair_confirmed_opens_the_lots_the_shares_left_with_in_place_of_the_re
         assert gone == [(D("10"), before, me), (D("150"), then, me)]
         theirs = s.scalars(select(Lot).where(Lot.accountId == schwab)).all()
         assert len(theirs) == 2 and not any(x.deleted for x in theirs), "no other lot changes"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a confirmed pair's lots drop `acquiredMissing`, so a lot whose day "
+    "bought was missing arrives with its stand-in day as if known (S2.2, S1.7.1)",
+)
+def test_a_lot_moved_on_whose_day_bought_is_missing_arrives_still_missing_it(server):
+    """S2.2: what is known of a lot goes with it wherever it goes; S1.7.1: a pair confirmed
+    arrives with the lots it left with. Shares moved in without their lots, then moved on, arrive
+    still missing their day bought: their lots aren't shown as typed, and the day they first
+    arrived is no day bought."""
+    from moolakata.ui.transactions import _lots_of
+
+    make_user(server, "jane")
+    jane = sign_in(server, "jane")
+    me = jane.get("/ui/api/session").json()["user"]["id"]
+    schwab = new_account(jane, name="Schwab", type="brokerage")["id"]
+    fid = new_account(jane, name="Fidelity", type="brokerage", mask="2222")["id"]
+    add(jane, schwab, "0.00", "2020-05-01", kind="transfer-in", symbol="VTI", quantity="50",
+        fees="0")  # fmt: skip
+    add(jane, schwab, "0.00", "2026-01-09", kind="transfer-out", symbol="VTI", quantity="50",
+        fees="0")  # fmt: skip
+    into = add(jane, fid, "0.00", "2026-01-10", kind="transfer-in", symbol="VTI", quantity="50",
+               fees="0")  # fmt: skip
+    with server.db.tx(unscoped="test: the pair confirmed") as s:
+        [pair] = btcmatch.pending(s, me)
+        assert btcmatch.confirm(s, me, pair) == 1
+    with server.db.read(unscoped="test: the lots read") as s:
+        live = s.scalars(
+            select(Lot).where(Lot.transactionId == into["id"], Lot.deleted.is_(False))
+        ).all()
+        assert [(x.quantity, x.basisMissing, x.acquiredMissing) for x in live] == [
+            (D("50"), True, True)
+        ]
+        # As an edit of the transfer reads its lots: none typed while a day bought is missing.
+        assert _lots_of(s, s.get(Transaction, into["id"])) is None
