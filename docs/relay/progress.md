@@ -253,3 +253,25 @@ Doubts:
 - The helper's first wait gave up ("the run didn't appear" after 5 minutes: the dispatch queued behind other lanes' runs); the run it had started was found by `gh run list` and waited on with `--run`. Nothing was dispatched twice.
 - auth.n-1 is slow for the reason batch 10 gave: users.py's test map (most tests make users), so each change runs much of the suite unless a catcher fails first. All 52 go into one job, so nothing is read until it ends.
 - `_issue`'s rule (one live link per user and purpose) has no requirement id of its own beyond S10.1.3's invitations; the test cites S10.1.3.
+
+## Batch 12
+
+Files: `web/server/tests/test_users.py` (`dev_services`, moved here from test_auth_edges.py's `_dev` beside `set_public_url`, and a new section at its end, "an invitation, called directly": `test_an_invitation_makes_a_user_the_admin_added_and_mails_a_link_for_seven_days` (calling `invite` with dev-mode services, no public URL, the household named, batch 9's `frozen` clock), `test_an_invitations_refusals_come_at_once_each_at_its_field_with_the_words_shown` (calling `invite`), `test_an_invitation_resent_to_a_user_who_has_joined_is_refused_with_the_words_shown` (calling `resend_invitation`); an import of `dataclasses`) and `web/server/tests/test_auth_edges.py` (its `_dev` removed, `dev_services` imported from test_users.py in its place; the `dataclasses` import dropped). Nothing stubbed: the real mailer writes to the test server's mail folder.
+
+Counts (39): killed 38, standing 0, queued 1, bug 0, still left 0.
+
+Killed by the proof: every survivor of `invite` (4: a blank username refused, not read as "xxxx"; 21, 22, 28-32: sex-invalid's code and words; 42, 43, 50-54: group-unknown's code and words; 75, 79: the user's person added by the inviting admin; 105-109, 113-116, 119-121: the activity's actor, subject, owner and admins' flag), `_send_invitation` but mutmut_49 (19: the link built from the config, on localhost in dev mode; 28: the household's name in the email; 50, 51: its body; 47: its link good for 7 days, the email's `X-MoolaKata-Expires`) and `resend_invitation` (2, 3, 9, 10: already-joined's code and words).
+
+Queued:
+
+- `moolakata.auth.users.x__send_invitation__mutmut_49`: remove: `u.email or "XXXX"`; every user reaching it has an address (`invite` and the admin's correction refuse a blank, R3.11; the resend route answers 404 for a linked user, who may have none), so the `or ""` never applies.
+
+Proof: MojoKata/MoolaKata:46939038180, success: killed 38, survived 1 (the one queued above). About 74 minutes (12:21 to 1:35 PM).
+
+Doubts:
+
+- `dev_services` moved so test_users.py and test_auth_edges.py share it (test_auth_edges.py already imports from test_users.py); both files run whole and pass.
+- mutmut_75/79 pin the invited user's person as added by the inviting admin (`Person.ownerId` = `by.id`), as batch 5 pinned for an approved request; the same doubt as there about schema.md §7's `mine`.
+- The refusals test also pins username-invalid's words (no survivor asked) to state the whole list in order.
+- The helper again didn't see its own dispatch (`gh run list --branch` stayed empty for 15 minutes though the run was listed without the filter); it was stopped and the run waited on with `--run`. Nothing was dispatched twice.
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 38 killed, mutmut_49 survived, as the proof showed; the scratch copy is deleted.
