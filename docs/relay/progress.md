@@ -22,3 +22,38 @@ Doubts:
 
 1. The row limit's test (`test_a_parsed_file_of_rows_up_to_the_limit_is_taken_and_one_more_refused`) lowers `parsed.MAX_ROWS` to 2 with `monkeypatch`, so it needn't send 200,000 rows (0.3 s plain, several seconds through mutmut's trampolines). It's a module constant, not a stubbed internal, but say if you'd rather have the full-size list.
 2. `parse_amount("-12.00 CR")` is 12.00: CR wins over a minus or brackets written with it. The test pins that as the rule. I don't read it as a bug, but it's the owner's to confirm if it's ever doubted.
+
+## Batch 31
+
+Files: `web/server/tests/test_statements.py`.
+
+Counts (29): killed 14, standing 0, queued 15, bug 0, still left 0.
+
+Queued:
+
+- `moolakata.importers.statements.x__date_of__mutmut_7`: remove: `.rstrip(".")` on `LEAD_DATE`'s month group, which stops before its `\.?`, so it never strips (and on lowered text `rstrip("XX.XX")` strips the same dots); no input through a caller can differ.
+- `moolakata.importers.statements.x__date_of__mutmut_32`: shape: a three-digit year (`09/04/100`) is read as the year 100 (2100 by the change); `LEAD_DATE` takes `\d{2,4}`, where only two or four digits are a statement's year.
+- `moolakata.importers.statements.x__date_of__mutmut_33`: shape: same three-digit year (`< 101`).
+- `moolakata.importers.statements.x__dates_in__mutmut_10`: equivalent: groups 1 and 2 are the same alternative's, both set or both unset, so `m.group(2)` tests the same as `m.group(1)`.
+- `moolakata.importers.statements.x__dates_in__mutmut_26`: shape: a three-digit year in `DATE_IN_TEXT` (`\d{2,4}`), as for `_date_of`'s 32.
+- `moolakata.importers.statements.x__dates_in__mutmut_27`: shape: same (`< 101`).
+- `moolakata.importers.statements.x__dates_in__mutmut_36`: remove: `.rstrip(".")` on `DATE_IN_TEXT`'s month group, which stops before its `\.?`; never strips.
+- `moolakata.importers.statements.x__dates_in__mutmut_37`: remove: same `rstrip` (`lstrip`).
+- `moolakata.importers.statements.x__dates_in__mutmut_41`: remove: same `rstrip` (`"XX.XX"`).
+- `moolakata.importers.statements.x__period__mutmut_21`: remove: `.rstrip(".")` on the range pattern's first month group, which stops before its `\.?`; never strips.
+- `moolakata.importers.statements.x__period__mutmut_22`: remove: same (`lstrip`).
+- `moolakata.importers.statements.x__period__mutmut_26`: remove: same (`"XX.XX"`).
+- `moolakata.importers.statements.x__period__mutmut_29`: remove: same `rstrip` on the second month group (or the first's).
+- `moolakata.importers.statements.x__period__mutmut_30`: remove: same (`lstrip`).
+- `moolakata.importers.statements.x__period__mutmut_37`: remove: same (`"XX.XX"`).
+
+Also queued, for killed ones (note 3): `remove:` the same `.rstrip(".")` in `_date_of` (`x__date_of__mutmut_4`, `_5`): killed by a direct test that hands the helper a dotted `Sep.`, which no caller can (both callers, here and `brokerage.py`, pass `LEAD_DATE`'s groups).
+
+Tried locally first against a scratch copy (note 1): the same 14 killed, 15 survived.
+
+Proof: `EpiphanySoft/MoolaKata:46914075545`, killed 14, survived 15 (the fifteen queued above).
+
+Doubts:
+
+1. `_date_of`'s 4 and 5 are killed only by the direct dotted-`Sep.` assertion (last line of `test_a_lines_date_takes_its_year_from_the_period_the_text_or_today`). If the owner removes the `rstrip(".")` calls, that line goes with them; the parse-level lines in the same test (`Jan. 1 - Jan. 31, 2026`, `Jan. 2`) keep the dotted-month rule pinned through the patterns.
+2. `_year_for`'s grace month (a line one month past the period's end keeps the period's year; two months past is the year before) is pinned as the code has it. A November line on a September statement being taken as last November is the rule as written, not something I'd call a bug, but it's the owner's if doubted.
