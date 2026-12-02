@@ -223,3 +223,57 @@ Doubts:
 2. `test_unlock.py::test_ten_wrong_phrases_lock_the_unlock_out` (not this lane's) still waits
    about 10.5 s on the real pauses of the fifth to tenth wrong phrase (its run here: 10.53 s);
    the same set-clock stand-in would make it instant. Left as it is, outside this batch.
+
+## Batch 33, proved
+
+Batch 33's run `dongryphon/MoolaKata:46924878474` finished: of its 10 pending changes, the
+seven `master.py` ones and `offer__mutmut_3` killed, `offer__mutmut_2` survived (queued
+`equivalent:`, as expected), and `_expire__mutmut_3` survived. Why: the test was in that run's
+commit (c4b19338), but mutmut's clean run in `mutants/` failed it with XPASS(strict), so the
+job dropped it ("fails in mutants/ and passes on the tree") and ran the change without it.
+It failed there because the offer's `made` came from the real clock (`Offer`'s
+`default_factory=time.monotonic` is bound at import, so patching `time.monotonic` didn't
+reach it), and `(m + 3600) - m` isn't always 3600 in floats: on some instants the hour's
+end fell a rounding past it. The change does what was assumed (`>` to `>=`), and the test
+reaches the line. Fix (commit 6ccc92f0): the test gives `Offer` the set clock too
+(`functools.partial(welcome.Offer, made=1000.0)`) and steps from 1000.0, so the hour's end
+is exact. Proved in batch 36's run `dongryphon/MoolaKata:46963537465`: `_expire__mutmut_3`
+killed (the strict xfail passes under the change). It stays queued `bug:` as batch 33 has it.
+
+Batch 33's final counts (31): killed 24, standing 0, queued 6, bug 1, still left 0.
+
+## Batch 36
+
+Files: `web/server/tests/test_gifts.py` (two new tests: a gift plan read on an unscoped
+session is found by its owner with her perms, its person whole and their wedding only when she
+sees them (a private person's plan gives the name alone and no wedding), by someone it isn't
+shared with not at all (404 `not-found`, "Not found", exact), and by a user it is shared with
+to change never for `deletable` (403 `read-only`); a wedding is the person's own marriage
+while it holds, none once ended, nor from another's marriage or a `family` relation),
+`web/server/tests/test_keys.py` (batch 33's expiry test, above), `web/server/tests/test_unlock.py`
+(`test_ten_wrong_phrases_lock_the_unlock_out` takes batch 35's stand-in: the guard on a set
+clock and `unlock.asyncio.sleep` stepping it, so the fifth to tenth pauses no longer wait;
+same assertions; its call 10.5 s to 0.03 s).
+
+Counts (19): killed 18, standing 0, queued 1, bug 0, still left 0. `plan_by_id__mutmut_14`
+(the access check restating the session's scoping) is killed by the unscoped session.
+
+Queued:
+- `moolakata.gifts.x__whom__mutmut_15`: equivalent: `people.names(s, [pid])[pid]` reads the
+  same row's `name` as the `p` already loaded, so the name is the same either way.
+
+Stand-in: `moolakata.ui.unlock.asyncio` (the wall clock's pause) in the lockout test, as batch 35.
+
+Proof: `dongryphon/MoolaKata:46963537465` (success; names: batch 36's 19 and batch 33's
+`_expire__mutmut_3`): killed 19, survived 1 (the one queued). All were also tried locally first
+against a scratch copy, with the same result.
+
+Doubts:
+1. Seen while writing the plan test, not this batch's: sharing a gift plan whose person its
+   owner no longer sees (made private by their creator) crashes, `sharing.name_of` doing
+   `s.get(Person, obj.personId).name` on a scoped session that returns None (an
+   AttributeError, a 500). The test shares before the person goes private to avoid it.
+   Possibly a bug for the coordinator to file; nothing changed for it.
+2. `plan_by_id(..., "deletable")` refused for a write share says "This gift plan is shared with
+   you to read.", which is wrong words for a share to change; only the 403 and its code are
+   pinned. Possibly worth a look with doubt 1.
