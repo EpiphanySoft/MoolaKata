@@ -4,6 +4,7 @@ requests take."""
 
 import dataclasses
 import datetime as dt
+import json
 import re
 
 import argon2
@@ -16,8 +17,9 @@ from test_users import kinds, mails, set_public_url
 from moolakata import clock, ids, settings
 from moolakata.auth import passwords, sessions, signup
 from moolakata.auth import users as accounts
-from moolakata.auth.tokens import digest
+from moolakata.auth.tokens import digest, new_token
 from moolakata.errors import Problem
+from moolakata.store.entities.core import Activity
 from moolakata.store.entities.users import SignupRequest, User, UserGroup
 
 PW = "a long user passphrase"
@@ -831,3 +833,144 @@ def test_a_sign_up_mails_its_link_once_while_its_request_waits(server, frozen):
         "or rejects the request, and you'll get an email either way. If you didn't ask, ignore "
         "this email.\n"
     )
+
+
+def _link(s, req: SignupRequest) -> str:
+    """A live link for `req`: its token, the request keeping only the token's hash."""
+    token, req.confirmTokenHash = new_token()
+    s.flush()
+    return token
+
+
+@pytest.mark.parametrize(
+    ("other", "taken"),
+    [
+        ({}, True),
+        ({"itself": True}, False),
+        ({"deleted": True}, False),
+        ({"status": "confirming"}, False),
+    ],
+    ids=["another-waiting", "the-request-itself", "deleted", "unconfirmed"],
+)
+def test_a_username_is_taken_by_another_request_waiting_for_the_admins(
+    server, frozen, other, taken
+):
+    """S10.1.4.1: once the address is confirmed, a username another request already put before
+    the admins is refused; a deleted request, one whose address is unconfirmed, or the request
+    itself doesn't hold it. Called directly: the link's confirmation reads unscoped, so this
+    query is all that tells them apart."""
+    with server.db.tx(unscoped="test") as s:
+        held = _request(
+            s,
+            "fay@shaw.family",
+            other.get("status", "waiting"),
+            T0 + dt.timedelta(hours=1),
+            other.get("deleted", False),
+        )
+        asking = held if other.get("itself") else _request(s, "erin@shaw.family", "confirming", T0)
+        assert signup._username_taken(s, "erin", asking) is taken
+
+
+def test_a_sign_up_link_confirms_its_address_once_and_tells_the_admins(server, frozen):
+    """S10.1.4.1: the link puts the request before the admins, confirmed now, and keeps no
+    hash of its token, so it works once; the activity tells the admins alone who asked."""
+    with server.db.tx(unscoped="test") as s:
+        req = _request(s, "erin@shaw.family", "confirming", T0 + dt.timedelta(seconds=1))
+        assert signup.confirm(s, _link(s, req)) is req
+        assert (req.status, req.confirmedAt, req.confirmTokenHash) == ("waiting", T0, None)
+        s.flush()
+        (a,) = s.scalars(select(Activity).where(Activity.kind == "signup.requested")).all()
+        assert (a.kind, a.actorId, a.forAdmins, json.loads(a.detail)) == (
+            "signup.requested",
+            None,
+            True,
+            {"name": "Erin Shaw"},
+        )
+
+
+@pytest.mark.parametrize(
+    ("confirm_by", "deleted", "token"),
+    [
+        (T0, False, None),
+        (T0 + dt.timedelta(hours=1), True, None),
+        (T0 + dt.timedelta(hours=1), False, "not-a-token"),
+    ],
+    ids=["lapsed-at-its-very-end", "deleted", "unknown"],
+)
+def test_a_sign_up_link_lapsed_deleted_or_unknown_is_refused_with_the_words_shown(
+    server, frozen, confirm_by, deleted, token
+):
+    """S10.1.4.1: a link works until its very end (as the prune and `_waiting_for` read it),
+    never for a deleted request; the refusal is the one the person sees, and the request is
+    left as it was."""
+    with server.db.tx(unscoped="test") as s:
+        req = _request(s, "erin@shaw.family", "confirming", confirm_by, deleted)
+        live = _link(s, req)
+        with pytest.raises(Problem) as gone:
+            signup.confirm(s, token or live)
+        assert (gone.value.status, gone.value.code, gone.value.detail) == (
+            404,
+            "link-not-valid",
+            LINK_GONE,
+        )
+        assert (req.status, req.confirmTokenHash) == ("confirming", digest(live))
+
+
+def test_a_taken_username_is_refused_at_its_field_with_the_words_shown(server, frozen):
+    """S10.1.4.1: the person is asked for another username, and the link stays good."""
+    make_user(server, "erin")
+    with server.db.tx(unscoped="test") as s:
+        req = _request(s, "erin@shaw.family", "confirming", T0 + dt.timedelta(hours=1))
+        token = _link(s, req)
+        with pytest.raises(Problem) as taken:
+            signup.confirm(s, token)
+        assert taken.value.status == 422
+        assert [(e.field, e.code, e.message) for e in taken.value.errors] == [
+            ("username", "username-taken", "That username is taken: choose another.")
+        ]
+        assert (req.status, req.confirmTokenHash) == ("confirming", digest(token))
+
+
+def test_the_requests_waiting_for_the_admins_come_in_the_order_confirmed(server, frozen):
+    """S10.1.4: the admins' list and the navigation's count, which reads unscoped, hold the
+    requests waiting, the first confirmed first; not a deleted or unconfirmed one. Made last
+    confirmed first, so neither the order made nor the ids' order is the order confirmed."""
+    with server.db.tx(unscoped="test") as s:
+        made = {}
+        for email, status, deleted, hours in (
+            ("fay@shaw.family", "waiting", False, 1),
+            ("erin@shaw.family", "waiting", False, 2),
+            ("gus@shaw.family", "waiting", True, 3),
+            ("hal@shaw.family", "confirming", False, 4),
+        ):
+            made[email] = _request(s, email, status, T0 + dt.timedelta(hours=1), deleted)
+            made[email].confirmedAt = T0 - dt.timedelta(hours=hours)
+        s.flush()
+        assert signup.waiting(s) == [made["erin@shaw.family"], made["fay@shaw.family"]]
+
+
+@pytest.mark.parametrize(
+    ("status", "deleted"),
+    [(None, False), ("waiting", True), ("confirming", False), ("rejected", False)],
+    ids=["unknown", "deleted", "unconfirmed", "decided"],
+)
+def test_a_request_not_waiting_for_a_decision_is_not_found_with_the_words_shown(
+    server, frozen, status, deleted
+):
+    """S10.1.4: only a request waiting can be approved or rejected; called directly, so the
+    check alone refuses a deleted one."""
+    with server.db.tx(unscoped="test") as s:
+        waiting = _request(s, "fay@shaw.family", "waiting", T0)
+        assert signup._waiting_request(s, waiting.id) is waiting
+        rid = (
+            _request(s, "erin@shaw.family", status, T0, deleted).id
+            if status
+            else "Sgnup_00000000000000000000000000"
+        )
+        with pytest.raises(Problem) as missing:
+            signup._waiting_request(s, rid)
+        assert (missing.value.status, missing.value.code, missing.value.detail) == (
+            404,
+            "not-found",
+            "That request is not waiting for a decision.",
+        )
