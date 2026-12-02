@@ -8,7 +8,7 @@ from conftest import make_user, sign_in
 from edits import change, create, make, remove, saved
 
 from moolakata import clock, ids
-from moolakata.store.entities.accounts import Account, Lot, Transaction
+from moolakata.store.entities.accounts import Account, Lot, OptionContract, Transaction
 from moolakata.store.repos import ledger as repo
 
 TODAY = dt.date.today()
@@ -146,3 +146,37 @@ def test_a_typed_price_is_refused_in_the_future_below_zero_and_on_another_day(se
 def test_an_instruments_closes_are_not_found_for_one_that_isnt(admin_client):
     r = admin_client.get(f"/ui/api/instruments/{ids.new_id('Instr')}/prices")
     assert (r.status_code, r.json()["code"]) == (404, "not-found")
+
+
+def test_a_typed_price_is_for_what_the_typer_trades_or_an_option_they_trade_rests_on(server):
+    """S4.10, S4.4: a price is typed only for an instrument traded in an account the typer
+    changes, or the underlying of a live option traded there; anything else, a removed trade,
+    an option whose contract is removed, or an id of no instrument, is not found at the
+    instrument."""
+    jane_user = make_user(server, "jane")
+    day = TODAY - dt.timedelta(days=20)
+    with server.db.tx(unscoped="test") as s:
+        a = Account(id=ids.new_id("Acct"), ownerId=jane_user.id, name="B", type="brokerage")
+        s.add(a)
+        s.flush()
+        made = {sym: repo.instrument(s, sym, sym, cls) for sym, cls in (
+            ("AAPL", "equity"), ("MSFT", "equity"), ("VTI", "etf"), ("IBM", "equity"),
+            ("AAPL C", "option"), ("MSFT P", "option"))}  # fmt: skip
+        for option, under, gone in (("AAPL C", "AAPL", False), ("MSFT P", "MSFT", True)):
+            s.add(OptionContract(id=ids.new_id("OptCt"), instrumentId=made[option].id,
+                                 underlyingId=made[under].id, right="call", strike=D(50),
+                                 expiry=TODAY + dt.timedelta(days=30),
+                                 deletedAt=clock.now() if gone else None))  # fmt: skip
+        # Jane bought both options; her one trade of VTI is removed.
+        for sym, gone in (("AAPL C", False), ("MSFT P", False), ("VTI", True)):
+            s.add(Transaction(id=ids.new_id("Txn"), accountId=a.id, date=day, kind="buy",
+                              amount=D("-100.00"), instrumentId=made[sym].id, quantity=D(1),
+                              price=D(100), deletedAt=clock.now() if gone else None))  # fmt: skip
+        s.flush()
+        inst = {sym: i.id for sym, i in made.items()}
+    jane = sign_in(server, "jane")
+    when = TODAY.isoformat()
+    saved(create(jane, "TyPrc", instrumentId=inst["AAPL"], date=when, close="200"))
+    for wanted in (inst["MSFT"], inst["VTI"], inst["IBM"], ids.new_id("Instr")):
+        _refused(create(jane, "TyPrc", instrumentId=wanted, date=when, close="10"), 404,
+                 "instrumentId", "not-found", "One of your holdings.")  # fmt: skip

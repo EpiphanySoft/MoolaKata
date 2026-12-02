@@ -1601,3 +1601,30 @@ def test_a_source_changed_tells_every_admin_who_changed_which_of_its_fields(serv
         "Ada Admin changed the key, on or off and the order of the price source tiingo",
     )]  # fmt: skip
     assert changes(bob.username) == []
+
+
+def test_a_source_removed_is_no_longer_reached_and_every_admin_is_told_who_removed_it(server):
+    """S4.2.3, S13.5, S10.8: a source removed records who removed it, the server may no longer
+    reach its hosts from that save on, and Activity tells every admin, and no one else."""
+    bob = make_user(server, "bob")
+    eve = make_user(server, "eve", admin=True)
+    admin = sign_in(server, "admin", ADMIN_PW)
+    src = make(admin, "Src", name="coinbase").json()
+    server.guard.check("api.exchange.coinbase.com", 443)
+    assert remove(admin, "Src", src).status_code == 200
+    with pytest.raises(Exception, match="not a host"):
+        server.guard.check("api.exchange.coinbase.com", 443)
+    with server.db.read(unscoped="test") as s:
+        by = Rows(s).owner
+        assert s.get(PriceSource, src["id"]).deletedById == by
+
+    def removals(name):
+        items = sign_in(server, name).get("/ui/api/activity").json()["items"]
+        return [(e["kind"], e["actorId"], e["text"]) for e in items
+                if e["kind"] != "prices.source-added"
+                and not e["kind"].startswith(("signin", "user."))]  # fmt: skip
+
+    assert removals(eve.username) == [
+        ("prices.source-removed", by, "Ada Admin removed the price source coinbase")
+    ]
+    assert removals(bob.username) == []
