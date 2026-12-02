@@ -1,6 +1,9 @@
 """Two-step sign-in (requirements S10.1.6)."""
 
+import base64
 import datetime as dt
+import re
+import urllib.parse
 
 import pytest
 from conftest import ADMIN_PW, make_user, new_client, sign_in, stale
@@ -9,6 +12,7 @@ from test_users import kinds, mails
 
 from moolakata import clock
 from moolakata.auth import twostep
+from moolakata.auth.tokens import digest
 from moolakata.store.entities.core import Secret
 from moolakata.store.entities.users import RecoveryCode, Session
 
@@ -272,3 +276,82 @@ def test_a_new_address_leaves_a_sign_in_waiting_for_its_code(server, frozen):
         assert c.post("/ui/api/email-change/confirm", json={"token": confirm}).status_code == 204
         r = b.post("/ui/api/session/two-step", json={"token": token, "code": code(seed)})
         assert r.status_code == 200, r.text
+
+
+# ---------- the parts' own rules, called directly ----------
+
+
+def test_a_seed_without_its_padding_gives_the_same_codes():
+    # Setup URIs carry base32 seeds without their "=" padding; a seed of any length decodes.
+    padded = base64.b32encode(b"1234567890123456").decode()
+    assert padded.endswith("======")
+    unpadded = padded.rstrip("=")
+    assert [twostep.code_at(unpadded, step) for step in (1, 2)] == [
+        twostep.code_at(padded, step) for step in (1, 2)
+    ]
+
+
+def test_a_code_is_good_one_step_either_side_and_no_further(frozen):
+    # S10.1.6: a step either side is accepted for clocks that drift, and no wider.
+    seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    now = twostep._step()
+    codes = {offset: twostep.code_at(seed, now + offset) for offset in range(-2, 3)}
+    assert len(set(codes.values())) == 5, "each step's code its own"
+    got = {offset: twostep.matching_step(seed, c, None) for offset, c in codes.items()}
+    assert got == {-2: None, -1: now - 1, 0: now, 1: now + 1, 2: None}
+    # Later than the last step accepted only.
+    assert twostep.matching_step(seed, codes[0], now) is None
+    assert twostep.matching_step(seed, codes[1], now) == now + 1
+
+
+def test_a_new_seed_is_160_random_bits_in_32_base32_letters(monkeypatch):
+    # RFC 4226 asks for 160 bits: 20 bytes, which base32 writes as 32 letters with no padding.
+    seed = twostep.new_seed()
+    assert len(seed) == 32 and len(base64.b32decode(seed)) == 20
+    # Bytes whose last letter is X, which only a strip of "=" leaves alone.
+    monkeypatch.setattr(twostep.secrets, "token_bytes", lambda n: bytes(n - 1) + b"\x17")
+    assert twostep.new_seed() == "A" * 31 + "X"
+
+
+def test_the_setup_link_names_the_issuer_and_account_and_the_codes_shape():
+    # The otpauth URI an authenticator app reads: label "issuer:account", the issuer again,
+    # six digits, 30-second steps.
+    assert twostep.uri("ABCD", "jane@home.lan", "MoolaKata") == (
+        "otpauth://totp/MoolaKata%3Ajane%40home.lan?secret=ABCD&issuer=MoolaKata&digits=6&period=30"
+    )
+
+
+def test_the_qr_code_is_dark_on_white_at_medium_correction_with_a_quiet_zone():
+    # Dark on white whatever the theme; medium error correction, which needs version 7 (45
+    # modules) for this 107-character link where low fits version 6; a quiet zone of 4 modules
+    # each side; 4 pixels a module.
+    text = twostep.uri("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "jane", "MoolaKata")
+    assert len(text) == 107
+    head, svg = twostep.qr_image(text).split(",", 1)
+    assert head.startswith("data:image/svg+xml")
+    svg = urllib.parse.unquote(svg)
+    size = (45 + 2 * 4) * 4
+    assert f"width='{size}' height='{size}'" in svg
+    assert "fill='#fff' d='M0 0h53v53h-53z'" in svg, "a white square under the whole code"
+    assert "stroke='#000'" in svg, "black modules"
+
+
+def test_recovery_codes_show_four_groups_of_four_and_keep_hashes_of_their_letters(server, frozen):
+    # S10.1.6.2: a code is typed in any case, with or without its dashes or spaces; what is kept
+    # is the hash of its letters in lower case, so codes already given keep working.
+    jane = make_user(server, "jane")
+    _, codes = turn_on(sign_in(server, "jane"))
+    letters = "[" + twostep.CODE_ALPHABET + "]{4}"
+    assert all(re.fullmatch(f"{letters}(-{letters}){{3}}", c) for c in codes), codes
+    with server.db.read(unscoped="test") as s:
+        kept = set(s.scalars(select(RecoveryCode.codeHash).where(RecoveryCode.userId == jane.id)))
+    assert kept == {digest(c.replace("-", "")) for c in codes}
+    assert twostep._normal(" Ab2C-d3eF 9 ") == "ab2cd3ef9"
+
+
+def test_a_seed_being_set_up_is_kept_as_set_by_its_user(server, frozen):
+    jane = make_user(server, "jane")
+    assert sign_in(server, "jane").post("/ui/api/profile/two-step").status_code == 200
+    with server.db.read(unscoped="test") as s:
+        [pending] = s.scalars(select(Secret).where(Secret.recordId == jane.id)).all()
+    assert (pending.field, pending.setById) == (twostep.PENDING_SEED, jane.id)
