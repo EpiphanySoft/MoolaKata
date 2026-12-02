@@ -93,6 +93,8 @@ def _refusals():
     tpub = as_version(ZPUB, "043587cf")
     multi = "A multisig descriptor MoolaKata can't read."
     return (
+        (f"wpkh({x}/0/*)#aaaaaaaa", "descriptor-checksum",
+         "The descriptor's checksum doesn't match: check it was copied whole."),
         ("wpkh(é)#aaaaaaaa", "descriptor-invalid", "A character a descriptor can't hold."),
         (f"wpkh({x}/0/*", "descriptor-invalid", "Not a descriptor MoolaKata reads."),
         ("wpkh(0OIl/0/*)", "descriptor-invalid", "A descriptor key MoolaKata can't read."),
@@ -100,6 +102,8 @@ def _refusals():
         (f"wpkh({ZPUB}/0/*)", "descriptor-invalid", "Each descriptor key is an xpub."),
         (f"tr({x}/0/*,{{pk({x}/1/*)}})", "descriptor-unsupported",
          "A taproot descriptor with scripts isn't read yet: its key path only."),
+        (f"sh(wsh(sortedmulti(1,{x}/0/*)))", "descriptor-unsupported",
+         "Of sh() descriptors, only sh(wpkh(…)) is read."),
         (f"wsh(pk({x}/0/*))", "descriptor-unsupported",
          "Of wsh() descriptors, only sortedmulti and multi are read."),
         (f"wsh(multi(3,{x}/0/*,{TR_XPUB}/0/*))", "descriptor-invalid", multi),
@@ -203,3 +207,58 @@ def test_a_wif_private_key_of_every_kind_is_refused_in_words(prefix, suffix, fir
     with pytest.raises(bk.Refused) as e:
         dsc.parse(f"wpkh({wif}/0/*)")
     assert (e.value.code, str(e.value)) == ("private-key", WIF_WORDS)
+
+
+def test_a_descriptor_copied_across_lines_and_spaces_reads_as_written_whole():
+    x = as_xpub(ZPUB)
+    body = f"wpkh({x}/0/*)"
+    broken = f" wpkh(\n{x[:50]}\n  {x[50:]}/0/*)\t#{dsc.checksum(body)}\n"
+    assert dsc.parse(broken) == dsc.parse(body)
+
+
+# S1.6.1.4: a single-key descriptor is one key, its threshold 1 as the wallet lists it, and
+# reads the chains its ending names.
+@pytest.mark.parametrize(
+    ("text", "kind", "chains", "ending"),
+    (
+        ("pkh({x}/0/*)", "pkh", (0,), "/0/*"),
+        ("wpkh({x}/1/*)", "wpkh", (1,), "/1/*"),
+        ("tr({x}/<0;1>/*)", "tr", (0, 1), "/<0;1>/*"),
+        ("sh(wpkh({x}/1/*))", "sh-wpkh", (1,), "/1/*"),
+    ),
+)
+def test_a_single_key_descriptor_is_one_key_of_threshold_one(text, kind, chains, ending):
+    d = dsc.parse(text.format(x=as_xpub(ZPUB)))
+    assert (d.kind, len(d.keys), d.threshold, d.chains, d.ending) == (kind, 1, 1, chains, ending)
+
+
+def test_a_multisig_reads_the_chains_its_keys_ending_names_and_writes_it_back():
+    text = f"wsh(multi(1,{as_xpub(ZPUB)}/1/*,{TR_XPUB}/1/*))"
+    d = dsc.parse(text)
+    assert (d.kind, len(d.keys), d.threshold, d.chains, d.ending) == (
+        "wsh-multi",
+        2,
+        1,
+        (1,),
+        "/1/*",
+    )
+    assert d.body() == text
+
+
+def _distinct_xpubs(n: int) -> list[str]:
+    """n valid xpubs, one key under n chain codes: a multisig's count is what is checked."""
+    raw = bk.b58check_decode(as_xpub(ZPUB))
+    return [bk.b58check_encode(raw[:13] + bytes([i]) * 32 + raw[45:]) for i in range(n)]
+
+
+def test_a_multisig_holds_at_most_15_keys():
+    """S1.6.1.4: of at most 15 keys; 15 is read, 16 refused."""
+    keys = _distinct_xpubs(16)
+    d = dsc.parse(f"wsh(sortedmulti(15,{','.join(k + '/0/*' for k in keys[:15])}))")
+    assert (len(d.keys), d.threshold) == (15, 15)
+    with pytest.raises(bk.Refused) as e:
+        dsc.parse(f"wsh(sortedmulti(1,{','.join(k + '/0/*' for k in keys)}))")
+    assert (e.value.code, str(e.value)) == (
+        "descriptor-invalid",
+        "A multisig descriptor MoolaKata can't read.",
+    )

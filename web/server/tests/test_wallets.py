@@ -81,6 +81,20 @@ def test_secrets_are_recognised(text, what):
     assert keys.secret_kind(text) == what
 
 
+def test_a_bad_key_or_address_is_refused_at_the_field_in_its_own_words():
+    from moolakata.errors import Problem
+    from moolakata.ui import wallets
+
+    with pytest.raises(Problem) as e:
+        wallets.checked("hello", 20)
+    err = e.value.errors[0]
+    assert (err.field, err.code, err.message) == (
+        "walletKeys",
+        "address-invalid",
+        "Not a bitcoin address: check it was copied whole.",
+    )
+
+
 def test_public_data_is_not_mistaken_for_a_secret():
     assert keys.secret_kind(ZPUB) is None
     assert (

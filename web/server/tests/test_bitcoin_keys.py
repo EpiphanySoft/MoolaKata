@@ -57,6 +57,7 @@ NOT_SEGWIT = {
     "version 0 in bech32m": _bech32(0, _groups(bytes(20)), bk.BECH32M),
     "version 1 in bech32": _bech32(1, _groups(bytes(32)), 1),
     "version 0 of 25 bytes": _bech32(0, _groups(bytes(25)), 1),
+    "its padding bits not zeros": _bech32(1, [*_groups(bytes(32))[:-1], 1], bk.BECH32M),
 }
 
 
@@ -201,3 +202,27 @@ def test_a_public_key_never_derives_a_hardened_or_invalid_child(monkeypatch):
     monkeypatch.setattr(bk, "_mul", lambda k, pt=bk.G: (x, bk.P - y))
     with pytest.raises(ValueError, match="invalid child"):
         key.child(0)
+
+
+@pytest.mark.parametrize(
+    ("version", "program", "address"),
+    [  # BIP 350's vectors: a program whose bits don't fill its last character, and one that do
+        (2, "751e76e8199196d454941c45d1b3a323", "bc1zw508d6qejxtdg4y5r3zarvaryvaxxpcs"),
+        (
+            0,
+            "751e76e8199196d454941c45d1b3a323f1433bd6",
+            "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+        ),
+    ],
+    ids=["padded", "whole"],
+)
+def test_a_segwit_program_is_written_and_read_as_bip_350s(version, program, address):
+    assert bk.segwit_encode(version, bytes.fromhex(program)) == address
+    assert bk.segwit_decode(address) == (version, bytes.fromhex(program))
+
+
+def test_the_shortest_base58check_holds_one_byte_and_none_holds_nothing():
+    """Base58Check is a payload and its 4-byte checksum: one byte reads back, four bytes of
+    checksum alone are no string."""
+    assert bk.b58check_decode(bk.b58check_encode(b"\x05")) == b"\x05"
+    assert bk.b58check_decode(bk.b58check_encode(b"")) is None
