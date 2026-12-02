@@ -123,3 +123,32 @@ Doubts:
 1. x__row__mutmut_31 is killed by a key with no recorded setter, a shape the API never makes for a PriceSource; if the owner takes the `shape:` line and drops the guards, the test's `None` setter case goes with them.
 2. The source order (`order_by(PriceSource.createdAt)`) isn't written in S4.2.3; the test pins "in the order added", which `for_class`'s "oldest first" tie-break also follows. Worth a line in S4.2.3 if the owner agrees.
 3. prove.py finds a new run with `gh run list --branch`, which misses runs on MojoKata; listing without `--branch` and matching `headBranch` would spare the retry.
+
+## Batch 35
+
+37 survivors in `moolakata/ui/prices.py` `_add` (33) and `_source_admin` (4).
+
+Files: `web/server/tests/test_prices.py`: helper `_refusals` (a save's refusals as field, code, message) and new tests `test_add_a_source_is_refused_at_its_name_unless_shipped_and_not_already_added` (S4.2.3, S17.7; the dev-only stub on a server that isn't dev: 422 `source-unknown` at `name`; Tiingo twice: 409 `source-added` at `name`, "Tiingo is already added."; removed, it is added again), `test_a_new_source_comes_after_every_live_one_for_each_class_it_serves` (S4.2.3; live places for equity 1, 3, 2 written in that order so the highest is read neither first nor last, a live etf place of 0 and a deleted source's etf 7: Tiingo takes equity 4, etf 1, mutual-fund 1), `test_a_source_added_records_its_admin_and_says_so_to_every_admin` (S4.2.3, S10.8; the row's `createdById`, and a second admin's Activity reads "Ada Admin added the price source tiingo" while a non-admin's has nothing of it), `test_only_an_admin_changes_or_removes_a_source` (a non-admin's change and removal: 403 `admins-only`, "Only admins can do this."). Rows written through the file's `Rows`, users through `make_user`; no stubs.
+
+Counts: killed 35, standing 1, queued 1, bug 0, still left 0 (37).
+
+Killed: x__add__mutmut_7, 8, 9, 13, 14, 15, 16, 17, 18, 19, 28, 29, 30, 36, 37, 38, 39, 54, 58, 73, 78, 84, 85, 86, 90, 91, 92, 93, 94, 95, 96; x__source_admin__mutmut_4, 11, 12, 13.
+
+Also queued for killed ones (note 3):
+
+- x__add__mutmut_58: `shape:` `taken.get(k, 1)` differs only where a live source holds a place below 1 for a class, which only a direct API save can write (the screen never edits `preference`; `_add` always gives 1 or more); the order is the same either way, only the number shown differs. Killed by a stored etf place of 0; places below 1 could be refused at Save with the owner's say.
+
+Standing:
+
+- x__add__mutmut_24 (`PriceSource.deleted == false()` dropped from the already-added check): standing: filter. `_add` runs in the admin's save session, and PriceSource's admin view (`access_views._admin`) keeps live rows only, so a removed source is never read there. Tried on a scratch copy before the proof: survives the re-add test.
+
+Queued:
+
+- x__add__mutmut_48: `remove:` `r.preference or "{}"`: the column is NOT NULL with default `'{}'` and every save writes `exactjson.dumps` of a dict, so it is never empty (R3.11, note 7); as batch 34's x__row__mutmut_52, same fallback.
+
+Proof: MojoKata/MoolaKata:46941433505 (note 10), killed 35, survived 2 (the standing and the queued above). The helper found the run on its first try this time.
+
+Doubts:
+
+1. x__add__mutmut_73 and 78 (`createdById` left None) are killed by reading the stored row: nothing in `src/` or `web/ui/` reads `PriceSource.createdById` today (Settings shows the key's setter, not the source's adder). If the owner thinks an unread column isn't behaviour, they turn into `remove:` (the column) instead.
+2. The order a new source takes isn't spelled out in S4.2.3 ("its order of preference per class"); the test pins "last for each class it serves, first where none serves it", which `_add` does. Worth a line in S4.2.3 with batch 34's doubt 2.
