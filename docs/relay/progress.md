@@ -102,3 +102,36 @@ Doubts:
 
 - mutmut_82/86 pin the person a request's approval makes as added by the approving admin (`Person.ownerId` = `by.id`), as `users.invite` does too; schema.md §7's `mine` ("one added and not yet joined") reads the owner as the person's creator. If a user's own person should have no owner, that is the owner's call and the test changes with it.
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed), all 39 killed there too; the scratch copy is deleted.
+
+## Batch 6
+
+Files: `web/server/tests/test_twostep.py` (a new section at its end, "the parts' own rules, called directly": six tests of `code_at`, `matching_step`, `new_seed`, `uri`, `qr_image` and `_normal`, and two through the profile routes, `test_recovery_codes_show_four_groups_of_four_and_keep_hashes_of_their_letters` and `test_a_seed_being_set_up_is_kept_as_set_by_its_user`; imports of `base64`, `re`, `urllib.parse` and `tokens.digest`). One stub: `test_a_new_seed_is_160_random_bits_in_32_base32_letters` replaces `secrets.token_bytes` (the randomness boundary) with bytes whose seed ends in "X", after checking an unstubbed seed's length.
+
+Counts (34): killed 25, standing 0, queued 9, bug 0, still left 0.
+
+Killed by the proof: `_normal` mutmut_2, 3 (the kept hash is of the code's lower-case letters with nothing between); `code_at` 5, 7 (a seed without its "=" padding decodes); `matching_step` 13 (a code two steps ahead refused); `new_seed` 4, 5 (20 bytes, 32 letters), 6 (a seed ending in "X" kept whole); `uri` 1, 7-12 (the link's label and every query key); `qr_image` 3, 8, 4 (dark modules, a white background), 5, 15 (4 pixels a module), 16 (a quiet zone of 4), 10, 12 (medium correction: version 7 for the 107-character link, where low fits version 6); `_new_codes` 25 (four groups of four, no trailing dash); `begin` 22 (the pending seed set by its user).
+
+Queued:
+
+- `moolakata.auth.twostep.x_code_at__mutmut_21`: equivalent: `struct.pack(">q")` for `">Q"`; a step is never negative (seconds since 1970 over 30) nor past 2**63, so signed and unsigned pack the same bytes.
+- `moolakata.auth.twostep.x_code_at__mutmut_34`: equivalent: `struct.unpack(">i")` for `">I"`; the `& 0x7FFFFFFF` after it keeps the same low 31 bits of a negative int as of the unsigned one.
+- `moolakata.auth.twostep.x_new_seed__mutmut_1`: equivalent: `rstrip(None)`; 20 bytes are exactly 32 base32 letters, so there is no padding or whitespace to strip (the `.rstrip("=")` could be removed).
+- `moolakata.auth.twostep.x_new_seed__mutmut_2`: equivalent: `lstrip("=")`, the same reason.
+- `moolakata.auth.twostep.x_qr_image__mutmut_2`: equivalent: `border=None`; segno's default border for a QR code is 4.
+- `moolakata.auth.twostep.x_qr_image__mutmut_6`: equivalent: `border` left out, the same default.
+- `moolakata.auth.twostep.x_qr_image__mutmut_7`: equivalent: `dark` left out; segno's default dark is "#000".
+- `moolakata.auth.twostep.x_qr_image__mutmut_14`: equivalent: `error="M"`; segno reads the level in any case.
+- `moolakata.auth.twostep.x_qr_image__mutmut_19`: equivalent: `light="#FFF"`; segno writes the colour in lower case, the same SVG.
+
+Also queued, not counted (killed above, by note 3):
+
+- `moolakata.auth.twostep.x_code_at__mutmut_5`, `_7`: shape: `code_at` only ever gets seeds from `new_seed`, 32 letters, which need no padding; killed by a direct test of the rule (a seed without its padding, as setup links carry one, decodes); the padding could go if seeds made elsewhere are never read.
+
+Proof: EpiphanySoft/MoolaKata:46850236158, success: killed 25, survived 9 (the nine queued above). One job over all 34 changes, about 50 minutes.
+
+Doubts:
+
+- `_normal` mutmut_2 and 3 are equivalent through the callers alone (codes are hashed and looked up through the same `_normal`); they are killed by asserting the kept form, the hash of the lower-case letters, which matters to codes already stored when the rule changes.
+- `qr_image`'s medium correction is pinned through the symbol's size (version 7 for a 107-character link, 212 pixels); a longer issuer or account would change the version, so the test builds its own link and asserts its length.
+- The qr_image equivalents restate segno's defaults (`border=4`, `dark="#000"`); the owner may prefer them kept as written (the docstring's "dark on white") rather than removed.
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 25 killed, the 9 queued survived, as the proof showed; the scratch copy is deleted.
