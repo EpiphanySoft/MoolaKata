@@ -278,3 +278,31 @@ Doubts:
 - `x_paired__mutmut_2` (`unscoped=None`) is killed: a session that neither names a user nor a reason refuses `by_key`'s query (`scoping.Unscoped`).
 - `sealed._key`'s label (`_5`, `_9`) is killed by building the box by hand from protocol §4.3 with the label written out, both ways; `seal`/`open_box` round trips alone can't tell, and the browser-made box in `test_app.py` is a browser test, outside the run's fast tests.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
+
+## Batch 13
+
+Files: `web/server/tests/test_connections.py` (tests `test_a_sealed_box_is_at_least_its_key_its_nonce_and_its_tag`, `test_an_ofx_connections_days_are_1_to_90_and_its_settings_refused_all_at_once`, `test_a_blank_number_of_days_is_refused_not_read_as_the_default` (xfail, the bug below), `test_a_connection_is_its_callers_own_only_while_it_is_live`; `test_anyone_can_see_whether_a_connector_is_paired` and `test_a_connection_needs_a_paired_connector` now assert the connector info whole, paired and not). No stubs.
+
+Counts (40): killed 34, standing 0, queued 5, bug 1, still left 0.
+
+Queued:
+
+- `x_open_box__mutmut_10`: equivalent: unread text, `open_box`'s `ValueError` words; the server's `open_box` is called only by tests (the connector has its own copy, `connector/moolakata_connector/sealed.py`, with its own words).
+- `x__check_settings__mutmut_9`: equivalent: `break` for a `days` not given; `days` is the last key of the only shape with a number (`SETTINGS["ofx-direct"]`), so `break` ends the loop where `continue` would.
+- `x__check_settings__mutmut_31`: equivalent: `break` after `days` is refused; same reason.
+- `x__check_settings__mutmut_34`: equivalent: `break` after `days` is kept; same reason.
+- `x__check_settings__mutmut_38`: equivalent: `v not in (None, "XXXX")` for optional text; `""` is a str, so `not isinstance(v, str)` decides alone and the `""` restates it (a `remove:` the owner may prefer).
+
+Bug:
+
+- `x__check_settings__mutmut_8`: bug: `_check_settings` reads a blank `days` (`""`) as not set, so the connector asks for its default 45; R3.11 refuses a blank, never taking it to mean the default (a `days` not given at all stays the default, protocol §6). Test `test_a_blank_number_of_days_is_refused_not_read_as_the_default` (xfail strict). The browser's form sends no `days`, so only an API caller reaches it.
+
+Proof: `EpiphanySoft/MoolaKata:46896655216`, killed 35, survived 5 (exactly the 5 queued; the 35 are the 34 killed and the bug's).
+
+Doubts:
+
+- `x__check_settings__mutmut_119`/`_120` (the problem's own code and words) are killed by a direct test of `_check_settings` (notes item 3): its only callers go through the save, which reads only the refusals (`save.attempt` takes `p.errors` whenever there are any) and answers `save-refused`. remove: the `raise Problem(422, errors[0].code, ...)` restates `errors.refuse_all(errors)`, which could stand in for it.
+- `x__mine__mutmut_6`/`_7` (the owner check) are the standing access-check kind, tested in an unscoped session, so counted killed: every caller (`put_credential`, the save's `editable`) reads in the caller's own scope, where `Connection` is per-user (schema.md §7) and another's row is never found.
+- `x__mine__mutmut_12`/`_13` (`state == "removed"`) are killed with a row the test sets to `removed` without deleting it, as batches 10 and 11 did; Remove does both, so for rows code makes the two checks restate each other (shape).
+- The bug's xfail test asserts only `""`; a `days` of `None` (null) is kept as not set, since the key left out reads the same and protocol §6 gives it the default. The owner may want `null` refused too.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched what I expected: the 5 queued survived, the rest killed.
