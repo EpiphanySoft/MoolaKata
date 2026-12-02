@@ -408,3 +408,27 @@ Doubts:
 - The order tests set `createdAt` and a second `syncAccount` in the test, so that the order made differs from the order inserted and the two accounts read apart.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly the 17 above survived, the rest killed.
 - The proof helper again printed "the run didn't appear" though the run had started (46932659008, on 1edf9b6b); I waited on it with `prove.py ... --run 46932659008`.
+
+## Batch 18
+
+Files: `web/server/tests/test_brokerage.py` (tests `test_a_positions_figures_start_at_its_whole_shares_and_a_leading_cusip_is_its_name`, through `parse` with a statement `FIGURES` of whole shares before a priced figure, a comma quantity with four figures, a CUSIP-named row of whole figures and a fund of its value alone, plus two direct `_figures_start` checks; `test_a_summary_reads_a_labels_first_figure_signed_from_its_first_150_lines`; `test_a_heading_is_a_line_of_60_characters_at_most_with_no_figures`, direct on `_heading`). No stubs.
+
+Counts (27): killed 22, standing 0, queued 5, bug 0, still left 0.
+
+Queued (all in moolakata/importers/brokerage.py):
+
+- `x__figures_start__mutmut_15`: equivalent: `NUMBER.finditer(line)` from the start, not after a leading CUSIP; the CUSIP is 9 letters or digits then spaces, so no number written with a point or a comma can lie before `after`, and the marks are the same.
+- `x__numbers__mutmut_20`: equivalent: `strip("XX()$-XX")`; a raw `NUMBER` matched holds no `X`, so the strip set adds nothing.
+- `x__numbers__mutmut_21`: remove: `.replace("$", "")`; `NUMBER` allows a `$` only in the lead (`\(?-?\$?` before the digits), which `strip("()$-")` already takes off, so no `$` is ever left to replace.
+- `x__numbers__mutmut_22`: remove: same `.replace("$", ...)`; same reason.
+- `x__position__mutmut_1`: equivalent: `group`'s default `"XXXX"`; like `""` it names no cash word, and the one caller (`parse`) always passes `group` (a `remove:` of the default the owner may prefer).
+
+Proof: `EpiphanySoft/MoolaKata:46938355003`, killed 22, survived 5 (exactly the 5 queued).
+
+Doubts:
+
+- `x__heading__mutmut_12`/`_13` (`"XXotherXX"`, `"OTHER"`) are killed only by the direct test of `_heading` (notes item 3): `parse` compares a section only to `"positions"` and `"activity"`, so any other non-None value ends a section the same way. remove/shape: `"other"` could be any marker; the rule pinned is that these headings end the positions or activity.
+- The 150-line summary window and the 60-character heading limit are in no requirement (S1.3.3.8 says "the labelled lines near the top"); pinned at their bounds as the code has them.
+- `_figures`' rule drops a bare whole quantity on a row of fewer than three numbers (a `12 1,200` row reads as value 1,200 and no quantity), as its docstring says; the test pins that with a value-only row, not with a dropped quantity.
+- The first proof helper call again printed "the run didn't appear" though the run had started (46938355003, on aecab295); I waited on it with `prove.py ... --run 46938355003`.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly the 5 above survived, the rest killed.
