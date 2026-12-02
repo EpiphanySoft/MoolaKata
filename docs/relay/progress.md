@@ -200,3 +200,33 @@ Doubts:
 
 - `admin_ids` doesn't require the Admins group be active, as `is_admin` and the AccessAdmin view do (`g.active`); the built-in group can't be switched off (`group-built-in`), so it can't differ today. Not pinned, no survivor asked.
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 35 killed, the 4 above survived, as the proof showed; the scratch copy is deleted.
+
+## Batch 10
+
+Files: `web/server/tests/test_users.py` (a new section at its end, "the first admin and the fields' own refusals, called directly": `test_the_first_admin_is_made_once_an_admin_and_logged_as_their_own_doing` and `test_the_first_admins_refusals_come_at_once_each_at_its_field_with_the_words_shown` (calling `make_first_admin` in an unscoped write on the `store` fixture, which has no users yet, as the welcome's route runs), `test_the_once_published_password_is_refused_only_at_the_welcome`, `test_a_name_is_one_line_of_at_most_80_characters_refused_at_its_field`, `test_a_username_a_user_holds_is_taken_at_its_field_with_the_words_shown`; imports of `passwords`, `FieldError`, `Problem` and `ONE_LINE`). Nothing stubbed. Main merged first (note 8: 11048930).
+
+Counts (38): killed 0, standing 0, queued 3, bug 0, still left 35 (all proof pending, below).
+
+Still left, proof pending (EpiphanySoft/MoolaKata:46897651580, auth.n-2, still running at 10:30 AM after about 2 hours). Every one was killed by the new tests on a scratch copy of the module (note 1; the unchanged copy passed), so each is expected killed:
+
+- `moolakata.auth.users.x_make_first_admin__mutmut_11`, `_26`, `_30`, `_36`, `_44`, `_48`, `_69`, `_86`, `_123`, `_129`, `_131`, `_134`: the two first-admin tests (admin-exists' words; a blank name refused, not read as "XXXX"; 81 characters refused; name-invalid at `displayName` with its words, and the problem's detail the first refusal's; the password changed now; the activity's subject, owner and admins' flag).
+- `moolakata.auth.users.x__setup_problems__mutmut_6`, `_12`, `_16`, `_18`, `_23`: the refusals test (sex-invalid at `sex` with "Female or male."; the password's refusal at `password`).
+- `moolakata.auth.users.x_new_password__mutmut_1`: the once-published password test (`setup` is False unless the welcome says so).
+- `moolakata.auth.users.x__email_problems__mutmut_20`: the refusals test ("Enter an email address.").
+- `moolakata.auth.users.x__username_problems__mutmut_8`, `_9`, `_15`, `_16`, `_17`, `_18`, `_19`: the username test (username-taken's code and words).
+- `moolakata.auth.users.x__name_problems__mutmut_9`, `_13`, `_19`, `_20`, `_21`, `_24`, `_25`, `_29`, `_30`: the name test (80 characters kept; name-invalid's code and words for too long and for a control character).
+
+Queued:
+
+- `moolakata.auth.users.x_new_password__mutmut_2`: equivalent: `db.read(unscoped=None)`; its one read, `settings.get`, marks its own statement unscoped, so a session with no scope reads the same (the session's own reason could be removed).
+- `moolakata.auth.users.x_new_password__mutmut_3`: equivalent: unread text (the `unscoped=` reason).
+- `moolakata.auth.users.x_new_password__mutmut_4`: equivalent: unread text, the same.
+
+Batch 1, re-proved (in the same run, its job auth.n-1, success): `passwords.x_use_fast_hashing_for_tests__mutmut_6`, `_7`, `_10`, `_11` and `passwords.x_problem__mutmut_11`, `_13` killed; `_9` survived (queued in batch 1 as an equivalent). Batch 1's 7 still-left lines are settled: 6 killed, `_9` the queued equivalent; its counts are the coordinator's to restate (its entry lists `_9` both as queued and among the 7).
+
+Proof: EpiphanySoft/MoolaKata:46897651580, not finished: auth.n-1 (7 changes) success, 6 killed, 1 survived (above); auth.n-2 (batch 10's 38 changes) still running at 10:30 AM, left for the next batch's dispatch to cancel, as the coordinator asked.
+
+Doubts:
+
+- `new_password` mutmut_1 is killed by pinning that the once-published password ("moolakata-setup") is a password like any other outside the welcome (S13.7.3's rule alone). S10.1.2 says no password is published; whether a user should be refused it everywhere is the owner's call, and the test changes with it.
+- auth.n-2's slowness is users.py's test map: `_name_problems`, `_email_problems` and `make_first_admin` are reached by nearly every test that builds the `server` fixture or makes a user, so text changes no catcher fails first run much of the suite.
