@@ -300,3 +300,65 @@ Doubts:
   check finds one cut short. Each is needed for its own case.
 - Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
   linked), deleted after.
+
+## Batch 7
+
+Files: `web/server/tests/test_bitcoin_sources.py`.
+
+Counts (29): killed 21, standing 0, queued 8, bug 0, still left 0.
+
+Killed: `xǁConfigǁhosts__mutmut_16` (S13.5: a public explorer or any subdomain of one, in any
+case, is no named host; `mymempool.space` is another host, named); `xǁEsploraǁ__init____mutmut_2`,
+`_3`, `_4` (an explorer's address is asked without its trailing slashes, one or two, and keeps a
+path's last letter, `…/BOX/`); `xǁEsploraǁ_get__mutmut_9`, `_10` (an answer of 400 is refused in
+its words: a row in the explorer-failure test); `_16`, `_18` (an answer without a content type is
+read as text); `x__esplora_tx__mutmut_1` (read without the tip, a transaction's depth isn't
+known); `_16` (a transaction is dated only when confirmed with its block's time: unconfirmed with
+a time, or confirmed without one, has no date); `_44`, `_46`, `_69`, `_71` (a transaction listed
+without inputs or outputs touches nothing); `_92` (a transaction paid from the addresses has the
+explorer's fee, 0 when it is 0); `x__varint__mutmut_14`–`_17` (each Bitcoin varint form, 0xFC,
+0xFD, 0xFE, 0xFF, reads its count and leaves what follows); `x_parse_tx__mutmut_24` (a spend of an
+output past the first is read by its little-endian index, through an Electrum history);
+`xǁElectrumǁ__init____mutmut_3` (the existing no-host test now asserts the whole refusal, and the
+node's too).
+
+Queued:
+
+- `moolakata.bitcoin.sources.xǁEsploraǁ_get__mutmut_20`: equivalent: httpx's headers are read
+  without regard to case, so `CONTENT-TYPE` finds `content-type`.
+- `moolakata.bitcoin.sources.xǁEsploraǁ_get__mutmut_21`: equivalent: a default of `"XXXX"` holds
+  no `json`, as `""` doesn't.
+- `moolakata.bitcoin.sources.xǁEsploraǁ_get__mutmut_23`: equivalent: every number an Esplora
+  answer carries (sats, fees, heights) is an integer read through `int()`, which gives the same
+  from a float as from a Decimal below 2^53, past any amount of bitcoin (2.1e15 sats).
+- `moolakata.bitcoin.sources.xǁEsploraǁ_get__mutmut_25`: equivalent: as `_23`.
+- `moolakata.bitcoin.sources.x__esplora_tx__mutmut_41`: equivalent: `paid` is read only for its
+  truth, and None is false as False is.
+- `moolakata.bitcoin.sources.xǁElectrumǁ__init____mutmut_12`: equivalent: request ids are only
+  matched to their own answers on a connection of its own; numbering from 2 rather than 1
+  changes no answer.
+- `moolakata.bitcoin.sources.xǁElectrumǁ__init____mutmut_14`: equivalent: `seen` is read only in
+  `test()` behind `cfg.tls`, and `_connect` sets it under TLS before then; `""` is false as None
+  is.
+- `moolakata.bitcoin.sources.xǁElectrumǁ__init____mutmut_15`: equivalent: `testing` is read only
+  for its truth (`not self.testing`), and None is false as False is.
+
+Proof: `dongryphon/MoolaKata:46848378953`, killed 21, survived 8 (the eight queued).
+
+Doubts:
+
+- `_esplora_tx`'s `tip = 0` default (`_1`) is killed by a direct call, but its one caller,
+  `history`, always passes the tip. For the owner: remove: the default is never used.
+- `_16`, `_44`–`_71` are killed through `history` with answers Esplora doesn't send (a status
+  with a time but not confirmed, or confirmed without a time; a transaction without `vin` or
+  `vout`). For the owner: shape: the guards are kept against a malformed answer, their rule
+  pinned.
+- `_varint`'s 0xFE and 0xFF forms (`_14`–`_17`) are killed by a direct test of the varint, but
+  `parse_tx` reads varints only for input and output counts and script lengths, which consensus
+  keeps under 65,536 (scripts at most 10,000 bytes, a block's inputs about 24,000; witness data
+  is never read). For the owner: shape: kept as Bitcoin writes the varint.
+- `parse_float=Decimal` in `Esplora._get` (`_23`, `_25`) could be dropped (remove:) since no
+  Esplora number is a float; queued as an equivalent, unmarked.
+- Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
+  linked), deleted after. No stubs beyond the existing ones (HTTP client and socket, outside
+  boundaries).
