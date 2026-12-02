@@ -87,3 +87,18 @@ Proof: EpiphanySoft/MoolaKata:46843980069, success: killed 36, survived 1 (the o
 Doubts:
 
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed), all 36 killed there too; the scratch copy is deleted.
+
+## Batch 5
+
+Files: `web/server/tests/test_auth_edges.py` (after batch 4's tests: `_deciding` (the first admin, by `accounts.by_login`) and three tests calling `signup.approve` and `signup.reject` directly with batch 3's `_dev` services and batch 1's `_request`: `test_an_approved_request_becomes_a_user_who_is_told_where_to_sign_in`, `test_a_username_taken_since_the_request_is_refused_with_the_words_shown`, `test_a_rejected_request_tells_the_admins_and_the_person_in_the_households_name`; an import of `Person`). Nothing stubbed: the real mailer writes to the test server's mail folder.
+
+Counts (39): killed 39, standing 0, queued 0, bug 0, still left 0.
+
+Killed by the proof: every survivor of `approve` (12, 20, 21: username-taken's words, at no field, 409; 67, 74: the password set now; 82, 86: the user's person added by the approving admin; 107-111, 115-118, 121-123: the activity's actor, subject, owner and admins' flag; 124, 126, 131, 132, 143: the email's subject and its link to sign-in, built from the config, localhost in dev mode) and of `reject` (12-14, 18, 19, 22-24: the activity's actor, admins' flag and detail; 25: the household's name in the email; 43-48: its subject and body).
+
+Proof: EpiphanySoft/MoolaKata:46847014470, success: killed 39, survived 0.
+
+Doubts:
+
+- mutmut_82/86 pin the person a request's approval makes as added by the approving admin (`Person.ownerId` = `by.id`), as `users.invite` does too; schema.md §7's `mine` ("one added and not yet joined") reads the owner as the person's creator. If a user's own person should have no owner, that is the owner's call and the test changes with it.
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed), all 39 killed there too; the scratch copy is deleted.
