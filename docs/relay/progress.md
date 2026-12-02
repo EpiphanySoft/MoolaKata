@@ -174,3 +174,27 @@ Doubts:
 
 1. x__source_create__mutmut_23, 27, 28 could be killed by counting `apply_egress` calls in a save that creates a keyed source (the rule `Ctx.after` states: once per key, S13.8.11.6), but that spies on the module's own function, so they're queued `equivalent:`; the same holds for the "egress" keys in `_source_update`, `_source_delete`, `ui/settings.py` and `ui/wallets.py` should their survivors come up.
 2. The 404 for a source no longer shipped pins "Not found" as the refusal's text: it is the save's refusal at the record (the dialog shows it), the words 70 of the 97 `not-found` refusals in `src/` use.
+
+## Batch 37
+
+36 survivors in `moolakata/ui/prices.py` `_source_update`.
+
+Files: `web/server/tests/test_prices.py`: new tests `test_a_keyed_source_is_on_only_with_its_key_and_the_guard_follows_it_on_and_off` (S4.2.3, S13.5; Tiingo turned on without its key: 422 at `enabled`, `key-needed`, "Tiingo needs its key before it can be enabled."; with its key the guard lets `api.tiingo.com` through once turned on and refuses it again once turned off), `test_a_source_changed_tells_every_admin_who_changed_which_of_its_fields` (S4.2.3, S10.8, R3.8; one change of key, switch and order: a second admin's Activity reads "Ada Admin changed the key, on or off and the order of the price source tiingo" with the actor's id, a non-admin's has nothing of it). `web/server/tests/test_prices_edges.py`: `test_a_sources_key_is_set_with_it_or_after_and_refused_when_it_cant_be_one` also refuses a 7-character key and takes an 8-character one (both bounds now pinned). No stubs.
+
+Counts: killed 29, standing 0, queued 7, bug 0, still left 0 (36).
+
+Killed: x__source_update__mutmut_38, 39, 77, 78, 79, 80, 99, 101, 105, 106, 110, 111, 112, 141, 142, 143, 147, 148, 149, 153, 154, 155, 156, 157, 158, 159, 160, 161, 168.
+
+Queued:
+
+- x__source_update__mutmut_116: `remove:` `src.preference or "{}"`: the column is NOT NULL with default `'{}'` and every save writes `exactjson.dumps` of a dict, so it is never empty (R3.11, note 7); as batch 34's x__row__mutmut_52, 35's x__add__mutmut_48, 36's x__source_current__mutmut_12.
+- x__source_update__mutmut_128, 129: `equivalent:` unread text: the `class-not-served` Problem's own code and words (None for either) are never read: the save (`save._Outcome.attempt`) keeps only a Problem's `errors` when it has any, and answers `save-refused`, "Nothing was saved." (`remove:` too: `refuse_all(errors)` raises the same Problem in one line, if the owner prefers.)
+- x__source_update__mutmut_144: `equivalent:` `src.updatedAt = None`: any flush that writes the row has `mapping._touch` stamp `updatedAt` with the clock and move the version, so on a running clock the record and its version come out the same. Only under a stopped clock (`clock.fix`) at the instant of the last save do they differ: tried there, a key set alone leaves the version at 1 with the code as it is, and moves it to 2 with the change (the change assigns a new value; the code's own `now` is the value already stored, which `_touch` reads as nothing changed).
+- x__source_update__mutmut_162, 166, 167: `equivalent:` the `after` key renamed (None, "XXegressXX", "EGRESS"): it only decides whether a second op asking for the guard's rebuild in the same save runs it again (a create with a key, whose `_source_create` asks under "egress" after this; or a change beside a Settings or wallet change), which then rebuilds the guard twice from the same committed rows to the same hosts. Only a count of `apply_egress` calls tells them apart (spying on the module's own function, note 6). As batch 36's x__source_create__mutmut_23, 27, 28.
+
+Proof: MojoKata/MoolaKata:46962555063 (note 10), killed 29, survived 7 (the 7 queued above). The helper found the run on its first try.
+
+Doubts:
+
+1. x__source_update__mutmut_144: under a stopped clock, a key set alone in the same instant as the source's last save leaves the version unmoved, against the line's own comment ("its version moves with it"). That happens only under `clock.fix` (tests, the mockup), never on a running clock, so I queued it `equivalent:` rather than `bug:`. If the owner wants the comment to hold under a stopped clock too, the fix is in how the line marks the row (and a test with a fixed clock would then kill 144); otherwise no test should pin the stopped-clock result.
+2. x__source_update__mutmut_128, 129: the same unread code and words sit in every op handler that raises `Problem(422, errors[0].code, errors[0].message, errors)` through a save; they will come up the same way in other areas.
