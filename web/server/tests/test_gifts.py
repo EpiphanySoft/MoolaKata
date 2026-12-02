@@ -542,3 +542,86 @@ def test_a_wedding_is_the_persons_own_marriage_while_it_holds(server, jane, admi
     with server.db.read(unscoped="test") as s:
         assert gifts.wedding_of(s, wed) == dt.date(2015, 6, 1)
         assert [gifts.wedding_of(s, p) for p in (divorced, sister, alone)] == [None, None, None]
+
+
+def test_a_persons_dates_in_a_year_each_with_its_kind_count_and_budget(server, jane):
+    """S7.7.1: a person's dates in a year are their birthday, their wedding anniversary from
+    the year after the wedding on, and the plan's own occasions: each with its kind, the
+    birthday's age or the anniversary's count where the year it began is known, and its
+    budget (the birthday's and the wedding's are the plan's). An anniversary with no name
+    is called one; a holiday by its own name."""
+    from decimal import Decimal
+
+    from test_people import me, relate
+
+    from moolakata import gifts
+    from moolakata.gifts import Date
+
+    bob = person(
+        jane,
+        name="Bob Lee",
+        sex="male",
+        birthMonth=10,
+        birthDay=20,
+        birthYear=1980,
+        birthdayBudget="60",
+        weddingBudget="90",
+        occasions=[
+            {"kind": "holiday", "holiday": "christmas", "budget": "40"},
+            {"kind": "anniversary", "month": 3, "day": 14, "year": 2012, "budget": "25"},
+            {"kind": "custom", "name": "First job", "month": 9, "day": 1},
+        ],
+    )
+    relate(jane, me(jane), bob["id"], "spouse", fromDate="2009-11-02")
+    occ = {o["kind"]: o["id"] for o in bob["plan"]["occasions"]}
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    with server.db.read(unscoped="test") as s:
+        x = gifts.plan_by_id(s, jane_id, bob["plan"]["id"])
+        occs = gifts.occasions_of(s, [x.plan.id])[x.plan.id]
+        wedding = x.wedding(s)
+        assert wedding == dt.date(2009, 11, 2)
+        got = {d.key: d for d in gifts.dates_in(x.person, occs, 2026, wedding, x.plan)}
+        assert got == {
+            "birthday": Date(
+                "birthday", "Birthday", dt.date(2026, 10, 20), Decimal(60), "birthday", 46
+            ),
+            "wedding": Date(
+                "wedding",
+                "Wedding anniversary",
+                dt.date(2026, 11, 2),
+                Decimal(90),
+                "anniversary",
+                17,
+            ),
+            "holiday:christmas": Date(
+                "holiday:christmas", "Christmas", dt.date(2026, 12, 25), Decimal(40), "holiday"
+            ),
+            f"occasion:{occ['anniversary']}": Date(
+                f"occasion:{occ['anniversary']}",
+                "Anniversary",
+                dt.date(2026, 3, 14),
+                Decimal(25),
+                "anniversary",
+                14,
+            ),
+            f"occasion:{occ['custom']}": Date(
+                f"occasion:{occ['custom']}", "First job", dt.date(2026, 9, 1), None, "custom"
+            ),
+        }
+        # The wedding's own year has the wedding, not an anniversary of it.
+        keys = {
+            y: {d.key for d in gifts.dates_in(x.person, occs, y, wedding)} for y in (2009, 2010)
+        }
+        assert ("wedding" in keys[2009], "wedding" in keys[2010]) == (False, True)
+
+
+def test_a_plan_with_no_budget_has_none_for_the_year_not_zero(jane):
+    """S7.7.1, R3.11: a plan with no yearly budget and no budget on any of its dates has no
+    budget for the year, which isn't a budget of 0."""
+    person(
+        jane, name="Sam Lee", sex="male", occasions=[{"kind": "holiday", "holiday": "christmas"}]
+    )
+    sp = jane.get("/ui/api/gifts/spending?year=2026").json()
+    assert [(x["person"]["name"], x["spent"], x["budget"]) for x in sp["byPerson"]] == [
+        ("Sam Lee", "0.00", None)
+    ]
