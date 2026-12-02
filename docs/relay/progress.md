@@ -572,5 +572,5 @@ Proof: `EpiphanySoft/MoolaKata:46984169735`, killed 8, survived 1 (exactly the 1
 
 Doubts:
 
-- A row of an instrument whose action names no known word (`Journal` of shares, `Cash in Lieu`, a broker's own word) reads as a cash deposit or withdrawal, and its symbol and quantity are dropped (no security); shares moved by such a row are lost without a word. Pinned only for a row with no quantity; whether such a row should be refused naming its action is the owner's to weigh, not a survivor of this batch.
+- A row of an instrument whose action names no known word (`Journal` of shares, `Cash in Lieu`, a broker's own word) reads as a cash deposit or withdrawal with no security (its quantity is kept on the row, its symbol dropped); shares moved by such a row are lost without a word. Pinned only for a row with no quantity; whether such a row should be refused naming its action is the owner's to weigh, not a survivor of this batch.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly `_4` survived, as the proof shows.
