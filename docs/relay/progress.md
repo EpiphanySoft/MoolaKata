@@ -258,3 +258,23 @@ Doubts:
 - `x_connection_of__mutmut_6` (another connector's Connection) is killed by calling `connection_of` with a transient Connector: no code leaves a live Connection under another connector (`_end` removes them all), so through the routes it can't differ. `_7` (deleted, not removed) and `_12`/`_13` (removed, not deleted) are killed through the routes with rows the test sets (`mark_deleted`, `state = "removed"`), as batches 9 and 10 did; Remove does both, so for rows code makes either check restates the other (shape).
 - `_page`'s 300-character limit is in no document (S18.11.1 names only an https host and port); pinned as the code has it.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
+
+## Batch 12
+
+Files: `web/server/tests/test_connector.py` (test `test_a_paired_only_calls_finder_takes_the_status_key_only_where_its_route_allows`), `web/server/tests/test_connections.py` (test `test_a_sealed_box_is_the_protocols_construction_both_ways`). No stubs.
+
+Counts (37): killed 35, standing 0, queued 2, bug 0, still left 0.
+
+Queued (both in moolakata/connector/routes.py):
+
+- `x_paired__mutmut_3`: equivalent: unread text, the finder's unscoped reason `"XXconnector.routes: findXX"`.
+- `x_paired__mutmut_4`: equivalent: unread text, the finder's unscoped reason upper-cased.
+
+Proof: `EpiphanySoft/MoolaKata:46892157935`, killed 35, survived 2 (exactly the 2 queued).
+
+Doubts:
+
+- `routes.paired` is called only at import (each route's `@gate.route(paired(...))`), so its records' survivors all survived for that reason: the HTTP tests already pinned the refusals, but the finders they reach were made before any change was in force. I killed them by calling the factory in the test, as each route makes it (`paired()`, `paired(status=True)`), with `signing.Caller` built by hand, rather than taking the standing import-time kind (a `# pragma: no mutate` over the factory). The factory can be run in force, so a direct test is a real kill; the owner may prefer the mark instead.
+- `x_paired__mutmut_2` (`unscoped=None`) is killed: a session that neither names a user nor a reason refuses `by_key`'s query (`scoping.Unscoped`).
+- `sealed._key`'s label (`_5`, `_9`) is killed by building the box by hand from protocol §4.3 with the label written out, both ways; `seal`/`open_box` round trips alone can't tell, and the browser-made box in `test_app.py` is a browser test, outside the run's fast tests.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
