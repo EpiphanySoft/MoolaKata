@@ -1,13 +1,16 @@
 """Where a wallet's history comes from (requirements S1.6.2): each source's answers, and each
 failure as the wallet's own reported one, which never names an address."""
 
+import hashlib
 import io
+import ssl
 
 import pytest
 from test_wallets import (
     CHANGE,
     ELECTRUM_GOT,
     FIRST,
+    NOTICE,
     SECOND,
     ZPUB,
     Wire,
@@ -228,7 +231,8 @@ class Guard:
     """The egress guard's answer for the node: its address, as checked."""
 
     def check(self, host, port, use=None):
-        assert use == "bitcoin"
+        # Asked of the host and port an admin named, for the bitcoin client (S13.5).
+        assert (host, port, use) == ("node.lan", 50001, "bitcoin")
         return "192.168.1.20"
 
 
@@ -236,13 +240,14 @@ def _connected(monkeypatch, answer=None, **cfg):
     wires = []
 
     def connect(address, timeout):
-        assert address == ("192.168.1.20", 50001)
+        # To the address the guard checked; a server that never answers is given up on.
+        assert (address, timeout) == (("192.168.1.20", 50001), 20)
         wires.append(Wire(answer or _electrum_answers()))
         return wires[-1]
 
     monkeypatch.setattr(sources.socket, "create_connection", connect)
-    config = sources.Config(kind="electrum", host="node.lan", port=50001, tls=False, **cfg)
-    return sources.Electrum(config, Guard()), wires
+    named = {"kind": "electrum", "host": "node.lan", "port": 50001, "tls": False}
+    return sources.Electrum(sources.Config(**(named | cfg)), Guard()), wires
 
 
 def test_an_electrum_server_without_tls_is_read_and_tested_on_connections_of_their_own(
@@ -261,6 +266,103 @@ def test_an_electrum_servers_version_may_be_one_string(monkeypatch):
         monkeypatch, lambda m, *p: "ElectrumX 1.16" if m == "server.version" else answer(m, *p)
     )
     assert e.test() == "ElectrumX 1.16 answered: block 900,105"
+
+
+def test_a_connection_opens_naming_moolakata_and_the_protocol_version_it_speaks(monkeypatch):
+    # The Electrum protocol's handshake: the client's name, and version 1.4, whose methods
+    # (a script hash's history, the tip's subscription) are the ones read.
+    answer, asked = _electrum_answers(), []
+
+    def recorded(method, *params):
+        asked.append((method, *params))
+        return answer(method, *params)
+
+    e, _ = _connected(monkeypatch, recorded)
+    e.history([FIRST])
+    assert asked[0] == ("server.version", "MoolaKata", "1.4")
+
+
+CERT = b"0\x82 the node's own certificate"  # its DER bytes: only their SHA-256 is read
+CERT_SHA = hashlib.sha256(CERT).hexdigest()
+
+
+def _over_tls(monkeypatch, **cfg):
+    """An Electrum server over TLS presenting CERT; `wrapped` holds how each connection was
+    wrapped. The handshake is the ssl module's, stood in for here; the context is a real one."""
+    wrapped = []
+
+    class Context(ssl.SSLContext):
+        def wrap_socket(self, sock, server_hostname=None, **kw):
+            wrapped.append((self.check_hostname, self.verify_mode, server_hostname))
+            sock.getpeercert = lambda binary_form=False: CERT if binary_form else {}
+            return sock
+
+    monkeypatch.setattr(ssl, "create_default_context", lambda: Context(ssl.PROTOCOL_TLS_CLIENT))
+    e, wires = _connected(monkeypatch, tls=True, **cfg)
+    return e, wires, wrapped
+
+
+@pytest.mark.parametrize(
+    "confirmed, words",
+    [
+        (None, "Confirm the Electrum server's certificate in Settings › Bitcoin first."),
+        (
+            "00" * 32,
+            "The Electrum server's certificate isn't the one trusted: an admin confirms it in "
+            "Settings › Bitcoin.",
+        ),
+    ],
+    ids=["none confirmed", "another confirmed"],
+)
+def test_an_electrum_server_without_its_confirmed_certificate_is_never_read(
+    monkeypatch, confirmed, words
+):
+    # S1.6.2.4: until an admin confirms the certificate it shows, the server is never read; the
+    # refusal carries that certificate's fingerprint, for an admin to confirm.
+    e, wires, _ = _over_tls(monkeypatch, certSha256=confirmed)
+    with pytest.raises(sources.CertificateChanged) as refused:
+        e.history([FIRST])
+    assert (str(refused.value), refused.value.sha256) == (words, CERT_SHA)
+    assert wires[0].closed and wires[0].asked == []
+
+
+def test_an_electrum_server_presenting_its_confirmed_certificate_is_read(monkeypatch):
+    # S1.6.2.4: Electrum servers mostly sign their own certificate, so the fingerprint an admin
+    # confirmed is what is checked (in either case), not a chain or the name; the host's name
+    # still goes in the handshake, for a server that answers to several.
+    e, _, wrapped = _over_tls(monkeypatch, certSha256=CERT_SHA.upper())
+    assert _got(e.history([FIRST, SECOND, CHANGE])) == ELECTRUM_GOT
+    assert wrapped == [(False, ssl.CERT_NONE, "node.lan")]
+    assert e.test() == f"Fulcrum 1.11 answered: block 900,105 · certificate SHA-256 {CERT_SHA}"
+
+
+def test_lines_that_arrive_in_one_read_are_taken_one_at_a_time():
+    # Notices the server pushes and the answer behind them often come in one read (S1.6.2.3):
+    # each line is taken alone, the rest kept for the next.
+    wire = Wire(_electrum_answers(), lambda req: [NOTICE, NOTICE])
+    assert _got(_electrum(wire).history([FIRST, SECOND, CHANGE])) == ELECTRUM_GOT
+
+
+class Once:
+    """A connection that gives `data` in one read, then nothing."""
+
+    def __init__(self, data: bytes):
+        self.data = data
+
+    def recv(self, n):
+        data, self.data = self.data, b""
+        return data
+
+
+@pytest.mark.parametrize("size", [32, 33])
+def test_an_electrum_answer_up_to_the_size_allowed_is_read_and_no_larger(monkeypatch, size):
+    monkeypatch.setattr(net, "MAX_RESPONSE", 32)
+    e = _electrum(Once(b"x" * (size - 1) + b"\n"))
+    if size == 32:
+        assert e._line() == b"x" * 31
+    else:
+        with pytest.raises(sources.SourceError, match=r"^The Electrum server's answer is larger"):
+            e._line()
 
 
 def test_an_unconfirmed_or_coinbase_transaction_is_read_from_the_server(monkeypatch):
