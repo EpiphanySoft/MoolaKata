@@ -473,3 +473,53 @@ Doubts:
 - Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
   linked), deleted after; the local tries matched the proof exactly. No stubs beyond the
   existing ones (the socket and the server's answers, outside boundaries).
+
+## Batch 10
+
+Files: `web/server/tests/test_bitcoin_sources.py`, `web/server/tests/test_wallets.py`.
+
+Counts (26): killed 21, standing 0, queued 5, bug 0, still left 0.
+
+Killed: `xǁBitcoinNodeǁ__init____mutmut_3` (already pinned by batch 7's whole-refusal test of a
+node with no host); `_7`, `_9`, `_10` (a node over TLS is asked at its `https://` address, which
+its failure names); `_16`–`_19` (the RPC user and password are sent as Basic auth, a blank one
+blank, never as `None`: both set, both blank, password blank); `xǁBitcoinNodeǁcall__mutmut_7`–`_13`
+(each request is JSON-RPC 1.0, exactly `jsonrpc` "1.0", `id` "mk", `method`, `params`);
+`call__mutmut_25` (a node that can't be reached names the error's kind, `(ConnectError)`: the
+existing row now asserts the whole words); `x_descriptors__mutmut_24`, `_25`, `_36` (an xpub,
+ypub or zpub is given as its script's descriptor, pkh, sh(wpkh) or wpkh, of both chains, ranged
+to 0 when nothing is derived yet); `xǁStubǁtest__mutmut_1`, `_2` (dev mode's Settings › Bitcoin
+Test shows the stub's answer whole: the existing settings test now asserts it exactly).
+
+Queued:
+
+- `moolakata.bitcoin.sources.xǁBitcoinNodeǁ__init____mutmut_30`: equivalent: HTTP header names
+  are read without regard to case (httpx's headers and RFC 9110), so `authorization` is
+  `Authorization`.
+- `moolakata.bitcoin.sources.xǁBitcoinNodeǁ__init____mutmut_31`: equivalent: `AUTHORIZATION`, as
+  `_30`.
+- `moolakata.bitcoin.sources.xǁBitcoinNodeǁcall__mutmut_34`: equivalent: each amount is rounded
+  to sats at once (`round(amount * SAT)`), and a float's error there stays under half a satoshi
+  up to 21 million BTC (relative error at most about 2^-52, times 2.1e15 sats is under 0.47;
+  checked over 2 million random amounts), so a float reads the same sats as a Decimal.
+- `moolakata.bitcoin.sources.xǁBitcoinNodeǁcall__mutmut_36`: equivalent: as `_34`.
+- `moolakata.bitcoin.sources.x_descriptors__mutmut_19`: equivalent: `bytes.fromhex` reads hex
+  digits in either case.
+
+Proof: `dongryphon/MoolaKata:46858432774`, killed 21, survived 5 (the five queued).
+
+Doubts:
+
+- `parse_float=Decimal` in `BitcoinNode.call` (`_34`, `_36`) carries a comment citing S14.3 ("a
+  float would lose a satoshi"), which the rounding to sats makes untrue here; as batch 7's
+  Esplora `_get`, it could be dropped (remove:) or kept as a guard. Queued as equivalents,
+  unmarked.
+- The request's `id` value "mk" (`_12`, `_13`) is pinned with the whole body, as batch 9 pinned
+  Electrum's; nothing reads the answer's id, so through a real node only the `jsonrpc` version
+  matters (Bitcoin Core refuses any version but "1.0" and "2.0").
+- The blank-user and blank-password cases (`_17`, `_19`) are reachable: the RPC user is optional
+  in Settings and a new host clears the password (S16.7); a node refuses either way, so the rule
+  pinned is what is sent, not what the node answers.
+- `_node` in `test_bitcoin_sources.py` now takes config fields, and `Http` records each posted
+  body; no new stubs. Local tries used a scratch copy of the package (with `web/VERSION`,
+  `web/ui` and `docs` linked), deleted after; they matched the proof exactly.
