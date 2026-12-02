@@ -465,6 +465,12 @@ def test_a_header_notice_mid_read_is_never_taken_for_an_answer():
     [
         (lambda req, res: res | {"id": req["id"] + 7}, "answered another request"),
         (lambda req, res: res | {"id": None}, "answered another request"),
+        # Only a line without an id is a notice: one with an id answers a request, naming a
+        # method or not.
+        (
+            lambda req, res: res | {"id": req["id"] + 7, "method": "blockchain.headers.subscribe"},
+            "answered another request",
+        ),
         (lambda req, res: [res], "couldn't be read"),
         (lambda req, res: b"{not json", "couldn't be read"),
         (lambda req, res: res | {"result": None}, "isn't what was asked"),

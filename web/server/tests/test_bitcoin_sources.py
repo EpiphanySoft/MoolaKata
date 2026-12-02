@@ -1,8 +1,10 @@
 """Where a wallet's history comes from (requirements S1.6.2): each source's answers, and each
 failure as the wallet's own reported one, which never names an address."""
 
+import datetime as dt
 import hashlib
 import io
+import json
 import ssl
 
 import pytest
@@ -424,6 +426,157 @@ def test_a_spend_of_an_output_past_the_first_is_read_by_its_index(monkeypatch):
     e, _ = _connected(monkeypatch, answer)
     got = {t.txid: (t.net, t.fee) for t in e.history([FIRST])}
     assert got == {"ab" * 32: (50_000, 0), "cd" * 32: (-50_000, 10_000)}
+
+
+# Bitcoin's first block's header, 80 bytes: its time, little-endian at bytes 68 to 72, is
+# 2009-01-03 18:15:05 UTC, and its bits, never zero, follow at 72 to 76.
+GENESIS = (
+    "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b2"
+    "7ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a29ab5f49ffff001d1dac2b7c"
+)
+OTHER = keys.script_of("3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy")  # an address of someone else's
+
+
+def _server(hist: dict[str, list[tuple[str, int]]], raws: dict[str, bytes], asked: list):
+    """An Electrum server's answers: each address's history as (txid, height), the raw
+    transactions, GENESIS as every block's header, the tip at 10; `asked` gets each request."""
+    by_hash = {
+        hashlib.sha256(keys.script_of(a)).digest()[::-1].hex(): [
+            {"tx_hash": t, "height": h} for t, h in v
+        ]
+        for a, v in hist.items()
+    }
+
+    def answer(method, *params):
+        asked.append((method, *params))
+        if method == "server.version":
+            return ["Fulcrum 1.11", "1.4"]
+        if method == "blockchain.scripthash.get_history":
+            return by_hash.get(params[0], [])
+        if method == "blockchain.headers.subscribe":
+            return {"height": 10, "hex": GENESIS}
+        if method == "blockchain.block.header":
+            return GENESIS
+        assert method == "blockchain.transaction.get"
+        return raws[params[0]].hex()
+
+    return answer
+
+
+def test_a_transaction_is_dated_by_its_blocks_header_asked_once_and_none_while_unconfirmed(
+    monkeypatch,
+):
+    # A block's time is its header's, read little-endian at bytes 68 to 72, and its depth
+    # counts from the tip. Each block's header is asked once; none is asked for a transaction
+    # in no block yet (height 0, or -1 while it spends another unconfirmed one).
+    fund = _raw([("11" * 32, 0)], [(keys.script_of(FIRST), 1_000)])
+    raws = dict.fromkeys(("a1" * 32, "a2" * 32, "a3" * 32, "a4" * 32), fund)
+    raws["11" * 32] = _raw([("22" * 32, 0)], [(OTHER, 5_000)])
+    hist = {FIRST: [("a1" * 32, 1), ("a2" * 32, 1), ("a3" * 32, 0), ("a4" * 32, -1)]}
+    asked = []
+    e, _ = _connected(monkeypatch, _server(hist, raws, asked))
+    got = {t.txid: (t.confirmedAt, t.confirmations) for t in e.history([FIRST])}
+    genesis = dt.datetime(2009, 1, 3, 18, 15, 5, tzinfo=dt.UTC)
+    assert got == {
+        "a1" * 32: (genesis, 10),
+        "a2" * 32: (genesis, 10),
+        "a3" * 32: (None, None),
+        "a4" * 32: (None, None),
+    }
+    assert [p for m, *p in asked if m == "blockchain.block.header"] == [[1]]
+
+
+def test_a_wallet_without_transactions_is_read_without_asking_the_tip(monkeypatch):
+    # The tip only gives a transaction its depth: a wallet with none asks for its histories alone.
+    asked = []
+    e, _ = _connected(monkeypatch, _server({}, {}, asked))
+    assert e.history([FIRST, CHANGE]) == []
+    assert [m for m, *_ in asked] == ["server.version"] + ["blockchain.scripthash.get_history"] * 2
+
+
+def test_a_spend_from_several_inputs_has_the_whole_fee_and_each_address_it_touched(monkeypatch):
+    # The fee is what every input put in, others' too, less what the outputs took (the wallet's
+    # share of it is sync's to take, S1.6.2.6); an address is touched by an input spending
+    # from it as by an output paying it.
+    first, second, change = (keys.script_of(a) for a in (FIRST, SECOND, CHANGE))
+    raws = {
+        "11" * 32: _raw([("22" * 32, 0)], [(OTHER, 5_000)]),
+        "a1" * 32: _raw([("11" * 32, 0)], [(first, 30_000)]),
+        "a2" * 32: _raw([("11" * 32, 0)], [(OTHER, 7), (second, 25_000)]),
+        "a3" * 32: _raw([("11" * 32, 0)], [(OTHER, 10_000)]),
+        "b1" * 32: _raw(
+            [("a1" * 32, 0), ("a2" * 32, 1), ("a3" * 32, 0)], [(OTHER, 60_000), (change, 4_000)]
+        ),
+    }
+    hist = {
+        FIRST: [("a1" * 32, 0), ("b1" * 32, 0)],
+        SECOND: [("a2" * 32, 0), ("b1" * 32, 0)],
+        CHANGE: [("b1" * 32, 0)],
+    }
+    e, _ = _connected(monkeypatch, _server(hist, raws, []))
+    got = {t.txid: (t.net, t.fee, t.addresses) for t in e.history([FIRST, SECOND, CHANGE])}
+    assert got == {
+        "a1" * 32: (30_000, 0, {FIRST}),
+        "a2" * 32: (25_000, 0, {SECOND}),
+        "b1" * 32: (-51_000, 1_000, {FIRST, SECOND, CHANGE}),
+    }
+
+
+@pytest.mark.parametrize(
+    "method, wrong",
+    [
+        ("blockchain.scripthash.get_history", {"tx_hash": "ab" * 32, "height": 900_000}),
+        ("blockchain.headers.subscribe", [900_105]),
+        ("blockchain.block.header", 900_000),
+    ],
+)
+def test_an_electrum_answer_of_another_kind_than_asked_is_refused_naming_its_request(
+    monkeypatch, method, wrong
+):
+    answer = _electrum_answers()
+    e, _ = _connected(monkeypatch, lambda m, *p: wrong if m == method else answer(m, *p))
+    with pytest.raises(sources.SourceError) as got:
+        e.history([FIRST])
+    assert str(got.value) == f"The Electrum server's answer to {method} isn't what was asked."
+
+
+class Recorded(Wire):
+    """A Wire that keeps each request as it was sent."""
+
+    def __init__(self, answer, **kw):
+        super().__init__(answer, **kw)
+        self.requests: list[dict] = []
+
+    def sendall(self, data: bytes):
+        self.requests.append(json.loads(data))
+        super().sendall(data)
+
+
+def test_each_request_is_json_rpc_2_with_an_id_of_its_own():
+    # Electrum servers speak JSON-RPC 2.0, and an answer is matched to its request by its id
+    # (S1.6.2.3), so no two requests share one.
+    wire = Recorded(_electrum_answers())
+    _electrum(wire).history([FIRST, SECOND, CHANGE])
+    assert {tuple(r) for r in wire.requests} == {("jsonrpc", "id", "method", "params")}
+    assert {r["jsonrpc"] for r in wire.requests} == {"2.0"}
+    ids = [r["id"] for r in wire.requests]
+    assert len(ids) > 1 and len(set(ids)) == len(ids)
+
+
+def test_a_raw_transaction_is_asked_for_as_hex():
+    # blockchain.transaction.get gives the transaction's hex unless `verbose` is true, and an
+    # Electrum server refuses a `verbose` that isn't a boolean.
+    def as_a_server(req, res):
+        if req["method"] != "blockchain.transaction.get":
+            return res
+        verbose = (req["params"] + [False])[1]
+        if not isinstance(verbose, bool):
+            error = {"code": 1, "message": '"verbose" must be a boolean'}
+            return {"jsonrpc": "2.0", "id": req["id"], "error": error}
+        return res | {"result": {"hex": res["result"]}} if verbose else res
+
+    wire = Wire(_electrum_answers(), reply=as_a_server)
+    assert _got(_electrum(wire).history([FIRST, SECOND, CHANGE])) == ELECTRUM_GOT
 
 
 @pytest.mark.parametrize(
