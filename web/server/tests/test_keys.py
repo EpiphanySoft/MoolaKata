@@ -457,6 +457,70 @@ def test_each_copy_is_described_by_how_it_opens():
     ]
 
 
+def _parsed(*argv: str):
+    from moolakata.main import parser
+
+    return parser().parse_args(["keys", *argv])
+
+
+def test_each_keys_command_runs_its_own_function_and_keys_alone_is_refused():
+    """The command line reaches each `keys` command by its name; a bare `keys` names no
+    command, so it is refused rather than run as some default."""
+    for name, func in (
+        ("fingerprint", cli._fingerprint_cmd),
+        ("verify", cli._verify_cmd),
+        ("reencrypt", cli._reencrypt_cmd),
+        ("unlock", cli._unlock_cmd),
+        ("break-glass", cli._break_glass_cmd),
+    ):
+        assert _parsed(name).func is func, name
+    with pytest.raises(SystemExit) as refused:
+        _parsed()
+    assert refused.value.code == 2
+
+
+def test_keys_reencrypt_takes_at_most_one_answer_for_every_copy():
+    """`--reencrypt-all`, `--delete-old` and `--leave-all` (S15.7.2) are switches taking no
+    value, one at most; none given asks each copy, so each is then off."""
+    flags = ("reencrypt_all", "delete_old", "leave_all")
+    none = _parsed("reencrypt")
+    assert {f: getattr(none, f) for f in flags} == dict.fromkeys(flags, False)
+    for given in flags:
+        args = _parsed("reencrypt", "--" + given.replace("_", "-"))
+        assert {f: getattr(args, f) for f in flags} == {f: f == given for f in flags}
+    with pytest.raises(SystemExit):
+        _parsed("reencrypt", "--delete-old", "--leave-all")
+
+
+def test_keys_help_says_what_each_command_and_switch_does(capsys):
+    """The host's operator learns the `keys` commands (S15) from `--help`: each command and
+    each of reencrypt's switches is listed with what it does."""
+    from moolakata.main import parser
+
+    def shown(*argv: str) -> str:
+        with pytest.raises(SystemExit):
+            parser().parse_args([*argv, "--help"])
+        return " ".join(capsys.readouterr().out.split())  # as one line, however it wraps
+
+    assert "keys the master key: its recovery phrase and the keyring (S15)" in shown()
+    listed = shown("keys")
+    for line in (
+        "fingerprint print the fingerprint of the key in use",
+        "verify check a typed phrase against the keyring",
+        "reencrypt a new data key for everything, with the server stopped (S15.7.2)",
+        "unlock unlock the server running on this host",
+        "break-glass a code to rotate a lost phrase in Settings › Key Storage (the running server)",
+    ):
+        assert line in listed
+    switches = shown("keys", "reencrypt")
+    for line in (
+        "--reencrypt-all re-encrypt every copy on the host",
+        "--delete-old delete every copy on the host",
+        "--leave-all leave every copy as it is",
+    ):
+        assert line in switches
+
+
 # ---------- the keyring, the phrase and the welcome's offers at their edges (S15.4) ----------
 
 
