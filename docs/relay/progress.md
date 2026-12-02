@@ -557,3 +557,20 @@ Doubts:
 ## Batch 22 follow-up
 
 A blank amount on a bank row reading as a $0 withdrawal is a **bug**: `bug:` a CSV row of an account's cash (a bank file, no symbol column) whose amount cell is blank, past a short row's end, or whose debit and credit are both blank, is read as a $0 transaction of kind `withdrawal`. R3.11: a blank is never taken to mean none or the default, and is refused; the owner's ruling (notes item 11) keeps a **written** 0.00 as a $0 transaction, which a blank is not. S1.3.2 reads a bank row's kind from its amount's sign (a deposit above 0, a withdrawal otherwise), and a blank has no sign, so the `withdrawal` is invented. Right: the file is refused naming the row (`Row n: ...`), as an amount that doesn't read already is; passing the row over, as a row without a date is, is the owner's alternative (a bank's dated balance-only line, *Beginning balance*, would then read without refusing the file). Not a bug for an instrument's row: an option's end (`Assigned`, `Expired`, `Exercised`, S3.2.1) and shares or coins moved write no amount and move no cash (S1.3.2), so `test_csv_option_rows_are_contracts`' blank `Assigned` stays right; a blank buy's or sale's amount may want the same refusal (not pinned). Test: `test_a_bank_row_without_an_amount_is_refused_naming_it` in `web/server/tests/test_importers.py` (three files: blank, missing, debit and credit blank), `xfail(strict=True, reason="mutation bug: ...")`, each failing today on the $0 withdrawal. The fix also changes `test_a_bank_csvs_rows_are_read_whole` (batch 22), which pins the `Pending` (blank) and `Short` (missing) rows as $0 withdrawals: those two rows go to the new test's side, and whatever mutants they killed there need the fix's own check.
+
+## Batch 24
+
+Files: `web/server/tests/test_importers.py` (test `test_a_trade_rows_action_that_names_no_kind_reads_as_cash_by_its_amounts_sign`: a trade history whose rows' actions are `Journal` (1.00, 0.00, and -0.01 with a symbol) or blank (25.00), asserting `read`'s `Row`s whole: deposits above 0, withdrawals at 0 and below, no security). No stubs.
+
+Counts (9): killed 8, standing 0, queued 1, bug 0, still left 0.
+
+Queued (in `_kind`, moolakata/importers/csvfile.py, line 395, `a = (action or "").lower()`):
+
+- `x__kind__mutmut_4`: equivalent: `action or "XXXX"`; a missing action reads `xxxx`, which holds none of `ACTIONS`' words, as `""` doesn't, so both fall to the amount's sign (same as batch 23's `x__option_kind__mutmut_10`).
+
+Proof: `EpiphanySoft/MoolaKata:46984169735`, killed 8, survived 1 (exactly the 1 queued).
+
+Doubts:
+
+- A row of an instrument whose action names no known word (`Journal` of shares, `Cash in Lieu`, a broker's own word) reads as a cash deposit or withdrawal, and its symbol and quantity are dropped (no security); shares moved by such a row are lost without a word. Pinned only for a row with no quantity; whether such a row should be refused naming its action is the owner's to weigh, not a survivor of this batch.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly `_4` survived, as the proof shows.
