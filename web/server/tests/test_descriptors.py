@@ -105,6 +105,9 @@ def _refusals():
         (f"wsh(multi(3,{x}/0/*,{TR_XPUB}/0/*))", "descriptor-invalid", multi),
         (f"wsh(multi(1,{x}/0/*,{TR_XPUB}/1/*))", "descriptor-invalid", multi),
         (f"wsh(multi(0,{x}/0/*))", "descriptor-invalid", multi),
+        (f"wpkh({x}/0/1)", "descriptor-ending", "A descriptor's keys end /0/*, /1/* or /<0;1>/*."),
+        # A private key's length whose first character no WIF has is not taken for one.
+        (f"wpkh(X{'1' * 51}/0/*)", "descriptor-invalid", "Each descriptor key is an xpub."),
         (f"combo({x}/0/*)", "descriptor-unsupported", "combo() descriptors aren't read."),
     )  # fmt: skip
 
@@ -161,3 +164,42 @@ def test_a_key_whose_tweak_is_out_of_range_makes_no_taproot_address(monkeypatch)
 
 def test_arguments_split_only_at_top_level_commas_however_deep():
     assert dsc._split_top("a(b(c),d),e, f") == ["a(b(c),d)", "e", "f"]
+
+
+XPRV_WORDS = (
+    "That descriptor holds an extended private key. MoolaKata never accepts one: export the "
+    "wallet's public descriptor instead. Nothing was saved."
+)
+WIF_WORDS = (
+    "That descriptor holds a private key. MoolaKata never accepts one: export the wallet's "
+    "public descriptor instead. Nothing was saved."
+)
+
+
+# S1.6.3: an extended private key of each network and script (xprv, tprv, yprv, zprv) is
+# refused by its prefix alone, before it is read: its bytes here are a public key's.
+@pytest.mark.parametrize(
+    "version",
+    ("0488ade4", "04358394", "049d7878", "04b2430c"),
+    ids=("xprv", "tprv", "yprv", "zprv"),
+)
+def test_an_extended_private_key_of_every_kind_is_refused_in_words(version):
+    key = as_version(ZPUB, version)
+    with pytest.raises(bk.Refused) as e:
+        dsc.parse(f"wpkh({key}/0/*)")
+    assert (e.value.code, str(e.value)) == ("private-key", XPRV_WORDS)
+
+
+# S1.6.3: a WIF private key of each kind, mainnet and testnet, uncompressed (51 characters,
+# 5 or 9) and compressed (52, K or L, or c), is refused.
+@pytest.mark.parametrize(
+    ("prefix", "suffix", "first"),
+    (("80", "", "5"), ("80", "01", "KL"), ("ef", "", "9"), ("ef", "01", "c")),
+    ids=("mainnet", "mainnet-compressed", "testnet", "testnet-compressed"),
+)
+def test_a_wif_private_key_of_every_kind_is_refused_in_words(prefix, suffix, first):
+    wif = bk.b58check_encode(bytes.fromhex(prefix + "11" * 32 + suffix))
+    assert (len(wif), wif[0] in first) == (51 + len(suffix) // 2, True)
+    with pytest.raises(bk.Refused) as e:
+        dsc.parse(f"wpkh({wif}/0/*)")
+    assert (e.value.code, str(e.value)) == ("private-key", WIF_WORDS)
