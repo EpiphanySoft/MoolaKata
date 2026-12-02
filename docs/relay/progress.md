@@ -820,3 +820,78 @@ Doubts:
   through the API; pairs by `sync.record` and `propose` on real rows. Local tries used a scratch
   copy of the package (with `web/VERSION`, `web/ui` and `docs` linked), deleted after; they
   matched the proof exactly.
+
+## Batch 17
+
+Files: `web/server/tests/test_bitcoin_transfers.py`.
+
+Counts (40): killed 33, standing 1, queued 6, bug 0, still left 0.
+
+Killed: `x_propose__mutmut_6`, `_22` (a side deleted, or in a wallet deleted, is never
+proposed: an account's rows are deleted with it, not marked); `_19` (cash moved, a file's send
+and receive of its account's own currency, no instrument and no quantity, is never proposed);
+`_21`, `_42` (a pair deleted frees its sides to be proposed again, but a side linked by a pair
+confirmed never is); `_51` (a side in a pair proposed is never proposed with another, an
+exchange's line of the same amount); `_73` (coins sent pair with their own transaction's
+receipt before an exchange's line of the same amount nearer in days); `_79`, `_80`, `_81`,
+`_87`, `_91` (a line with no transaction pairs only the same amount of the same coin in another
+account: not half the amount, not its own account's, not a line of no quantity either way);
+`_112`–`_114` (three sends, two receipts: two pairs, each receipt once, the count 2;
+`_81` too);
+`_98` (by batch 16's test of a pair turned down freeing its sides); `x_pending__mutmut_8` (by
+the deleted-pair test, which reads `pending` unscoped); `x_confirm__mutmut_17`, `_26`, `_27`,
+`_29`, `_32`, `_33`, `_35`, `_43`, `_44`, `_51`, `_52`, `_57`–`_60` (S1.7.1, S2.2: confirmed,
+the shares arrive as the two lots they left with, day, quantity and basis, the one without a
+basis still `basisMissing`; returns 2; the receipt's own lot deleted by the one who confirmed,
+a lot it lost before keeps its deletion's moment, the source account's lots untouched);
+`x_describe__mutmut_38` (a pair of 1.5 BTC shows 150,000,000 sats).
+
+Standing:
+
+- `moolakata.bitcoin.transfers.x_pending__mutmut_6`: standing: filter: `pending` runs only in
+  the caller's session (`/transfers/bitcoin`, its answer), whose `TransferMatch` view shows a
+  user only their own pairs.
+
+Queued:
+
+- `moolakata.bitcoin.transfers.x_propose__mutmut_20`: equivalent: `outs` and `ins` take only
+  `transfer-out` and `transfer-in` rows below, so the kind filter in the query changes nothing.
+- `moolakata.bitcoin.transfers.x_propose__mutmut_41`: equivalent: another owner's pairs turned
+  down hold only that owner's transactions (each pair is made from its owner's accounts, and no
+  account changes owner), never one of `rows`.
+- `moolakata.bitcoin.wallet.x_keys_of__mutmut_3`: equivalent: ids are UUIDv7 and sort by
+  creation time (schema.md §2), as `createdAt` does; with the clock fixed (the mockup's build)
+  `createdAt` ties and the id orders, the same.
+- `moolakata.bitcoin.wallet.x_keys_of__mutmut_5`: equivalent: ordering by the id alone, as `_3`.
+- `moolakata.bitcoin.wallet.x_keys_of__mutmut_4`: equivalent: `WalletKey` is WITHOUT ROWID, so
+  keys of the same `createdAt` come back in key (id) order with or without the tie-break.
+- `moolakata.bitcoin.wallet.x_keys_of__mutmut_6`: equivalent: as `_4`.
+
+Proof: `dongryphon/MoolaKata:46900933199`, killed 33, survived 7 (the standing one and the six queued).
+
+Doubts:
+
+- `_21` and `_42` are killed with matches marked deleted directly (`mark_deleted`), as batch
+  16's `_taken__mutmut_7`: no code deletes a match's own row, though its partial unique index
+  (`NOT deleted`) allows a deleted pair's twin. Without that state both filters are equivalent:
+  a linked side is always in a confirmed pair (taken), and a deleted pair can't exist.
+- `x_pending__mutmut_8` is killed only because that test reads `pending` unscoped with a
+  deleted pair present; in the caller's session the view hides deleted pairs (standing: filter,
+  as `_6`).
+- `_87`/`_91`: a transfer line of no quantity is reachable (a CSV with no quantity column:
+  `_add_row` keeps `row.quantity` None). Two such lines, both of no quantity, in different
+  accounts within days still pair (`0 == 0`); the owner may want them never proposed.
+- `confirm`'s return (`_35`, `_58`–`_60`) is unread by its caller (`answer_transfer`); killed by
+  a direct test of the stated return. remove: the count could go.
+- `confirm`'s stored lots: figures replay the source account (`_carried_in`), so they matter
+  where the stored lots are read: the move's basis on the transactions list, its typed lots
+  (`_lots_of`), the dashboard's lots without a basis, and once the source is deleted. `confirm`
+  doesn't copy `acquiredMissing`: a lot moved in whose day bought was missing arrives in the
+  stored rows with its stand-in day as if known (`_lots_of` then shows it). Not tried; may be
+  worth a look.
+- No stand-ins: rows by `sync.record`, typed trades and moves through the API, edits on real
+  rows (`fitId`, `instrumentId`, `quantity`, `date`) standing for an exchange's or a file's
+  line, as the file's other tests do. The clock is set with `clock.fix` (released after) so the
+  deletions' moments are told apart. Local tries used a scratch copy of the package (with
+  `web/VERSION`, `web/ui` and `docs` linked), deleted after: 33 killed, the 7 others survived.
+- Merged main's 53667d31 first (notes item 8), a signed merge commit.
