@@ -827,6 +827,49 @@ def test_what_is_priced_and_from_when(server, monday):
         assert pricing._held_by(s, r.owner) == {r.owner: sorted(held - {mm.id, cash.id})}
 
 
+def test_a_watchlists_instruments_are_priced_a_year_back_or_from_their_first_holding(
+    server, monday
+):
+    """S4.4, S12.2.12: what is on a live user's Watchlist from a year back, or from its first
+    trade or statement where that is earlier; a deleted user's Watchlist prices nothing."""
+    from moolakata.store.entities.prices import WatchedInstrument
+    from moolakata.store.entities.users import User
+
+    bart = make_user(server, "bart").id
+    with server.db.tx(unscoped="test") as s:
+        r = Rows(s)
+        acct = r.account()
+        old, new, only, gone = r.inst("OLD1"), r.inst("NEW1"), r.inst("W1"), r.inst("G1")
+        r.txn(acct, old, _d(3, 1, 2025))
+        r.holding(acct, new, _d(6, 1))
+        for i in (old, new, only):
+            r.add(WatchedInstrument(userId=r.owner, instrumentId=i.id))
+        r.add(WatchedInstrument(userId=bart, instrumentId=gone.id))
+        s.get(User, bart).mark_deleted(r.owner)
+    year = D0 - dt.timedelta(days=pricing.WATCHED_DAYS)
+    with server.db.read(unscoped="test") as s:
+        got = {i.id: day for i, day in pricing.priced(s)}
+        assert got == {old.id: _d(3, 1, 2025), new.id: year, only.id: year}
+        assert pricing.on_watchlists(s, r.owner) == {old.id, new.id, only.id}
+
+
+def test_a_viewers_prices_leave_out_deleted_contracts_and_instruments(server, monday):
+    """S4.2.3: what the viewer's open option needs priced is its live contract's underlying,
+    never a deleted contract's; a benchmark is its live instrument, never a deleted one of its
+    symbol."""
+    with server.db.tx(unscoped="test") as s:
+        r = Rows(s)
+        acct = r.account()
+        under, other, opt = r.inst("U1"), r.inst("Z1"), r.inst("OPT1", "option")
+        r.contract(opt, other, _d(12, 18), deleted=True)
+        r.contract(opt, under, _d(12, 18))
+        r.txn(acct, opt, _d(4, 1))
+        spy = r.inst("SPY", "etf")
+        r.inst("VT", "etf", deleted=True)
+    with server.db.read(user=r.owner) as s:
+        assert pricing.priced_seen(s, r.owner) == {opt.id, under.id, spy.id}
+
+
 def test_the_headers_prices_are_stale_when_one_the_viewer_holds_is(server, monday):
     """S12.5, S4.10: the viewer's held instruments, by their latest close or a price the viewer
     typed on its day or after it; one with no price at all is stale too."""
