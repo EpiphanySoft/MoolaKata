@@ -533,3 +533,27 @@ Doubts:
 ## Batch 21 follow-up
 
 `amount("4,50")` reading 450 is a **bug**: `bug:` a comma that can't group thousands (not followed by exactly three digits) is dropped, so `4,50` reads 450 and `-1234,5` reads -12345, where each can only be a decimal comma: 4.50 and -1234.5. Against the importer's own rule: `amount` reads a decimal comma (`1.234,56` is 1234.56, its docstring and `test_amounts_as_banks_write_them`), and `_table` reads semicolon-split files, the form a decimal-comma locale writes; such a file's amounts under 1,000 then read 100 times too big (or 10 times, for one decimal), while its larger ones read right. Against S12.18.2 (amounts as typed): commas are dropped only "where they group thousands", and anything else refuses the whole value, never a part; so even read as a US amount, `4,50` is not 450. Either 4.50 or a refusal is right; the test states 4.50, the reading `1.234,56` already implies. `1,234` (a comma before exactly three digits) stays 1234. Test: `test_a_comma_that_cant_group_thousands_is_the_decimal_point` in `web/server/tests/test_importers.py`, `xfail(strict=True, reason="mutation bug: ...")`, failing today on 450.
+
+## Batch 23
+
+Files: `web/server/tests/test_importers.py` (tests `test_an_option_rows_action_names_its_trade_or_its_end_in_any_brokers_words`, a file of option rows written as Schwab and Fidelity write them: `Buy to Open`, `YOU BOUGHT OPENING TRANSACTION`, `Sell to Close`, `YOU SOLD CLOSING TRANSACTION`, `Bought To Close`, `Expired`, `Exercised`; `test_an_option_rows_action_that_names_no_side_is_refused` (`Closing Transaction`); `test_a_single_days_rows_whose_balances_chain_both_ways_keep_their_order` (a +5.00 and a -5.00 whose balances chain up and down alike); `test_only_neighbouring_rows_that_both_have_a_balance_chain` (a last row without a balance); and the Batch 22 follow-up's `test_a_bank_row_without_an_amount_is_refused_naming_it`, `xfail(strict=True)`, below). No stubs.
+
+Counts (40): killed 36, standing 0, queued 4, bug 0, still left 0.
+
+Queued (all in `_option_kind`, moolakata/importers/csvfile.py, line 383, `a = " ".join((action or "").lower().replace("-", " ").split())`):
+
+- `x__option_kind__mutmut_3`: equivalent: `"XX XX".join(...)`; `a` is only searched for lower-case words with no space, hyphen or upper-case X in them, so what joins the words can't make or break a match.
+- `x__option_kind__mutmut_10`: equivalent: `action or "XXXX"`; a missing action (no action column, or past a short row's end) reads `xxxx`, which holds none of the words, as `""` doesn't: refused the same way.
+- `x__option_kind__mutmut_11`: equivalent: `.replace("XX-XX", " ")`; after `lower()` it never matches, so hyphens stay, and a hyphen, like a space, is in none of the words; same reason as `_3`.
+- `x__option_kind__mutmut_12`: equivalent: `.replace("-", "XX XX")`; same reason as `_3`. (The whole normalising could be `(action or "").lower()`: a `remove:` for the owner, if wanted.)
+
+Proof: `EpiphanySoft/MoolaKata:46975507835`, killed 36, survived 4 (exactly the 4 queued).
+
+Doubts:
+
+- `x__newest_first__mutmut_1`, `_6`, `_10`, `_12`, `_14` and `_17` are killed by batch 22's `test_a_csvs_rows_are_read_oldest_first_by_their_first_and_last_dates_then_their_balances` (its same-day pair that chains up); counted killed here. `_3`, `_4`, `_5` (which neighbours are chained) take the balance-less row, `_8` and `_11` (`down`) the both-ways pair.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly `_3`, `_10`, `_11` and `_12` survived, the rest killed.
+
+## Batch 22 follow-up
+
+A blank amount on a bank row reading as a $0 withdrawal is a **bug**: `bug:` a CSV row of an account's cash (a bank file, no symbol column) whose amount cell is blank, past a short row's end, or whose debit and credit are both blank, is read as a $0 transaction of kind `withdrawal`. R3.11: a blank is never taken to mean none or the default, and is refused; the owner's ruling (notes item 11) keeps a **written** 0.00 as a $0 transaction, which a blank is not. S1.3.2 reads a bank row's kind from its amount's sign (a deposit above 0, a withdrawal otherwise), and a blank has no sign, so the `withdrawal` is invented. Right: the file is refused naming the row (`Row n: ...`), as an amount that doesn't read already is; passing the row over, as a row without a date is, is the owner's alternative (a bank's dated balance-only line, *Beginning balance*, would then read without refusing the file). Not a bug for an instrument's row: an option's end (`Assigned`, `Expired`, `Exercised`, S3.2.1) and shares or coins moved write no amount and move no cash (S1.3.2), so `test_csv_option_rows_are_contracts`' blank `Assigned` stays right; a blank buy's or sale's amount may want the same refusal (not pinned). Test: `test_a_bank_row_without_an_amount_is_refused_naming_it` in `web/server/tests/test_importers.py` (three files: blank, missing, debit and credit blank), `xfail(strict=True, reason="mutation bug: ...")`, each failing today on the $0 withdrawal. The fix also changes `test_a_bank_csvs_rows_are_read_whole` (batch 22), which pins the `Pending` (blank) and `Short` (missing) rows as $0 withdrawals: those two rows go to the new test's side, and whatever mutants they killed there need the fix's own check.
