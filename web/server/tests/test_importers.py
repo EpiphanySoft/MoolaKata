@@ -189,9 +189,9 @@ def test_a_csv_that_cant_be_read_says_why():
     """S1.3.2: a file that isn't text, text in no encoding read here, an empty file, a file with
     nothing below its header, a column the mapping names that isn't there, and an amount that
     isn't one, named by its row."""
-    with pytest.raises(ReadError, match="not a text file"):
+    with pytest.raises(ReadError, match=r"^This is not a text file\.$"):
         csvfile.decode(b"Date\x00,Amount\n")
-    with pytest.raises(ReadError, match="can't be read"):
+    with pytest.raises(ReadError, match=r"^The file's text can't be read\.$"):
         csvfile.decode(b"Date,Payee\n\x81\x8d\x8f\xff\n")
     assert csvfile.decode("Date,Payee\nCafé\n".encode("cp1252")) == "Date,Payee\nCafé\n"
     with pytest.raises(ReadError, match="is empty"):
@@ -510,3 +510,40 @@ def test_a_parsed_file_that_isnt_one_is_refused():
         .multiplier
         == 100
     )
+
+
+def test_a_file_with_a_nul_in_its_first_4096_bytes_is_not_text():
+    """S1.3.2: a NUL byte near the start marks a binary file; only the first 4096 bytes are
+    looked at."""
+    with pytest.raises(ReadError, match="not a text file"):
+        csvfile.decode(b"a" * 4095 + b"\x00")
+    assert csvfile.decode(b"a" * 4096 + b"\x00") == "a" * 4096 + "\x00"
+
+
+def test_a_file_looks_like_a_csv_when_the_last_two_of_its_tables_first_ten_lines_are_split():
+    """S1.3.2: the longest stretch of lines between blank ones is the table, and the last two of
+    its first ten lines must each hold a comma, a semicolon or a tab; a note above the header
+    without a blank line between, or a line past the tenth, doesn't count. A single line, plain
+    text or an empty file is no table. Only the first 64 KiB is looked at."""
+    assert csvfile.looks_like_csv(b"Date,Amount\n2026-09-01,5.00\n")
+    assert csvfile.looks_like_csv(b"Date;Amount\n2026-09-01;5.00\n")
+    assert csvfile.looks_like_csv(b"Date\tAmount\n2026-09-01\t5.00\n")
+    assert csvfile.looks_like_csv(b"Account notes\nDate,Amount\n2026-09-01,5.00\n")
+    rows = b"Date,Amount\n" + b"2026-09-01,5.00\n" * 9
+    assert csvfile.looks_like_csv(rows + b"Total 45.00\n")
+    assert not csvfile.looks_like_csv(b"Date,Amount\n")
+    assert not csvfile.looks_like_csv(b"Dear customer\nThank you\n")
+    assert not csvfile.looks_like_csv(b"Date,Amount\nThank you\n")
+    assert not csvfile.looks_like_csv(b"")
+    assert not csvfile.looks_like_csv(b"\n  \n")
+    assert csvfile.looks_like_csv(b"a,b\n" + b"x" * 65531 + b",")
+    assert not csvfile.looks_like_csv(b"a,b\n" + b"x" * 65532 + b",")
+
+
+def test_a_csvs_delimiter_is_a_comma_a_semicolon_or_a_tab_from_its_first_8192_characters():
+    """S1.3.2: the delimiter is guessed among a comma, a semicolon and a tab from the start of the
+    file; a file split by none of them (a pipe) is read as one column, by commas."""
+    assert csvfile._table("Date;Amount\n2026-09-01;5.00\n")[0] == ";"
+    assert csvfile._table("FAX|BOX\nTAX|WAX\n") == (",", [["FAX|BOX"], ["TAX|WAX"]], [False, False])
+    assert csvfile._table("x" * 8191 + ";")[0] == ";"
+    assert csvfile._table("x" * 8192 + ";")[0] == ","

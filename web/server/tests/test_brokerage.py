@@ -89,6 +89,7 @@ def test_a_schwab_statement_reads_its_three_parts():
         Decimal("3257.66"),
     )
     assert (b.periodStart, b.periodEnd) == (dt.date(2026, 9, 1), dt.date(2026, 9, 30))
+    assert b.institution == "Charles Schwab & Co., Inc."
     assert [(p.symbol, p.quantity, p.value, p.cash) for p in b.positions] == [
         ("AAPL", Decimal("150.0000"), Decimal("38210.50"), False),
         ("VTI", Decimal("412.0000"), Decimal("125140.88"), False),
@@ -476,3 +477,64 @@ def test_an_activity_line_is_its_words_before_its_figures_its_kind_its_sign_and_
         A(day(2027, 1, 10), "sold " + "x" * 195, D("10.00"), "trade", True, None, None, None),
         A(day(2027, 1, 11), "interest " + "x" * 191, D("1.00"), "interest", False, None),
     ]
+
+
+NAMES = """Example Brokerage
+Holdings
+922908769
+10.0000 2,500.00
+SCHD
+603.2140 28.72 17,322.11
+922908770
+VANGUARD TOTAL BOND MARKET 20.0000 1,600.00
+Fund {long} 12.000 1,200.00
+Cash and Cash Investments
+ABC ACME TREASURY TRUST 250.00
+DEF DEFINED TRUST 75.00
+{heading} Cash
+GHI GENERAL TRUST 40.00
+""".format(long="n" * 125, heading="x" * 116)
+
+
+def test_a_positions_name_its_line_above_and_the_heading_over_it_are_read_with_its_figures():
+    """S1.3.3.8: a row split over two lines is read as one: a CUSIP or a symbol alone on its line
+    names the figures below it, and a CUSIP above a name line leads that name. A name is its first
+    120 characters. A line over rows that each have their own symbol is their heading, and a cash
+    heading (*Cash and Cash Investments*) makes each row under it the cash; a heading is read by
+    its first 120 characters too, so a cash word past them is not read."""
+    b = brokerage.parse(NAMES.splitlines(), TODAY)
+    P, D = brokerage.Position, Decimal
+    assert b.positions == [
+        P("922908769", None, "922908769", D("10.0000"), None, D("2500.00")),
+        P("SCHD", "SCHD", None, D("603.2140"), D("28.72"), D("17322.11")),
+        P("922908770 VANGUARD TOTAL BOND MARKET", None, "922908770", D("20.0000"), None,
+          D("1600.00")),
+        P("Fund " + "n" * 115, None, None, D("12.000"), None, D("1200.00")),
+        P("ABC ACME TREASURY TRUST", "ABC", None, D("250.00"), D(1), D("250.00"), None, True),
+        P("DEF DEFINED TRUST", "DEF", None, D("75.00"), D(1), D("75.00"), None, True),
+        P("GHI GENERAL TRUST", "GHI", None, None, None, D("40.00")),
+    ]  # fmt: skip
+
+
+TOTALS = """Example Brokerage
+Activity
+09/02 Deposit 100.00
+09/03 Deposit 50.00
+09/04 Withdrawal 30.00
+09/05 Withdrawal 20.00
+09/06 Dividend ABC 5.00
+09/07 Interest 1.00
+09/08 Fee 2.00
+09/09 Bought ABC 1 10.00 10.00
+"""
+
+
+def test_the_cash_lines_totals_add_every_line_of_each_kind():
+    """S1.3.3.8: the deposits, withdrawals and income read are each the sum of their lines, to
+    check against the summary; a fee and a line not read (a trade) are none of them."""
+    t = brokerage.totals(brokerage.parse(TOTALS.splitlines(), TODAY))
+    assert t == {
+        "deposits": Decimal("150.00"),
+        "withdrawals": Decimal("-50.00"),
+        "income": Decimal("6.00"),
+    }
