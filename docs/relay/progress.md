@@ -153,3 +153,31 @@ Doubts:
 - `x__end__mutmut_10` (the `deleted` filter) is killed through the real Remove, which marks the Connection deleted: unfiltered, an end would move its `removedAt`. The transaction is unscoped, so no access view applies (not the standing filter kind).
 - Beside the batch: `_end` ends every not-deleted Connection of the connector whatever its state, so a Connection already `removed` but not deleted would get a new `removedAt`. No code makes one today (Remove deletes; only `_end` removes without deleting, and it ends the connector too), so nothing is queued.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
+
+## Batch 8
+
+Files: `web/server/tests/test_connector.py` (tests `test_a_pairing_records_its_keys_and_when_for_admins_and_answers_with_this_server` (on `frozen_clock`), `test_a_pairing_code_pairs_only_by_its_own_secret_while_its_pairing_is_live`, `test_a_pairing_code_is_refused_from_its_expiry_on` (xfail, the bug below), `test_a_replacement_ends_the_live_paired_connector_and_not_a_deleted_one`; `test_a_pairing_whose_keys_dont_sign_each_other_is_refused` and `test_a_sealing_key_its_identity_key_didnt_sign_is_refused` now assert their refusal's words). No stubs.
+
+Counts (40): killed 34, standing 0, queued 5, bug 1, still left 0.
+
+Queued (all in `answer_pair`, moolakata/connector/manage.py):
+
+- `x_answer_pair__mutmut_8`: equivalent: default `"XXXX"` for a missing code; neither it nor `""` starts `mkp1.`, so both are refused `code-used` in the same words.
+- `x_answer_pair__mutmut_60`: equivalent: default `"XXXX"` for a missing signature; it decodes to 3 bytes and `""` to none, neither an Ed25519 signature, so both are refused the same way.
+- `x_answer_pair__mutmut_62`: equivalent: `b"XXXX"` for a signature that isn't base64url; like `b""` it verifies nothing.
+- `x_answer_pair__mutmut_117`: equivalent: unread text, the transaction's unscoped reason `"XXconnector.manage: answer pairXX"`.
+- `x_answer_pair__mutmut_118`: equivalent: unread text, the transaction's unscoped reason upper-cased.
+
+Bug:
+
+- `x_answer_pair__mutmut_140`: bug: `answer_pair` refuses a pairing code only once `codeExpiresAt < now`, so a code still pairs at its expiry instant; a link code (`links/manage.py`), sign-in links, invitations, two-step codes and sessions are all expired from that instant on (`<=`). Test `test_a_pairing_code_is_refused_from_its_expiry_on` (xfail strict). The proof shows this change killed, since the xfail test passes on it (strict XPASS fails).
+
+Proof: `EpiphanySoft/MoolaKata:46856569918`, killed 35, survived 5 (exactly the 5 queued; the 35 are the 34 killed and the bug's).
+
+Doubts:
+
+- `x_answer_pair__mutmut_140` is a one-instant difference (a microsecond window); the owner may prefer to read it as the connector's own rule rather than a bug, which would flip the xfail test to a plain one pinning `<`.
+- `x_answer_pair__mutmut_160`, `_161`, `_166`, `_167` (the replaced connector's `_end` by whom and why) were already killed by batch 7's `test_an_ended_pairing_ends_its_own_connections_when_and_by_whom_it_ended`, which postdates the records; no new test for them.
+- `x_answer_pair__mutmut_124` and `_151` (the `deleted` filters on the pairing and on the replaced connector) counted killed, as batches 5 to 7 did: the transaction is unscoped, so no access view applies; the tests set `deletedAt` themselves, since no code deletes a Connector.
+- The refusal words pinned (`sealing-unsigned`, `keys-unsigned`, `code-used`) are what the connector shows its admin from the server's answer; protocol §7 lists the codes with a gloss but not the words.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
