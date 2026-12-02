@@ -246,12 +246,59 @@ def test_a_seed_phrase_or_private_key_is_refused_and_never_repeated(jane, caplog
 
 
 def test_only_a_wallet_holds_keys(jane):
+    """S1.6.1: keys sent for any other account are refused at its keys' field, in words the
+    user reads (R3.7)."""
     b = new_account(jane, name="Brokerage", type="brokerage")
     r = wallet(jane, b["id"], ZPUB)
-    assert r.status_code == 422 and r.json()["errors"][0]["code"] == "not-a-wallet"
+    assert r.status_code == 422
+    err = r.json()["errors"][0]
+    assert (err["field"], err["code"], err["message"]) == (
+        "walletKeys",
+        "not-a-wallet",
+        "Only a self-custody wallet holds keys and addresses.",
+    )
     w = new_account(jane, name="Cold storage", type="crypto-wallet")
     r = wallet(jane, w["id"], ZPUB[:-1] + "a")
     assert r.json()["errors"][0]["code"] == "key-invalid"
+
+
+def test_a_wallets_keys_all_taken_out_leave_it_watching_nothing(jane):
+    """S1.6.1: the keys' field emptied is a wallet with no keys, never text to read as one."""
+    w = new_account(jane, name="Cold storage", type="crypto-wallet", walletKeys=ZPUB)
+    saved(wallet(jane, w["id"], ""))
+    assert jane.get(f"/ui/api/accounts/{w['id']}").json()["walletKeys"] is None
+    v = jane.get(f"/ui/api/accounts/{w['id']}/wallet").json()
+    assert (v["keys"], v["watched"]) == ([], 0)
+
+
+def test_a_wallets_keys_changed_are_an_activity_entry_naming_who_and_which_wallet(server, jane):
+    """S10.8: each save of a wallet's keys is one entry: who saved them, about the wallet's
+    account, seen by its owner."""
+    from sqlalchemy import select
+
+    from moolakata.store.entities.core import Activity
+
+    w = new_account(jane, name="Cold storage", type="crypto-wallet")
+    saved(wallet(jane, w["id"], ZPUB))
+    with server.db.read(unscoped="test") as s:
+        rows = s.scalars(select(Activity).where(Activity.kind == "wallet.changed")).all()
+        got = [(x.actorId, x.subjectKind, x.subjectId, x.ownerId, x.forAdmins) for x in rows]
+    me = _me(jane)
+    assert got == [(me, "account", w["id"], me, False)]
+
+
+def test_a_wallets_first_keys_open_the_egress_guard_to_its_explorer(server, jane):
+    """S13.5: the save that gives a wallet its keys lets the explorer that reads them through
+    the egress guard, as it commits."""
+    from urllib.parse import urlsplit
+
+    from moolakata.bitcoin import sources
+
+    host = urlsplit(sources.DEFAULT_ESPLORA).hostname
+    w = new_account(jane, name="Cold storage", type="crypto-wallet")
+    assert host not in server.guard.snapshot()[0]
+    saved(wallet(jane, w["id"], ZPUB))
+    assert host in server.guard.snapshot()[0]
 
 
 # ---------- reading wallets from an explorer or node (S1.6.2)
