@@ -469,9 +469,11 @@ SEC = {"key": "X", "instrumentClass": "etf"}
         ({"rows": ["x"]}, "a row"),
         ({"rows": [ROW | {"date": 20260901}]}, "a date"),
         ({"rows": [ROW | {"date": "2026-13-01"}]}, "a date"),
+        ({"rows": [ROW | {"date": None}]}, "a date"),
         ({"rows": [ROW | {"kind": None}]}, "a text field"),
         ({"rows": [ROW | {"kind": "k" * 31}]}, "a text field"),
         ({"rows": [ROW | {"amount": 10}]}, "a number"),
+        ({"rows": [ROW | {"amount": None}]}, "a number"),
         ({"rows": [ROW | {"amount": "1" * 41}]}, "a number"),
         ({"rows": [ROW | {"amount": "ten"}]}, "a number"),
         ({"rows": [ROW | {"amount": "NaN"}]}, "a number"),
@@ -494,6 +496,54 @@ def test_what_the_reader_answers_is_refused_unless_its_every_field_is_well_forme
     with pytest.raises(Malformed) as e:
         from_json(_parsed(**change))
     assert str(e.value) == what
+
+
+def test_a_parsed_file_with_every_field_set_crosses_the_pipe_unchanged():
+    """S9.8.4.2: every field the reader's worker sends arrives as it sent it, none dropped on
+    the way: a row's memo, fees, dividend type, split ratio and related trade among them."""
+    from moolakata.importers.parsed import ParsedFile, Position, Row, Security, from_json, to_json
+
+    p = ParsedFile(
+        format="csv",
+        rows=[
+            Row(
+                date=dt.date(2026, 9, 2),
+                kind="dividend",
+                amount=D("12.34"),
+                fitId="F1",
+                payee="Vanguard",
+                memo="Qualified dividend",
+                security="X",
+                quantity=D("1.5"),
+                price=D("8.2267"),
+                fees=D("0.25"),
+                dividendType="qualified",
+                splitRatio=D("2"),
+                runningBalance=D("1012.34"),
+                relFitId="F0",
+            )
+        ],
+        securities={"X": Security("X", "VTI", "Total market", "etf", "922908769", 100)},
+        positions=[Position("X", dt.date(2026, 9, 30), D(1), D("10.50"))],
+        balances=[(dt.date(2026, 9, 30), D("5.00"))],
+        coveredFrom=dt.date(2026, 9, 1),
+        coveredTo=dt.date(2026, 9, 30),
+        institution="Example",
+        accountNumber="1234",
+        accountKind="investment",
+    )
+    assert from_json(to_json(p)) == p
+
+
+def test_a_parsed_file_of_rows_up_to_the_limit_is_taken_and_one_more_refused(monkeypatch):
+    """S9.8.4.2: the reader's answer is bounded; a file of exactly the most rows is taken. The
+    bound is lowered here so the test needn't send 200,000 rows."""
+    from moolakata.importers import parsed
+
+    monkeypatch.setattr(parsed, "MAX_ROWS", 2)
+    assert len(parsed.from_json(_parsed(rows=[ROW, ROW])).rows) == 2
+    with pytest.raises(parsed.Malformed, match="a parsed file"):
+        parsed.from_json(_parsed(rows=[ROW, ROW, ROW]))
 
 
 def test_a_parsed_file_that_isnt_one_is_refused():

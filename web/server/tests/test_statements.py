@@ -3,6 +3,8 @@
 import datetime as dt
 from decimal import Decimal
 
+import pytest
+
 from moolakata.importers import statements
 
 TODAY = dt.date(2026, 10, 13)
@@ -564,6 +566,44 @@ def test_an_amount_with_no_digits_is_none():
     assert statements.parse_amount("$.") is None
     assert statements.parse_amount("12.00 CR") == Decimal("12.00")
     assert statements.parse_amount("12.00 DR") == Decimal("-12.00")
+
+
+@pytest.mark.parametrize(
+    ("text", "amount"),
+    [
+        ("(1,234.50)", Decimal("-1234.50")),
+        ("1,234.50-", Decimal("-1234.50")),
+        ("-12.00", Decimal("-12.00")),
+        ("12.00", Decimal("12.00")),
+        ("-12.00 CR", Decimal("12.00")),
+        ("(12.00) cr", Decimal("12.00")),
+        ("12.00 dr", Decimal("-12.00")),
+    ],
+)
+def test_an_amounts_sign_is_read_from_brackets_a_minus_either_side_cr_or_dr(text, amount):
+    """Brackets or a minus before or after make an amount negative, DR makes it a debit, and
+    CR makes it a credit however else it is signed; the letters in either case."""
+    assert statements.parse_amount(text) == amount
+
+
+@pytest.mark.parametrize(
+    ("text", "explicit"),
+    [
+        ("(12.00)", True),
+        ("-12.00", True),
+        ("+12.00", True),
+        ("12.00-", True),
+        ("12.00 cr", True),
+        ("12.00 DR", True),
+        (" 12.00 dr ", True),
+        ("12.00", False),
+        ("$1,234.50", False),
+    ],
+)
+def test_an_amount_says_its_own_sign_by_brackets_a_sign_either_side_cr_or_dr(text, explicit):
+    """An amount written with its sign is taken as the statement wrote it; one without is
+    signed by its section or its words instead."""
+    assert statements._explicit(text) is explicit
 
 
 # ---------- a write sharer's import (S1.3.3, S9.6) ----------
