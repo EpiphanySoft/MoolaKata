@@ -148,3 +148,50 @@ Doubts:
 4. The keys.n-1 and keys.n-4 jobs ran far longer than their change counts suggest (n-3's 6
    took 44 minutes); the master.py and welcome.py lines are run by many store, welcome and
    unlock tests, as batch 32 saw with files.py.
+
+## Batch 34
+
+Files: `web/server/tests/test_unlock.py` (three new tests: words that aren't a phrase are
+refused with why and count toward the address's lockout, and the locked-out answer's code,
+words and Retry-After to the second, on a guard with a set clock; a phrase that keeps failing
+is slowed from any address (0.5 s, the fourth past the third); every attempt is logged with
+the caller's address and its outcome, a wrong phrase's line naming the key it would have been.
+Two existing tests take more: the wrong phrase's and the already-unlocked answer's exact words
+and code; a pending re-encryption's unlock is answered at once, still locked, with its
+progress).
+
+Counts (44): killed 37, standing 0, queued 7, bug 0, still left 0.
+
+Queued:
+- `moolakata.ui.unlock.x_try_unlock__mutmut_32`: equivalent: header names are
+  case-insensitive, and Starlette sends them lowercased (`init_headers`), so `retry-after`
+  goes out the same.
+- `moolakata.ui.unlock.x_try_unlock__mutmut_33`: equivalent: as _32 (`RETRY-AFTER`).
+- `moolakata.ui.unlock.x_try_unlock__mutmut_41`: remove: `SignInGuard.delay` never reads its
+  `address` parameter (a username is slowed from anywhere, S13.7.5.1), so `delay(LOGIN, None)`
+  is the same call; the parameter could go from `delay` and its callers.
+- `moolakata.ui.unlock.x_try_unlock__mutmut_55`: equivalent: unread text, the log line's
+  wording ("XX…XX"); its address and outcome are pinned.
+- `moolakata.ui.unlock.x_try_unlock__mutmut_68`: equivalent: `wait=None` is as falsy as
+  `wait=False` in `runtime.unlock`'s `if wait:`.
+- `moolakata.ui.unlock.x_try_unlock__mutmut_95`: equivalent: unread text, as _55.
+- `moolakata.ui.unlock.x_try_unlock__mutmut_162`: equivalent: unread text, as _55.
+
+Proof: `donclaudio777/MoolaKata:46943362886` (success): killed 37, survived 7 (the seven
+queued). All 44 were also tried locally first against a scratch copy, with the same result.
+
+Doubts:
+1. The log lines are pinned for their address and outcome ("refused", "unlocked"), not their
+   wording, since S15.4.3 says every attempt is logged with the caller's address; that kills
+   _52-_54, _90, _158-_161 and _163. The wrong phrase's fingerprint in its line (_91) is
+   pinned too, though no requirement names it: if the coordinator reads it as unread text,
+   _91 becomes `equivalent:` and the test's last line goes.
+2. The lockout test counts the address's first nine failures through the guard itself
+   (`sign_in.failed("someone", ...)`) rather than through the page, since ten phrases through
+   the page would be slowed past the third (about 10.5 s); the tenth, the one under test,
+   goes through the page. The guard is the real one, given a set clock.
+3. The slowing test waits a real half second (it asserts at least 0.5 s passed); nothing in
+   `try_unlock` takes a clock for its sleep.
+4. `int(wait) + 1` gives 901 when the lock has exactly 900 s left (a second more than
+   `ratelimit.too_many`'s `ceil`); harmless, not a bug, but the two Retry-After roundings
+   differ (also in `ui/linked.py` and `ui/settings.py`).
