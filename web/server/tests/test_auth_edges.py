@@ -2,7 +2,9 @@
 S13.7): each refusal at its field (or status), with its code and words, and the paths few
 requests take."""
 
+import dataclasses
 import datetime as dt
+import re
 
 import argon2
 import pytest
@@ -737,3 +739,95 @@ def test_a_lapsed_sign_up_link_keeps_no_password_hash_from_its_very_end(server, 
         assert signup.prune(s) == 1
         assert (ended.passwordHash, live.passwordHash) == (None, "a hash")
         assert signup.prune(s) == 0
+
+
+def _dev(server) -> accounts.Services:
+    """The services of a server in dev mode: sign-up opens without SMTP, its links are built
+    on localhost and its emails written to the mail folder."""
+    return accounts.Services(dataclasses.replace(server.config, dev=True), server.services.mailer)
+
+
+def _sign_up(s, svc, **fields) -> None:
+    form = {
+        "display_name": "Erin Shaw",
+        "username": "erin",
+        "email": "erin@shaw.family",
+        "password": passwords.Chosen(None, "a hash"),
+        "sex": "female",
+    } | fields
+    signup.request(s, svc, **form)
+
+
+USERNAME_SHAPE = (
+    "2 to 32 lowercase letters, digits, dots, dashes or underscores, starting with a letter "
+    "or digit."
+)
+
+
+@pytest.mark.parametrize(
+    ("fields", "errors"),
+    [
+        (
+            {"email": "erin.shaw.family"},
+            [("email", "email-invalid", "Enter an email address.")],
+        ),
+        (
+            {"username": "", "email": "erin@elsewhere.lan", "sex": "other"},
+            [
+                ("username", "username-invalid", USERNAME_SHAPE),
+                (
+                    "email",
+                    "email-domain",
+                    "Sign-up is open to addresses at shaw.family, home.lan.",
+                ),
+                ("sex", "sex-invalid", "Female or male."),
+            ],
+        ),
+    ],
+)
+def test_a_sign_up_refuses_each_field_at_its_own_with_the_words_shown(server, fields, errors):
+    """S10.1.4, R3.7: every refusal at once, each at its field; a blank username is refused,
+    never read as another, and the domains are named as Settings has them."""
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "signupEnabled", True, None)
+        settings.put(s, "signupDomains", ["shaw.family", "home.lan"], None)
+        with pytest.raises(Problem) as refused:
+            _sign_up(s, _dev(server), **fields)
+    assert refused.value.status == 422
+    assert [(e.field, e.code, e.message) for e in refused.value.errors] == errors
+
+
+def test_a_sign_up_mails_its_link_once_while_its_request_waits(server, frozen):
+    """S10.1.4.1: a new address gets a link to confirm it, good for a day, in the household's
+    name; asking again while that request waits is answered the same and sends nothing."""
+    svc = _dev(server)
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "signupEnabled", True, None)
+        settings.put(s, "householdName", "Shaw", None)
+        _sign_up(s, svc)
+    with server.db.tx(unscoped="test") as s:
+        _sign_up(s, svc, email=" Erin@Shaw.Family ")
+        (req,) = s.scalars(select(SignupRequest)).all()
+        assert (req.email, req.status, req.confirmBy) == (
+            "erin@shaw.family",
+            "confirming",
+            T0 + dt.timedelta(hours=24),
+        )
+        token_hash = req.confirmTokenHash
+    (msg,) = mails(server)
+    body = msg.get_content()
+    url = re.search(r"https://\S+", body).group(0)
+    token = url.partition("#")[2]
+    assert digest(token) == token_hash
+    assert url == f"https://localhost:{server.config.port}/ui/signup/confirm#{token}"
+    assert (msg["To"], msg["Subject"], msg["X-MoolaKata-Expires"]) == (
+        "erin@shaw.family",
+        "Confirm your email for MoolaKata",
+        (T0 + dt.timedelta(hours=24)).isoformat(),
+    )
+    assert body == (
+        "Hello Erin Shaw,\n\nYou asked for an account on Shaw's MoolaKata. Confirm this "
+        f"address here:\n\n{url}\n\nThe link works once, for 24 hours. An admin then approves "
+        "or rejects the request, and you'll get an email either way. If you didn't ask, ignore "
+        "this email.\n"
+    )
