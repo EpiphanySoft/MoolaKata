@@ -275,3 +275,24 @@ Doubts:
 - The refusals test also pins username-invalid's words (no survivor asked) to state the whole list in order.
 - The helper again didn't see its own dispatch (`gh run list --branch` stayed empty for 15 minutes though the run was listed without the filter); it was stopped and the run waited on with `--run`. Nothing was dispatched twice.
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 38 killed, mutmut_49 survived, as the proof showed; the scratch copy is deleted.
+
+## Batch 13
+
+Files: `web/server/tests/devmode.py` (new: a shared test helper module holding `dev_services`, moved from test_users.py, where batch 12 put it), `web/server/tests/test_users.py` (`dev_services` and the `dataclasses` import removed, `dev_services` imported from devmode.py; a new section at its end, "joining, and a reset, called directly": `_invited` (a user made by `make_user`, their password taken away, as an invited user who hasn't joined), `test_a_resent_invitation_is_the_admins_doing_about_the_user_theirs_and_the_admins` (calling `resend_invitation`), `test_joining_keeps_the_password_chosen_now_ends_the_link_and_is_the_users_own_doing` and `test_joining_with_a_password_the_rule_refuses_is_refused_at_its_field` (calling `accept_invitation`, the password chosen through `new_password`), `test_a_link_of_a_user_removed_or_switched_off_opens_nothing` (calling `accept_invitation` and `reset_password`, parametrized), `test_a_reset_link_is_mailed_only_to_an_active_user_who_has_joined` (calling `request_reset` with dev-mode services and no public URL); all in unscoped sessions, as the routes run, tokens planted with batch 11's `_plant`, batch 9's `frozen` clock) and `web/server/tests/test_auth_edges.py` (`dev_services` imported from devmode.py in place of test_users.py). Nothing stubbed: the real mailer writes to the test server's mail folder.
+
+Counts (34): killed 34, standing 0, queued 0, bug 0, still left 0.
+
+Killed by the proof: every survivor of `_resent` (3-7, 11-14, 17-19: the resend's activity is the admin's doing, about the user, theirs and the admins'), `accept_invitation` (16: a removed user's link refused; 31, 34, 35: a refused password at `password`; 38: the password changed now; 41-45, 49-52, 55-57: the joining's activity is the user's own doing, about them, theirs and the admins'), `request_reset` (6: none mailed to a user who hasn't joined; 7: none to one switched off; 27: the link built from the config, on localhost in dev mode; 40: mailed to the user's address) and `reset_password` (16: a removed user's link refused).
+
+Also queued, not counted (killed above, by note 3):
+
+- `moolakata.auth.users.x_accept_invitation__mutmut_16`, `x_reset_password__mutmut_16`: shape: `user is None or user.deleted`: a token's user is always there (`OneTimeToken.userId` is a foreign key and users are never removed from the table), and the only users marked deleted are a linked server's (links/manage.py, S10.3.3), who are never mailed a link (`invite` makes local users; the resend route answers 404 for a linked one); so only `not user.active` can refuse today. Killed by a direct test planting a local user marked deleted.
+
+Batches 10 and 11, proved: the coordinator read EpiphanySoft/MoolaKata:46926822506: their 50 pending changes all killed, and `_take_8`/`peek_invitation_8` survived (already queued). Batch 10's 35 and batch 11's 15 still-left lines are settled as killed; their counts are the coordinator's to restate.
+
+Proof: MojoKata/MoolaKata:46955876457, success: killed 34 (its one mutate job, auth.n-1, about 52 minutes: 2:08 to 3:00 PM; the run 1:46 to 3:00 PM).
+
+Doubts:
+
+- test_auth_edges.py still imports `kinds`, `mails` and `set_public_url` from test_users.py, as it did at main 62ab54cb before the relay; the same rule would move them to a shared helper module too (a mail one beside devmode.py). Left as they were, since only `dev_services` was asked; a few lines to move if wanted.
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): all 34 killed there, each by the test meant for it (checked by its failing test's name); the scratch copy is deleted.
