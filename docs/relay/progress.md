@@ -523,3 +523,32 @@ Doubts:
 - `_node` in `test_bitcoin_sources.py` now takes config fields, and `Http` records each posted
   body; no new stubs. Local tries used a scratch copy of the package (with `web/VERSION`,
   `web/ui` and `docs` linked), deleted after; they matched the proof exactly.
+
+## Batch 11
+
+Files: `web/server/tests/test_bitcoin_sources.py`.
+
+Counts (55): killed 55, standing 0, queued 0, bug 0, still left 0.
+
+Killed: every survivor of `Stub.history` (`xǁStubǁhistory__mutmut_6`–`_86`), by two tests that pin
+dev mode's stub wallet source as the price stub's walks are pinned (S17.7: "a made-up history,
+the same for an address every time"), read with the clock fixed mid-afternoon
+(15:37:12.345678 UTC): the whole history of an address that received and spent (`addr27`), one
+that only received (`addr0`), one that received nothing (`addr1`), one whose hash's first byte
+is exactly 42 (`addr264`, nothing: `_18`, `_19`) and one whose fifth byte is exactly 64
+(`addr5367`, received and never spent: `_56`, `_57`), each transaction whole (txid, date at
+noon UTC, net, fee, address); and the counts, net, fees and days back of a thousand addresses'
+histories (197 received, 34 spent), in whole sats.
+
+Proof: `dongryphon/MoolaKata:46861574088`, killed 55, survived 0.
+
+Doubts:
+
+- `_85` (`sats / 2`) is killed only by asserting each net is an `int`: every stub amount is even
+  (`* 700 + 1_000_000`), so the float half equals the whole one; `Tx.net` is declared `int` sats,
+  so the type is pinned as "whole sats".
+- The test addresses are plain strings (`addr<n>`), not real addresses: the stub hashes whatever
+  it is given, and these are found to sit on its hash bounds.
+- Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
+  linked), deleted after: all 55 killed locally. No stubs; the clock is fixed through
+  `clock._fixed` (monkeypatch).
