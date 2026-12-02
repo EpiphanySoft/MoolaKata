@@ -194,3 +194,32 @@ Doubts:
 1. `_figures`' `periodStart`/`periodEnd` can be None only for a part with no lines of a statement whose whole names no period (a single statement with no lines fails as `statement-empty` before it, and one with lines takes their dates). `test_a_part_of_no_lines_in_a_statement_naming_no_period_has_none` reaches it that way.
 2. A statement naming no period is dated by its lines, which take today's year (`_year_for` with no period end): an August line read in January would be dated in the coming August. Pinned as the code has it (with today in October); the owner's if doubted.
 3. The card statement's line confidences come out as 60, 92 (the payment, written with its own minus) and 60; pinned as the parser gives them, as part of the whole result.
+
+## Batch 36
+
+Files: `web/server/tests/test_import_routes.py`, `web/server/tests/test_statements.py`.
+
+Counts (35): killed 35, standing 0, queued 0, bug 0, still left 0.
+
+Twelve of them (`x__run_statement__mutmut_161`, `_165`, `_173` to `_175`, `_178` to `_182`) were already killed by batch 35's whole-result assertion in `test_a_card_statement_with_no_period_is_read_dated_by_today_and_on_the_cards_side`; the batch was taken from the round's starting records, before it.
+
+New or extended tests: the `statement` fixture records the job's state and progress as the worker is asked (`running`, 0.1); a `_held_as` helper reads an upload held for its check (account, person, file name, lines, method), asserted for a checked statement, a statement of several accounts, an empty one and a brokerage one; `test_a_statement_with_no_lines_is_held_to_be_kept_naming_its_period_or_none` pins the whole `statement-empty` error with no period; `test_a_brokerage_statement_is_held_under_its_name_for_its_check`; `test_a_statement_read_by_one_who_only_reads_the_account_holds_nothing` (write access as the statement is read).
+
+Tried locally first against a scratch copy (note 1): the same 35 killed.
+
+Stubbed at a boundary (note 6): as in batch 35, the `statement` fixture subclasses `reading.Worker` to record what it is asked, and now the job's state and progress then; the real worker reads.
+
+Proof: `MojoKata/MoolaKata:46973251003` (notes item 10), killed 35, survived 0.
+
+Bug found while settling (not a survivor's; for the coordinator to file):
+
+- `_run_statement` doesn't catch a refusal (or any error) after reading: `access.account(..., "write")` raises `Problem` (403 `share-read-only`) out of the pool thread, so the job is left `running` at 0.1 for good and the live stream never hears its end (S13.8.7), where `_run` fails its job in the refusal's words. Test `test_a_statement_read_refused_write_access_ends_its_job_in_the_refusals_words` (`test_import_routes.py`), xfail(strict, "mutation bug: a statement read refused write access leaves its job running"); it states only the state and the message, not the error's code, which is the fix's to choose. The passing test that kills 28 and 32 (`..._holds_nothing`) holds under the fix too.
+
+### Batch 35 follow-up
+
+Doubt 2 of batch 35 is a bug: a statement naming no period dates its month-and-day lines in today's year (`fallback_year = (st.periodEnd or today).year`, and `_year_for` returns it whole with no period end), so an August line read on Jan 13, 2027 is dated Aug 15, 2027, seven months in the future. A statement holds what has happened, and the importer's own rule when the period is known anchors a line's year to the period's end with one month's grace (a month past the next one is the year before); with no period, today is that anchor. S9.8.2.5.2 reads a receipt's date the same way, never in the future. Test `test_a_line_of_a_statement_naming_no_period_is_never_dated_in_the_future` (`test_statements.py`), xfail(strict, "mutation bug: a statement naming no period dates a line in today's year, in the future"): read on Jan 13, 2027, `08/15` and `Dec 20` are 2026's and `01/05` 2027's, and the period runs Aug 15, 2026 to Jan 5, 2027. It leaves out a line in the grace month (a February line read in January), which the rule as written would put a few weeks ahead.
+
+Doubts:
+
+1. `..._holds_nothing` wraps the run in `contextlib.suppress(Problem)`, since today the refusal escapes `_run_statement`; once the bug above is fixed the suppress does nothing and the test still holds.
+2. A brokerage statement's held lines are the reader's (runs of spaces made one), so its test compares with `SCHWAB`'s lines with their spaces run together rather than as written.
