@@ -880,6 +880,116 @@ def test_a_reports_answer_lists_each_connections_own_live_accounts(server, paire
     assert got == {first: [mine], second: [theirs]}
 
 
+def test_settings_connector_without_one_shows_none_locked_and_this_servers_fingerprint(
+    server, admin
+):
+    """S16.18: with no connector paired or waiting, Settings › Connector shows none, locked
+    (nothing has said otherwise), this server's fingerprint and nothing of a connector's."""
+    view = admin.get("/ui/api/settings/connector").json()
+    with server.db.read(unscoped="test") as s:
+        own = keys.short(keys.fingerprint(keys.public_of(s, server.keys.secrets)))
+    assert view == {
+        "state": "none",
+        "fingerprint": None,
+        "serverFingerprint": own,
+        "sealingKey": None,
+        "locked": True,
+        "pairedAt": None,
+        "pairedBy": None,
+        "confirmedAt": None,
+        "confirmedBy": None,
+        "lastAddress": None,
+        "knownAddress": None,
+        "newAddress": None,
+        "lastReportAt": None,
+        "page": None,
+        "silentForSeconds": None,
+        "connectorVersion": None,
+        "codeExpiresAt": None,
+        "connections": [],
+    }
+
+
+def _when(text: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(text)
+
+
+def test_settings_connector_shows_who_paired_it_and_its_live_connections_whole_in_order_made(
+    server, paired, admin
+):
+    """S16.18: Settings › Connector names who paired the connector and when, and lists the
+    paired connector's own live Connections, oldest first, each with its owner, state, last
+    run, the institution's accounts, the accounts it keeps current by name (not a deleted
+    one), its sign-in page and its host, never its settings or credentials."""
+    jane = make_user(server, "jane").id
+    later = connection(server, jane)
+    first = connection(server, jane, label="Jane's UMB login")
+    gone = connection(server, jane, label="Jane's old login")
+    elsewhere = connection(server, jane, label="Jane's login on an ended connector")
+    with server.db.tx(unscoped="test") as s:
+        # Made first, so only the order by when each was made puts it second.
+        s.get(Connection, later).createdAt = s.get(Connection, first).createdAt + dt.timedelta(
+            minutes=1
+        )
+        # Removed without being deleted, as an ended pairing leaves its own (S18.4.4).
+        s.get(Connection, gone).state = "removed"
+        ended = Connector(id=ids.new_id("Cnctr"), state="ended")
+        s.add(ended)
+        s.flush()
+        s.get(Connection, elsewhere).connectorId = ended.id
+    zeta = account(server, jane, later, name="Zeta Savings")
+    alpha = account(server, jane, later, name="Alpha Checking")
+    deleted = account(server, jane, later, name="Old Checking")
+    with server.db.tx(unscoped="test") as s:
+        s.get(Account, deleted).deletedAt = clock.now()
+        s.get(Account, zeta).syncAccount = "Savings ••0921"
+    page = "https://api.schwabapi.com/v1/oauth/authorize?client_id=KEY&state=s"
+    rep = {
+        "id": later,
+        "state": "needs-sign-in",
+        "message": "Sign in again",
+        "lastRunAt": "2026-10-15T05:40:12Z",
+        "lastRunAdded": 3,
+        "institutionAccounts": [{"name": "Individual", "last4": "4417"}],
+        "signInAddress": page,
+    }
+    r = paired.call("/connector/v1/report", {"locked": True, "connections": [rep]})
+    assert r.status_code == 200, r.text
+    view = admin.get("/ui/api/settings/connector").json()
+    with server.db.read(unscoped="test") as s:
+        row = manage.paired(s)
+        made = {cid: s.get(Connection, cid).createdAt for cid in (first, later)}
+        assert view["state"] == "paired"
+        assert (_when(view["pairedAt"]), view["pairedBy"]) == (row.pairedAt, "Ada Admin")
+        assert view["confirmedBy"] == "Ada Admin" and view["codeExpiresAt"] is None
+    assert [c["id"] for c in view["connections"]] == [first, later]
+    shown = view["connections"][1]
+    assert _when(shown.pop("createdAt")) == made[later]
+    assert shown.pop("version") >= 1
+    assert _when(shown.pop("lastRunAt")) == dt.datetime(2026, 10, 15, 5, 40, 12, tzinfo=dt.UTC)
+    assert shown == {
+        "id": later,
+        "ownerId": jane,
+        "ownerName": "Jane",
+        "driver": "schwab",
+        "label": "Jane's Schwab login",
+        "state": "needs-sign-in",
+        "message": "Sign in again",
+        "lastRunAdded": 3,
+        "institutionAccounts": [{"name": "Individual", "last4": "4417"}],
+        "accounts": [
+            {"id": alpha, "name": "Alpha Checking", "syncAccount": "Checking ••4417"},
+            {"id": zeta, "name": "Zeta Savings", "syncAccount": "Savings ••0921"},
+        ],
+        "credentialWaiting": True,
+        "signInAddress": page,
+        "signInHost": "api.schwabapi.com",
+        "host": "api.schwabapi.com",
+        "address": None,
+        "settings": None,
+    }
+
+
 def _multipart(file: bytes, meta: dict, name="schwab.ofx") -> tuple[bytes, str]:
     boundary = "mk-boundary"
     body = (
