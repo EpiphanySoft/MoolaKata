@@ -385,6 +385,55 @@ def test_a_pairing_code_needs_the_address_and_expires(server, admin_client, admi
     assert r.status_code == 403 and r.json()["code"] == "code-used"
 
 
+def test_a_pairing_code_is_compact_json_carrying_t_only_for_its_own_certificate():
+    """S18.4.1, connector-protocol.md §4.1: a pairing code is `mkp1.` and unpadded base64url
+    of the address, fingerprint and secret as JSON without spaces, as a link code is, so it is
+    as short to carry as it can be; `t`, the certificate key's fingerprint, only when the
+    certificate is MoolaKata's own."""
+    fp, cert = "ab" * 32, "cd" * 32
+    body = f'{{"a":"https://money.lan","f":"{fp}","c":"s3cret"'
+    assert manage.encode_code("https://money.lan", fp, "s3cret") == "mkp1." + keys.b64(
+        (body + "}").encode()
+    )
+    assert manage.encode_code("https://money.lan", fp, "s3cret", cert) == "mkp1." + keys.b64(
+        (body + f',"t":"{cert}"}}').encode()
+    )
+
+
+def test_a_replacement_code_shows_as_out_until_its_connector_pairs(server, admin, paired):
+    """S18.4.1, S16.18: Pair a Replacement makes a code while a connector is paired; Settings ›
+    Connector shows the newer pairing, its code out and when it expires."""
+    pair_code(admin)
+    view = admin.get("/ui/api/settings/connector").json()
+    assert view["state"] == "pairing" and view["codeExpiresAt"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: an expired replacement code hides the paired connector in Settings",
+)
+def test_an_expired_replacement_code_leaves_the_paired_connector_shown(server, admin, paired):
+    """S18.4.1, S16.18: a code is valid 24 hours; once a replacement code has expired no pairing
+    waits for it, so Settings › Connector shows the connector still paired, its lock, its
+    reports and its Connections."""
+    pair_code(admin)
+    with server.db.tx(unscoped="test") as s:
+        (waiting,) = s.query(Connector).filter_by(state="pairing").all()
+        waiting.codeExpiresAt = clock.now() - dt.timedelta(minutes=1)
+    assert admin.get("/ui/api/settings/connector").json()["state"] == "paired"
+
+
+def test_a_deleted_connector_is_neither_paired_nor_current_in_any_session(server, paired):
+    """schema.md §4: a deleted record is gone. The lookups leave a deleted connector out
+    themselves, since the server's own work reads them unscoped, where no access view does."""
+    with server.db.tx(unscoped="test") as s:
+        row = manage.paired(s)
+        assert manage.current(s) is row
+        row.deletedAt = clock.now()
+    with server.db.read(unscoped="test") as s:
+        assert manage.paired(s) is None and manage.current(s) is None
+
+
 def test_the_hello_is_limited_by_address(server):
     # S13.7.5.4: `/connector` follows `/link`'s rules, the hello 60 a minute per address, past
     # them refused `limit`, unsigned (connector-protocol.md §7).
@@ -683,10 +732,13 @@ def test_a_file_posts_refusals_say_the_size_the_hash_and_the_readers_words(serve
         assert (e.value.code, e.value.message) == (code, words)
 
 
-def test_a_posted_files_import_is_named_recorded_and_told_to_its_owner(server, monkeypatch):
+def test_a_posted_files_import_is_named_recorded_and_told_to_its_owner(
+    server, monkeypatch, frozen_clock
+):
     """S18.8, S12.6: a posted file keeps its name to 200 characters, imported or kept as a
-    statement (S1.3.3.6); Activity records an import with what it added and matched, by the
-    Connection, and only the owner's streams are told the account changed."""
+    statement (S1.3.3.6); Activity records each on its account and for its owner, by the
+    Connection (no user), with what it added and matched and when, and only the owner's
+    streams are told the account changed."""
     from moolakata.connector import files
 
     jane = make_user(server, "jane").id
@@ -705,14 +757,19 @@ def test_a_posted_files_import_is_named_recorded_and_told_to_its_owner(server, m
     assert kept.fileName == "s" * 200
     acts = {r.kind: r for r in activity_rows(server) if r.via}
     assert sorted(acts) == ["import.import", "import.kept"]
-    act = acts["import.import"]
-    detail = json.loads(act.detail)
-    assert (act.ownerId, act.via) == (jane, "MoolaKata Connector, Jane's Schwab login")
-    assert {k: detail[k] for k in ("added", "matched", "connection")} == {
-        "added": 2,
-        "matched": 0,
-        "connection": "Jane's Schwab login",
-    }
+    at = {"connection": "Jane's Schwab login", "at": "2026-10-15T12:00:00+00:00"}
+    for act, detail in (
+        (acts["import.import"], {"added": 2, "matched": 0, **at}),
+        (acts["import.kept"], at),
+    ):
+        assert (act.actorId, act.subjectKind, act.subjectId, act.ownerId, act.via) == (
+            None,
+            "account",
+            a.id,
+            jane,
+            "MoolaKata Connector, Jane's Schwab login",
+        )
+        assert json.loads(act.detail) == detail
 
 
 def test_a_posted_loan_file_leaves_out_and_keeps_rows_before_the_loan_starts(server, paired):
