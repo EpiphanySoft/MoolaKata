@@ -9,10 +9,10 @@ import re
 import argon2
 import pytest
 from conftest import make_user, new_client, sign_in
-from devmode import dev_services
+from devmode import dev_services, set_public_url
 from edits import change, make, remove, saved
 from sqlalchemy import select
-from test_users import kinds, mails, set_public_url
+from told import kinds, mails
 
 from moolakata import clock, ids, settings
 from moolakata.auth import passwords, sessions, signup

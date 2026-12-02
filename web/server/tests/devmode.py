@@ -4,6 +4,7 @@ written to the server's mail folder."""
 
 import dataclasses
 
+from moolakata import settings
 from moolakata.auth import users as accounts
 
 
@@ -11,3 +12,9 @@ def dev_services(server) -> accounts.Services:
     """The services of a server in dev mode: sign-up opens without SMTP, its links are built
     on localhost and its emails written to the mail folder."""
     return accounts.Services(dataclasses.replace(server.config, dev=True), server.services.mailer)
+
+
+def set_public_url(server):
+    """A public URL set in Settings, which links in emails are built on in place of localhost."""
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "publicUrl", "https://money.home.lan", None)

@@ -7,8 +7,12 @@ import pytest
 from conftest import make_user, sign_in
 from edits import make, remove
 from test_accounts import new_account
+from told import mails
 
 from moolakata import clock, tokens
+
+# make_user's password, which jane signs in with.
+PW = "a long user passphrase"
 
 
 @pytest.fixture
@@ -100,7 +104,6 @@ def test_someone_elses_token_cant_be_revoked(server, jane):
 def test_making_a_token_needs_the_password_again_and_is_emailed(server, jane):
     """S13.7.2 and S10.1.9: someone with a minute at an unlocked browser can't make one."""
     from sqlalchemy import select
-    from test_users import PW, mails
 
     from moolakata.store.entities.users import Session
 
@@ -117,8 +120,6 @@ def test_making_a_token_needs_the_password_again_and_is_emailed(server, jane):
 
 def test_a_password_change_or_reset_stops_every_token(server, jane):
     """S10.9.4: a token outlives neither."""
-    from test_users import PW, mails
-
     secret = make(jane, "Token", name="Laptop").json()["secret"]
     r = jane.post(
         "/ui/api/profile/password",

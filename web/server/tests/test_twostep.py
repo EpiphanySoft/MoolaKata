@@ -8,7 +8,7 @@ import urllib.parse
 import pytest
 from conftest import ADMIN_PW, make_user, new_client, sign_in, stale
 from sqlalchemy import select
-from test_users import kinds, mails
+from told import kinds, mails
 
 from moolakata import clock
 from moolakata.auth import twostep
@@ -262,7 +262,8 @@ def test_a_two_step_sign_in_from_a_new_address_is_emailed(server, frozen):
 def test_a_new_address_leaves_a_sign_in_waiting_for_its_code(server, frozen):
     """Only the links mailed to the old address end with it: a sign-in elsewhere waiting for its
     two-step code goes on."""
-    from test_users import last_link, set_public_url
+    from devmode import set_public_url
+    from told import last_link
 
     set_public_url(server)
     make_user(server, "jane")

@@ -1,12 +1,12 @@
 import datetime as dt
-import email
 import re
 
 import pytest
 from conftest import make_user, new_client, sign_in
-from devmode import dev_services
+from devmode import dev_services, set_public_url
 from edits import change, make, save_settings, saved
 from sqlalchemy import select
+from told import kinds, last_link, mails
 
 from moolakata import settings
 from moolakata.auth import passwords
@@ -17,35 +17,6 @@ from moolakata.store.entities.core import Activity
 from moolakata.store.entities.users import Session, User
 
 PW = "a long user passphrase"
-
-
-def mails(server) -> list[email.message.EmailMessage]:
-    folder = server.config.mail_dir
-    if not folder.exists():
-        return []
-    return [
-        email.message_from_bytes(
-            p.read_bytes(), _class=email.message.EmailMessage, policy=email.policy.default
-        )
-        for p in sorted(folder.iterdir())
-    ]
-
-
-def last_link(server) -> tuple[str, str]:
-    body = mails(server)[-1].get_content()
-    url = re.search(r"https://\S+", body).group(0)
-    path, _, token = url.partition("#")
-    return path, token
-
-
-def kinds(server) -> list[str]:
-    with server.db.read(unscoped="test") as s:
-        return [a.kind for a in s.scalars(select(Activity).order_by(Activity.at))]
-
-
-def set_public_url(server):
-    with server.db.tx(unscoped="test") as s:
-        settings.put(s, "publicUrl", "https://money.home.lan", None)
 
 
 # ---------- signing in and sessions (S13.7.1) ----------
@@ -1257,3 +1228,65 @@ def test_a_reset_link_is_mailed_only_to_an_active_user_who_has_joined(server, fr
     assert path == f"https://localhost:{server.config.port}/ui/reset"
     with server.db.read(unscoped="test") as s:
         assert accounts._take(s, token, "reset").userId == ann.id
+
+
+# ---------- a password changed, called directly ----------
+
+
+def test_a_password_change_is_refused_at_the_current_password_unless_it_was_found_right_and_is(
+    server,
+):
+    # S10.1.5: the current password is asked for; one found wrong, one found right against a
+    # hash changed since, and one found right with no new password chosen are all refused at
+    # the current password, with the words shown, and nothing is kept.
+    gus = make_user(server, "gus")
+    chosen = accounts.new_password(server.db, "a fresh passphrase!")
+    for checked, new in ((None, chosen), ("an earlier hash", chosen), (gus.passwordHash, None)):
+        with pytest.raises(Problem) as e, server.db.tx(user=gus.id) as s:
+            accounts.change_password(s, server.services, s.get(User, gus.id), checked, new)
+        assert [(f.field, f.code, f.message) for f in e.value.errors] == [
+            ("currentPassword", "password-wrong", "That is not your current password.")
+        ], checked
+    with server.db.read(unscoped="test") as s:
+        assert s.get(User, gus.id).passwordHash == gus.passwordHash
+    assert "user.password-changed" not in kinds(server)
+    assert mails(server) == []
+
+
+@pytest.mark.parametrize(
+    ("held", "said"),
+    [(0, ""), (1, " and its access token revoked"), (2, " and its 2 access tokens revoked")],
+)
+def test_a_changed_password_is_the_users_own_doing_and_mailed_with_the_tokens_it_stopped(
+    server, frozen, held, said
+):
+    # S10.1.5: the new password is kept, changed now; S10.9.4: every access token of the user
+    # stops, and S10.1.9: the email tells the user so, one token or many; S10.8: logged as the
+    # user's own doing, about them, theirs and the admins'.
+    from moolakata import tokens
+
+    gus = make_user(server, "gus")
+    chosen = accounts.new_password(server.db, "a fresh passphrase!")
+    with server.db.tx(unscoped="test") as s:
+        for i in range(held):
+            tokens.make(s, gus.id, f"Laptop {i}", "all", [], 30)
+    with server.db.tx(user=gus.id) as s:
+        u = s.get(User, gus.id)
+        accounts.change_password(s, server.services, u, u.passwordHash, chosen)
+    with server.db.read(unscoped="test") as s:
+        u = s.get(User, gus.id)
+        assert (u.passwordHash, u.passwordChangedAt) == (chosen.hash, frozen)
+        (a,) = s.scalars(select(Activity).where(Activity.kind == "user.password-changed")).all()
+        assert (a.actorId, a.subjectKind, a.subjectId, a.ownerId, a.forAdmins) == (
+            gus.id,
+            "user",
+            gus.id,
+            gus.id,
+            True,
+        )
+    (msg,) = mails(server)
+    assert (msg["To"], msg["Subject"]) == ("gus@home.lan", "Your MoolaKata password was changed")
+    assert msg.get_content() == (
+        "Hello Gus,\n\nThe password for gus was just changed, and every session was signed out"
+        f"{said}. If you didn't do this, ask an admin to reset your account.\n"
+    )
