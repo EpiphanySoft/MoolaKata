@@ -625,3 +625,166 @@ def test_a_plan_with_no_budget_has_none_for_the_year_not_zero(jane):
     assert [(x["person"]["name"], x["spent"], x["budget"]) for x in sp["byPerson"]] == [
         ("Sam Lee", "0.00", None)
     ]
+
+
+def test_a_gifts_occasion_is_labelled_by_its_key(jane):
+    """S7.8.1: a gift's occasion reads as the date it is for: none is an idea, the birthday
+    and the wedding anniversary by their names, a holiday by its own, a plan's occasion by
+    its name (an unnamed anniversary as one), and a key naming no holiday on the list nor
+    occasion of the plan as an occasion."""
+    lisa = person(
+        jane,
+        occasions=[
+            {"kind": "anniversary", "month": 3, "day": 14},
+            {"kind": "custom", "name": "First job", "month": 9, "day": 1},
+        ],
+    )
+    occ = {o["kind"]: o["id"] for o in lisa["plan"]["occasions"]}
+    keys = [
+        None,
+        "birthday",
+        "wedding",
+        "holiday:christmas",
+        "holiday:festivus",
+        f"occasion:{occ['anniversary']}",
+        f"occasion:{occ['custom']}",
+        "occasion:Occsn_gone",
+    ]
+    for k in keys:
+        gift(jane, people=[lisa["id"]], description=f"For {k}", occasion=k,
+             occasionYear=2026 if k else None)  # fmt: skip
+    got = {g["description"]: g["occasionLabel"] for g in jane.get("/ui/api/gifts").json()["items"]}
+    assert got == {
+        "For None": "An idea",
+        "For birthday": "Birthday",
+        "For wedding": "Wedding anniversary",
+        "For holiday:christmas": "Christmas",
+        "For holiday:festivus": "An occasion",
+        f"For occasion:{occ['anniversary']}": "Anniversary",
+        f"For occasion:{occ['custom']}": "First job",
+        "For occasion:Occsn_gone": "An occasion",
+    }
+
+
+def test_upcoming_dates_run_from_today_to_the_sixtieth_day_each_with_its_own_gifts(server, jane):
+    """S7.7.3: the dates of the next 60 days, today's and the sixtieth day's among them, in
+    the plans of others (the user's own plan has none), each with its person (never a
+    deleted one: their plans go with them, S7.8.6), whether it is inside its lead time (the
+    lead's last day too), and the gifts for that person, occasion and year that aren't
+    received, what those cost but ideas counting toward it."""
+    from decimal import Decimal
+
+    from test_people import me
+
+    from moolakata import gifts
+    from moolakata.gifts import Named
+
+    def custom(name, month, day):
+        return {"kind": "custom", "name": name, "month": month, "day": day}
+
+    bob = person(jane, name="Bob Lee", sex="male", birthMonth=10, birthDay=20)
+    # Her birthday in March comes first in her dates, and is out of the window.
+    lisa = person(
+        jane,
+        birthMonth=3,
+        birthDay=3,
+        occasions=[
+            custom("Recital", 10, 11),
+            custom("Show", 10, 25),
+            custom("Fair", 12, 10),
+            custom("Late fair", 12, 11),
+        ],
+    )
+    # Jane's own plan, sorted between them: her birthday is for others to plan.
+    profile = jane.get("/ui/api/profile").json()
+    saved(change(jane, "User", profile, birthMonth=10, birthDay=15))
+    assert make(jane, "GfPln", personId=me(jane)).status_code == 200
+    show = next(o["id"] for o in lisa["plan"]["occasions"] if o["name"] == "Show")
+    for who, desc, status, cost, key, year in (
+        (bob, "Book idea", "idea", "5", "birthday", 2026),
+        (bob, "Scarf", "planned", "20", "birthday", 2026),
+        (bob, "Last year's", "planned", "7", "birthday", 2025),
+        (bob, "From Bob", "received", "9", "birthday", 2026),
+        (bob, "For his show", "planned", "3", f"occasion:{show}", 2026),
+        (lisa, "Her birthday", "planned", "11", "birthday", 2026),
+    ):
+        gift(jane, people=[who["id"]], description=desc, status=status, cost=cost,
+             occasion=key, occasionYear=year)  # fmt: skip
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    with server.db.read(user=jane_id) as s:
+        up = gifts.upcoming(s, jane_id, dt.date(2026, 10, 11))
+        # A date's gifts come in no set order.
+        got = [
+            (u.person, u.date.label, u.date.date, u.days, u.inLead,
+             sorted(g.description for g in u.gifts), u.planned)
+            for u in up
+        ]  # fmt: skip
+    b, li = Named(bob["id"], "Bob Lee", False), Named(lisa["id"], "Lisa Doe", False)
+    assert got == [
+        (li, "Recital", dt.date(2026, 10, 11), 0, True, [], Decimal(0)),
+        (b, "Birthday", dt.date(2026, 10, 20), 9, True, ["Book idea", "Scarf"], Decimal(20)),
+        (li, "Show", dt.date(2026, 10, 25), 14, True, [], Decimal(0)),
+        (li, "Fair", dt.date(2026, 12, 10), 60, False, [], Decimal(0)),
+    ]
+    assert {type(u.planned) for u in up} == {Decimal}
+
+
+def test_what_is_still_missing_for_a_date_counts_its_gifts(jane):
+    """S7.7.3: what is still missing for a date: its ideas while it has nothing else, then
+    what is planned, then what is bought or given, each counted."""
+    lisa = person(jane, birthMonth=10, birthDay=20)
+
+    def missing():
+        [u] = jane.get("/ui/api/gifts/upcoming").json()["items"]
+        return u["missing"]
+
+    def add(desc, status):
+        gift(jane, people=[lisa["id"]], description=desc, status=status, occasion="birthday",
+             occasionYear=2026)  # fmt: skip
+
+    add("Paints", "idea")
+    add("Kite", "idea")
+    assert missing() == "2 ideas, nothing bought"
+    add("Puzzle", "planned")
+    assert missing() == "1 planned, nothing bought"
+    add("Book", "bought")
+    add("Card", "given")
+    assert missing() == "2 bought"
+
+
+def test_a_bought_gift_whose_purchase_is_deleted_counts_in_no_year(jane):
+    """S7.8.4: a gift's spending counts in its occasion's year, else its purchase's: a bought
+    idea whose purchase was deleted has neither, so counts in no year."""
+    lisa = person(jane)
+    card = new_account(jane, name="Card", type="credit-card")
+    t = add(jane, card["id"], "-35.00", "2025-10-09", payee="Michaels")
+    gift(jane, people=[lisa["id"]], status="bought", cost="35", transactionId=t["id"])
+    sp = jane.get("/ui/api/gifts/spending?year=2025").json()
+    assert sp["byYear"] == [{"label": "2025", "amount": "35.00"}]
+    txn = next(
+        x
+        for x in jane.get("/ui/api/transactions", params={"account": card["id"]}).json()["items"]
+        if x["id"] == t["id"]
+    )
+    saved(remove(jane, "Txn", txn))
+    sp = jane.get("/ui/api/gifts/spending?year=2025").json()
+    assert (sp["byYear"], sp["byPerson"][0]["spent"]) == ([], "0.00")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: an occasion beginning in a later year is listed before it begins",
+)
+def test_an_occasion_isnt_dated_before_the_year_it_begins(jane):
+    """S7.7.1, S7.7.3: an anniversary or other occasion with the year it began is a date from
+    then on, as the wedding anniversary is: in a year before it, it isn't one of the person's
+    dates, so not upcoming, nor counted with a negative number of years."""
+    person(
+        jane,
+        occasions=[
+            {"kind": "anniversary", "month": 10, "day": 20, "year": 2027},
+            {"kind": "custom", "name": "Graduation", "month": 10, "day": 25, "year": 2027},
+        ],
+    )
+    up = jane.get("/ui/api/gifts/upcoming").json()["items"]
+    assert [(u["label"], u["date"], u["turns"]) for u in up] == []
