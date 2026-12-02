@@ -821,6 +821,97 @@ def test_a_part_of_no_lines_in_a_statement_naming_no_period_has_none(
     assert _held_as(held) == (checking["id"], me, "s.pdf", lines, "text")
 
 
+def test_a_statement_of_several_accounts_offers_each_part_to_the_accounts_it_could_fill(
+    server, jane, statement
+):
+    """S1.3.3.5: each part of a statement of several accounts goes to the one account whose
+    last four digits its header shows, else to one the person chooses among those, by name,
+    that keep statements and they may write (S1.11): never cash on hand, whatever its digits.
+    Each part is read as a statement of its own (named by the whole's institution where neither
+    it nor its account names one), its lines marked as already in its account or not
+    (S1.3.3.3), and the whole is held, with the first part's parse and each part's, for its
+    check."""
+    from decimal import Decimal
+
+    from test_accounts import add
+
+    upload_to = new_account(jane, name="Nameless", institution=None, mask="5555")
+    checking = new_account(jane, name="Free Checking", institution="UMB Bank", mask="4821")
+    savings = new_account(jane, name="Savings", type="savings", institution="UMB Bank", mask="1111")
+    new_account(jane, name="Wallet", type="cash", institution=None, mask="9030")
+    add(jane, checking["id"], "2000.00", day="2026-09-15")
+    me = upload_to["ownerId"]
+    job, _ = statement(me, upload_to["id"], COMBINED)
+    assert (job.state, job.progress, job.error) == ("done", 1.0, None)
+
+    def row(day: str, description: str, amount: str, present: bool = False) -> dict:
+        return {
+            "date": day,
+            "description": description,
+            "amount": Decimal(amount),
+            "confidence": 88,
+            "present": present,
+            "ignored": None,
+        }
+
+    def offered(*accounts: dict) -> list[dict]:
+        return [{"id": a["id"], "name": a["name"], "mask": a["mask"]} for a in accounts]
+
+    assert job.result == {
+        "needsReview": True,
+        "uploadId": job.result["uploadId"],
+        "fileName": "s.pdf",
+        "method": "text",
+        "accountId": upload_to["id"],
+        "parts": [
+            {
+                "index": 0,
+                "last4": "4821",
+                "header": "Free Checking Account Number XXXXXX4821",
+                "lineCount": 11,
+                "accountId": checking["id"],
+                "candidates": offered(checking),
+                "institution": "UMB Bank",
+                "periodStart": "2026-09-01",
+                "periodEnd": "2026-09-30",
+                "opening": Decimal("1000.00"),
+                "closing": Decimal("1500.00"),
+                "rows": [
+                    row("2026-09-15", "ACME CORP PAYROLL", "2000.00", present=True),
+                    row("2026-09-20", "ONLINE TRANSFER TO SAVINGS", "-1500.00"),
+                ],
+            },
+            {
+                "index": 1,
+                "last4": "9030",
+                "header": "Savings Account Number XXXXXX9030",
+                "lineCount": 6,
+                "accountId": None,
+                "candidates": offered(checking, upload_to, savings),
+                "institution": "UMB Bank, n.a.",
+                "periodStart": "2026-09-01",
+                "periodEnd": "2026-09-30",
+                "opening": Decimal("10000.00"),
+                "closing": Decimal("11502.10"),
+                "rows": [
+                    row("2026-09-20", "ONLINE TRANSFER FROM CHECKING", "1500.00"),
+                    row("2026-09-30", "INTEREST PAID", "2.10"),
+                ],
+            },
+        ],
+    }
+    held = imports._held[job.result["uploadId"]]
+    # The reader gives each line with its runs of spaces as one.
+    read = [" ".join(x.split()) for x in COMBINED.splitlines()]
+    assert _held_as(held) == (upload_to["id"], me, "s.pdf", read, "text")
+    assert [[r.description for r in p.rows] for p in held.parts] == [
+        ["ACME CORP PAYROLL", "ONLINE TRANSFER TO SAVINGS"],
+        ["ONLINE TRANSFER FROM CHECKING", "INTEREST PAID"],
+    ]
+    assert held.statement is held.parts[0]
+    assert held.decisions == {}
+
+
 def test_a_statement_with_no_lines_is_held_to_be_kept_naming_its_period_or_none(
     server, jane, statement
 ):
