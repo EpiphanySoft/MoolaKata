@@ -369,3 +369,42 @@ Doubts:
 - `sealedCredential = ""` and `syncAccount = ""` are killed by asserting None in the rows; through the API alone `""` reads the same (`credentialWaiting` false, no sync account shown), so these pin the stored shape, not something a user sees.
 - The first proof helper call failed with "the run didn't appear", although the run had started (46923984326, on 5d0e851c): the helper's run list missed it for its 5 minutes. I waited on it with `prove.py ... --run 46923984326` instead. Two "completed" notices for the background wait came early, while the helper was still running; I went by the helper's own exit.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
+
+## Batch 17
+
+Files: `web/server/tests/test_connector.py` (tests `test_settings_connector_without_one_shows_none_locked_and_this_servers_fingerprint`, the whole view with no connector; `test_settings_connector_shows_who_paired_it_and_its_live_connections_whole_in_order_made`, through the pairing, a report and Settings › Connector, with rows set in the test for the order made (`createdAt`), a removed-not-deleted Connection, a live Connection on an ended connector, a deleted account and a second sync account). No stubs.
+
+Counts (40): killed 23, standing 1, queued 16, bug 0, still left 0.
+
+Standing:
+
+- `moolakata.ui.connector.x_view__mutmut_59`: standing: filter, `Connection.deleted == false()` in `view`'s list; it runs in the admin's session, whose access view for `Connection` (access_views `_connection`, admins: `NOT effectiveDeleted`) leaves deleted rows out.
+
+Queued (all in moolakata/ui/connector.py):
+
+- `x_connection_out__mutmut_10`: remove: `c.settings or "{}"`; settings is NOT NULL with default `'{}'` and only written as `json.dumps(...)` (as batch 15's).
+- `x_connection_out__mutmut_75`: remove: `c.institutionAccounts or "[]"`; NOT NULL with default `'[]'`, only written as `json.dumps(...)` by the report.
+- `x_connection_out__mutmut_64`: remove: `x.get("name", "")`'s default; the report stores every institution account with a `name` (`_short(...) or ""`), so the default is never read.
+- `x_connection_out__mutmut_66`: remove: same default; same reason.
+- `x_connection_out__mutmut_69`: remove: same default; same reason.
+- `x_connection_out__mutmut_14`: equivalent: `manage.ADDRESS.get(c.driver, None)`; for a driver naming no server both look up a key no settings hold (`_check_settings` keeps only its driver's own fields), so `address` is None either way.
+- `x_connection_out__mutmut_16`: equivalent: `ADDRESS.get(c.driver, )`; same reason.
+- `x_connection_out__mutmut_17`: equivalent: `ADDRESS.get(c.driver, "XXXX")`; same reason.
+- `x_connection_out__mutmut_57`: remove: `ownerName`'s `if owner else "?"`; a Connection's owner is always found: a user is never deleted (`_user_delete` refuses), its Connections go with it (`ownerId` CASCADE), and both callers' sessions read the owner (admins read every user, an owner itself).
+- `x_connection_out__mutmut_58`: remove: the `"?"` text of that fallback; same reason.
+- `x_connection_out__mutmut_100`: equivalent: unread text, the `unscoped=` reason.
+- `x_connection_out__mutmut_101`: equivalent: unread text, the same reason upper-cased.
+- `x_view__mutmut_38`: remove: `if row.pairedById` guard; every pairing is made by an admin (`manage.pair_code` sets `pairedById=by`), and even without one `s.get(User, None)` finds none (with a warning).
+- `x_view__mutmut_109`: remove: `pairedBy`'s `if by`; `by` is always found (pairedById always set, users never deleted, admins read every user).
+- `x_view__mutmut_45`: equivalent: `if row.confirmedById` guard; for an unconfirmed pairing `s.get(User, None)` finds none (SQLAlchemy warns, no error), so `confirmedBy` is None either way. A `remove:` the owner may prefer, though leaning on that warning is the less clear code.
+- `x_view__mutmut_116`: remove: `codeExpiresAt`'s `if row.state == "pairing"`; `current` returns only a paired or pairing row and pairing clears `codeExpiresAt` (`answer_pair`), so a paired row never has one.
+
+Proof: `EpiphanySoft/MoolaKata:46932659008`, killed 23, survived 17 (exactly the 1 standing and 16 queued).
+
+Doubts:
+
+- `x_view__mutmut_60`, `_65`, `_66` (`Connection.state != "removed"`) are killed with a Connection on the paired connector set to `removed` without deleting it, as batch 13 did; `_end` leaves exactly that shape but only on an ended connector, and Remove does both, so on the shown connector the term restates `deleted == false()` for rows code makes (shape; notes item 3).
+- `x_view__mutmut_58` (`Connection.connectorId == row.id`) is killed with a live Connection set onto an ended connector in the test. Code makes that shape only while a replacement code is out (the view shows the pairing row, the live Connections are the paired one's); I didn't use that case since the walk's "Settings › Connector always shows the paired connector" may change what it shows then (the existing `test_a_replacement_code_shows_as_out_until_its_connector_pairs` still asserts `pairing`).
+- The order tests set `createdAt` and a second `syncAccount` in the test, so that the order made differs from the order inserted and the two accounts read apart.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly the 17 above survived, the rest killed.
+- The proof helper again printed "the run didn't appear" though the run had started (46932659008, on 1edf9b6b); I waited on it with `prove.py ... --run 46932659008`.
