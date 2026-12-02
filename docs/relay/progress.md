@@ -1106,3 +1106,86 @@ Doubts:
   `server.guard.snapshot()` directly.
 - Local tries used a scratch copy of the package (with `web/VERSION`, `docs` and `web/ui`
   linked), deleted after: 22 killed, `_53`, `_57`, `_58` survived.
+
+## Batch 22
+
+Files: `web/server/tests/test_receipts_edges.py`.
+
+Counts (39): killed 19 (proof pending), standing 0, queued 20, bug 0, still left 0.
+
+Killed: `x_sniff__mutmut_32`, `_33`, `_35`–`_37`, `_40`, `_41` (each HEIF brand, heic, heix,
+heim, heis, mif1 and msf1, is read as HEIC: the existing parametrized sniff test takes the four
+it lacked); `x__open_image__mutmut_7`, `_8`, `_14`, `_15` (S9.8.4.3: an 8,000 × 5,000 image,
+exactly the cap, gets its 360 × 225 thumbnail; 40,000,001 pixels refused at `file`,
+`image-too-large`, "The image is larger than 40 million pixels."); `x_thumbnail__mutmut_18`,
+`_23` (S9.5: a letter page, 612 × 792 points, drawn straight at 360 high is 279 wide, pdfium
+rounding its 278.2 up; drawn larger and shrunk it would be 278); `_24`, `_25`, `_30`, `_32`
+(S9.8.4.3: a page claiming 1,000,000 points a side gets a 360 × 360 thumbnail: drawn within the
+cap; the changes draw it far smaller, or past pdfium's own 2 GiB bitmap limit, which it refuses
+whatever the memory, so no thumbnail); `_38`, `x_as_jpeg__mutmut_2` (a transparent PNG's
+thumbnail decodes as RGB, and `as_jpeg` of it is an RGB JPEG; with `convert(None)` JPEG can't
+write RGBA).
+
+Queued:
+
+- `moolakata.receipts.x_sniff__mutmut_8`: equivalent: `b"\xFF\xD8\xFF"` is the same bytes as
+  `b"\xff\xd8\xff"` (a hex escape's case doesn't matter).
+- `moolakata.receipts.x_sniff__mutmut_14`: equivalent: `\x1A` is the same byte as `\x1a`.
+- `moolakata.receipts.x_thumbnail__mutmut_31`: remove: `max(w * h, 1)` guards no zero: pdfium
+  reads a zero-size page as letter (612 × 792), so the guard acts only on a page under one
+  square point (0.01 points a side: a 64-pixel thumbnail, 45 with `2`). It could go, the cap
+  being `(MAX_PIXELS / (w * h)) ** 0.5`.
+- `moolakata.receipts.x_thumbnail__mutmut_42`: mark: `thumbnail(…, None)` resamples with Pillow's
+  default BICUBIC in place of LANCZOS: same size, pixels a little different; no rule names the
+  filter, and a test could only compare it with Pillow's own LANCZOS output.
+- `moolakata.receipts.x_thumbnail__mutmut_44`: mark: as `_42` (the argument left out: BICUBIC).
+- `moolakata.receipts.x_thumbnail__mutmut_51`: equivalent: Pillow's WebP quality is 80 when none
+  is given (`encoderinfo.get("quality", 80)`, Pillow 12.3).
+- `moolakata.receipts.x_thumbnail__mutmut_53`: equivalent: `Image.save` upper-cases the format,
+  so `"webp"` is `"WEBP"`.
+- `moolakata.receipts.x_thumbnail__mutmut_54`: mark: WebP quality 81 in place of 80: a tuning
+  value no requirement names (S9.5 says "small WebP images"); WebP's output doesn't say its
+  quality, so only the encoder's bytes could pin it.
+- `moolakata.receipts.x_thumbnail__mutmut_55`: equivalent: unread text: the log line of a picture
+  that can't be drawn. (`None` as the message, like `_58` and `_59`, makes logging report a
+  formatting error to stderr when a handler formats it; `thumbnail` still gives None.)
+- `moolakata.receipts.x_thumbnail__mutmut_56`: equivalent: unread text, as `_55`.
+- `moolakata.receipts.x_thumbnail__mutmut_57`: equivalent: unread text, as `_55`.
+- `moolakata.receipts.x_thumbnail__mutmut_58`: equivalent: unread text, as `_55`.
+- `moolakata.receipts.x_thumbnail__mutmut_59`: equivalent: unread text, as `_55`.
+- `moolakata.receipts.x_thumbnail__mutmut_60`: equivalent: unread text, as `_55`.
+- `moolakata.receipts.x_thumbnail__mutmut_61`: equivalent: unread text, as `_55`.
+- `moolakata.receipts.x_thumbnail__mutmut_62`: equivalent: unread text, as `_55`.
+- `moolakata.receipts.x_thumbnail__mutmut_63`: equivalent: unread text, as `_55`.
+- `moolakata.receipts.x_as_jpeg__mutmut_12`: mark: JPEG quality left to Pillow's 75 in place of
+  88: a tuning value no requirement names (S9.1 says "converted to JPEG").
+- `moolakata.receipts.x_as_jpeg__mutmut_14`: equivalent: `Image.save` upper-cases the format, so
+  `"jpeg"` is `"JPEG"`.
+- `moolakata.receipts.x_as_jpeg__mutmut_15`: mark: JPEG quality 89 in place of 88, as `_12`.
+
+Proof: proof pending (dongryphon/MoolaKata:46975376017, `mutate receipts.n-1 (39 changes)`): every
+other job had finished; the one mutate job, holding all 39 changes, was still running at 5:50 PM
+(started 4:21 PM; the run itself at 3:32 PM), so no outcome is read yet. Local tries expect
+killed 19, survived 20 (the 20 queued). The run was left running, not cancelled.
+
+Doubts:
+
+- `_18` and `_23` are killed by a size one pixel apart (279 drawn straight, 278 drawn larger and
+  shrunk), which rests on pdfium rounding a part pixel up and Pillow's `thumbnail` rounding to
+  the nearest; both are pinned by the lock file. What it states is S9.8.4.5's cost: a page is
+  drawn at the size it's shown, not drawn at up to 40 million pixels and shrunk. The owner may
+  prefer these queued `mark:`.
+- Found beyond the batch: the 0.1 floor in `max(THUMB / max(w, h), 0.1)` only makes a page over
+  3,600 points (50 inches) draw at a tenth of its size, larger than 360, to be shrunk after: a
+  `remove:` candidate for the owner (the thumbnail would be the same size without it).
+- `_12`, `_15`, `_54`: the JPEG's quality could be pinned through its quantization tables (Pillow
+  reads them); I queued all three quality values alike, as `mark:`, since no requirement names
+  either number. If the owner names them (S9.1, S9.5), the JPEG's two are a short test.
+- `as_jpeg` is tested on a PNG with transparency: pi_heif here only decodes, so no HEIC with an
+  alpha channel can be made in a test; `as_jpeg` opens whatever Pillow opens.
+- No stand-ins: the tests call `receipts.thumbnail` and `receipts.as_jpeg` on real files (a PDF
+  written by hand with the page size it claims, PNGs made by Pillow, `huge_png`'s head).
+- Local tries used a scratch copy of the package (with `web/VERSION`, `docs` and `web/ui`
+  linked; under `ulimit -v`), deleted after: 19 killed, the 20 queued survived. pdfium's own
+  limit (a 23,000-pixel square bitmap made, 23,200 refused, with memory to spare) is why `_25`
+  and `_30` fail in CI the same as here.
