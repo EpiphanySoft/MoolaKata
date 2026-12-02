@@ -589,6 +589,63 @@ def _multipart(file: bytes, meta: dict, name="schwab.ofx") -> tuple[bytes, str]:
     return body, f"multipart/form-data; boundary={boundary}"
 
 
+def _request(ctype: str | None):
+    """A request carrying only its Content-Type, as `files.parts` reads it."""
+    from starlette.requests import Request
+
+    headers = [] if ctype is None else [(b"content-type", ctype.encode("latin-1"))]
+    return Request({"type": "http", "headers": headers})
+
+
+def test_a_file_post_refusal_carries_its_code_and_words():
+    """Protocol §7: a refusal is its code and the words the connector shows; the upload limit's
+    wait is whole seconds rounded up, never under one (S13.7.5.3)."""
+    from moolakata.connector import files
+
+    e = files.Refused("too-large", "Files are up to 1 MB.")
+    assert (e.code, e.message, str(e)) == (
+        "too-large",
+        "Files are up to 1 MB.",
+        "Files are up to 1 MB.",
+    )
+    words = "The owner's upload limit for this hour is reached."
+    waits = {}
+    for wait in (0.0, 0.2, 1.0, 1.01, 59.5):
+        e = files.Limit(wait)
+        assert (e.code, e.message, str(e)) == ("limit", words, words)
+        waits[wait] = e.retry_after
+    assert waits == {0.0: "1", 0.2: "1", 1.0: "1", 1.01: "2", 59.5: "60"}
+
+
+def test_a_file_post_without_a_content_type_is_refused_as_not_multipart():
+    from moolakata.connector import files
+
+    body, _ = _multipart(OFX, {"connectionId": "Conn_x"})
+    for ctype in (None, "", "application/octet-stream"):
+        with pytest.raises(ValueError, match="A file post is multipart"):
+            files.parts(_request(ctype), body)
+
+
+def test_a_file_posts_parts_are_read_through_their_transfer_encoding():
+    """A part sent base64 (RFC 2045) is read as the bytes it encodes, the meta's JSON too."""
+    import base64
+
+    from moolakata.connector import files
+
+    meta = {"connectionId": "Conn_x", "fileName": "schwab.ofx"}
+    boundary = "mk-boundary"
+    body = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="meta"\r\n'
+        "Content-Type: application/json\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+        f"{base64.b64encode(json.dumps(meta).encode()).decode()}\r\n"
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="schwab.ofx"\r\n'
+        "Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+        f"{base64.b64encode(OFX).decode()}\r\n--{boundary}--\r\n"
+    ).encode()
+    got = files.parts(_request(f"multipart/form-data; boundary={boundary}"), body)
+    assert got == (OFX, meta)
+
+
 def test_a_posted_loan_file_leaves_out_and_keeps_rows_before_the_loan_starts(server, paired):
     """S18.8, S1.9.3: the connector's file goes through the same import, so a loan's row dated
     before the loan starts is left out, kept on the import with why, and alerted to its owner."""
