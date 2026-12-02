@@ -195,3 +195,31 @@ Doubts:
 4. `int(wait) + 1` gives 901 when the lock has exactly 900 s left (a second more than
    `ratelimit.too_many`'s `ceil`); harmless, not a bug, but the two Retry-After roundings
    differ (also in `ui/linked.py` and `ui/settings.py`).
+
+## Batch 35
+
+Files: `web/server/tests/test_welcome.py` (one new test: words typed back that aren't the ones
+shown, one wrong and one left out, are refused each under its own field, the right one not,
+with the field errors' code and words and the refusal's detail exact; one existing test takes
+more: a server with its key refuses a new phrase with its code and detail exact, the text the
+welcome's Show My Recovery Phrase shows), `web/server/tests/test_unlock.py` (batch 34's
+slowing test no longer waits: the guard gets a set clock and the pause steps that clock, so
+the test asserts the pause asked for is exactly 0.5 s, names unchanged).
+
+Counts (16): killed 15, standing 0, queued 1, bug 0, still left 0.
+
+Queued:
+- `moolakata.ui.welcome.x_words_wrong__mutmut_17`: equivalent: a word number left out reads
+  as "xxxx" in place of "", and no BIP39 word starts with "xxxx", so it is refused the same.
+
+Stand-in: `moolakata.ui.unlock.asyncio` replaced (in the slowing test) by one whose `sleep`
+records the pause and steps the guard's set clock by it: the wall clock is the boundary.
+
+Proof: `donclaudio777/MoolaKata:46951718316` (success): killed 15, survived 1 (the one queued).
+
+Doubts:
+1. The field errors' words ("Not the word shown: check your sheet.") are pinned as user-facing:
+   the welcome and a rotation show them under each word field (S15.6.1).
+2. `test_unlock.py::test_ten_wrong_phrases_lock_the_unlock_out` (not this lane's) still waits
+   about 10.5 s on the real pauses of the fifth to tenth wrong phrase (its run here: 10.53 s);
+   the same set-clock stand-in would make it instant. Left as it is, outside this batch.
