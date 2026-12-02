@@ -1555,3 +1555,49 @@ def test_turning_a_source_off_keeps_its_places(server):
     row = [x for x in admin.get("/ui/api/price-sources").json()["sources"] if x["id"] == src.id]
     off = saved(change(admin, "Src", row[0], enabled=False))
     assert (off["enabled"], off["preference"]) == (False, {"crypto": 3})
+
+
+def test_a_keyed_source_is_on_only_with_its_key_and_the_guard_follows_it_on_and_off(server):
+    """S4.2.3, S13.5: a source that needs a key is refused on, at its switch, until it has
+    one; turned on, the server may reach its hosts from that save on, and turned off, no
+    longer."""
+    admin = sign_in(server, "admin", ADMIN_PW)
+    src = make(admin, "Src", name="tiingo").json()
+    r = change(admin, "Src", src, enabled=True)
+    assert r.status_code == 422
+    assert _refusals(r) == [
+        ("enabled", "key-needed", "Tiingo needs its key before it can be enabled.")
+    ]
+    keyed = saved(change(admin, "Src", src, apiKey="abcdef0123456789"))
+    with pytest.raises(Exception, match="not a host"):
+        server.guard.check("api.tiingo.com", 443)
+    on = saved(change(admin, "Src", keyed, enabled=True))
+    server.guard.check("api.tiingo.com", 443)
+    saved(change(admin, "Src", on, enabled=False))
+    with pytest.raises(Exception, match="not a host"):
+        server.guard.check("api.tiingo.com", 443)
+
+
+def test_a_source_changed_tells_every_admin_who_changed_which_of_its_fields(server):
+    """S4.2.3, S10.8: a change to a source is told to every admin, and no one else, naming
+    who made it and each field it changed, never the key itself (R3.8)."""
+    bob = make_user(server, "bob")
+    eve = make_user(server, "eve", admin=True)
+    admin = sign_in(server, "admin", ADMIN_PW)
+    src = make(admin, "Src", name="tiingo").json()
+    places = {"equity": 2, "etf": 1, "mutual-fund": 1}
+    saved(change(admin, "Src", src, apiKey="abcdef0123456789", enabled=True, preference=places))
+    with server.db.read(unscoped="test") as s:
+        by = Rows(s).owner
+
+    def changes(name):
+        items = sign_in(server, name).get("/ui/api/activity").json()["items"]
+        return [(e["kind"], e["actorId"], e["text"]) for e in items
+                if e["kind"] != "prices.source-added"
+                and not e["kind"].startswith(("signin", "user."))]  # fmt: skip
+
+    assert changes(eve.username) == [(
+        "prices.source-changed", by,
+        "Ada Admin changed the key, on or off and the order of the price source tiingo",
+    )]  # fmt: skip
+    assert changes(bob.username) == []

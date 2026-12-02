@@ -57,10 +57,13 @@ def test_a_sources_key_is_set_with_it_or_after_and_refused_when_it_cant_be_one(a
     coinbase = make(admin_client, "Src", name="coinbase").json()
     _refused(change(admin_client, "Src", coinbase, apiKey="abcdef0123456789"), 422, "apiKey",
              "no-key", "Coinbase needs no key.")  # fmt: skip
-    for bad in ("short", "x" * 201, "abcd efgh ijkl", "  "):
+    for bad in ("short", "abcdefg", "x" * 201, "abcd efgh ijkl", "  "):
         _refused(change(admin_client, "Src", tiingo, apiKey=bad), 422, "apiKey", "key-invalid",
                  "Paste the key as the source gives it.")  # fmt: skip
-    assert saved(change(admin_client, "Src", tiingo, apiKey="  " + "k" * 200 + " "))["key"]
+    # A key of 8 to 200 characters is taken, both bounds included, once its ends are trimmed.
+    for good in ("abcdefgh", "  " + "k" * 200 + " "):
+        tiingo = saved(change(admin_client, "Src", tiingo, apiKey=good))
+        assert tiingo["key"]
     tiingo = admin_client.get("/ui/api/price-sources").json()["sources"][0]
     _refused(change(admin_client, "Src", tiingo, name="cboe"), 422, "name", "source-fixed",
              "A source keeps its name; add another.")  # fmt: skip
