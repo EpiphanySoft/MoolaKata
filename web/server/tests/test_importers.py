@@ -87,6 +87,44 @@ def test_csv_option_rows_are_contracts():
     )
 
 
+def test_an_option_rows_action_names_its_trade_or_its_end_in_any_brokers_words():
+    """S3.2.1: a CSV's option row says whether it opens or closes, or how it ended. A buy is
+    written "buy" or "bought", a sale "sell" or "sold", a close "close" or "closing", in any
+    case."""
+    data = (
+        b"Date,Action,Symbol,Quantity,Price,Fees & Comm,Amount\n"
+        b"08/03/2026,Buy to Open,AAPL 09/18/2026 150.00 P,1,3.00,0.65,-300.65\n"
+        b"08/04/2026,YOU BOUGHT OPENING TRANSACTION,AAPL 09/18/2026 150.00 P,1,3.10,,-310.00\n"
+        b"08/05/2026,Sell to Close,AAPL 09/18/2026 150.00 P,1,3.50,0.65,349.35\n"
+        b"08/06/2026,YOU SOLD CLOSING TRANSACTION,AAPL 09/18/2026 150.00 P,1,3.60,,360.00\n"
+        b"08/07/2026,Bought To Close,AAPL 09/18/2026 150.00 P,1,1.00,,-100.00\n"
+        b"09/18/2026,Expired,AAPL 09/18/2026 150.00 P,1,,,\n"
+        b"09/18/2026,Exercised,AAPL 09/18/2026 150.00 P,1,,,\n"
+    )
+    p = csvfile.read(data, csvfile.propose(data, trades=True)["mapping"])
+    assert [r.kind for r in p.rows] == [
+        "buy-to-open",
+        "buy-to-open",
+        "sell-to-close",
+        "sell-to-close",
+        "buy-to-close",
+        "expire",
+        "exercise",
+    ]
+
+
+def test_an_option_rows_action_that_names_no_side_is_refused():
+    """S3.2.1: an option row whose action says it closes but not whether it buys or sells
+    can't be read as a trade, and refuses the file, naming the row."""
+    data = (
+        b"Date,Action,Symbol,Quantity,Price,Amount\n"
+        b"08/03/2026,Closing Transaction,AAPL 09/18/2026 150.00 P,1,3.00,300.00\n"
+    )
+    with pytest.raises(ReadError) as refused:
+        csvfile.read(data, csvfile.propose(data, trades=True)["mapping"])
+    assert str(refused.value).startswith("Row 2: AAPL260918P00150000 is an option, and its ")
+
+
 def test_not_ofx_is_refused():
     with pytest.raises(ReadError):
         ofx.read(b"OFXHEADER:100\n<OFX><nonsense")
@@ -469,6 +507,24 @@ def test_a_csvs_rows_are_read_oldest_first_by_their_first_and_last_dates_then_th
     assert _order(oldest_first) == ["One", "Two", "Three"]
 
 
+def test_a_single_days_rows_whose_balances_chain_both_ways_keep_their_order():
+    """S1.11.2: when each row's balance follows from the one above it by its own amount and
+    from the one below it by the other's, the balances can't tell the order, and the file's is
+    kept."""
+    assert _order(b"2026-09-01,Refund,5.00,100.00\n2026-09-01,Charge,-5.00,95.00\n") == [
+        "Refund",
+        "Charge",
+    ]
+
+
+def test_only_neighbouring_rows_that_both_have_a_balance_chain():
+    """S1.11.2: a row without a running balance is left out of the chain, and its neighbours'
+    balances still tell the order."""
+    assert _order(
+        b"2026-09-01,One,-1.00,50.00\n2026-09-01,Two,-2.00,51.00\n2026-09-01,Three,-3.00,\n"
+    ) == ["Three", "Two", "One"]
+
+
 def test_a_bank_csvs_rows_are_read_whole():
     """S1.3.2: each row's date, amount, description, memo and id; a row's kind is a deposit
     when its amount is above 0 and a withdrawal otherwise, a 0.00 line or a blank amount
@@ -571,6 +627,29 @@ def test_an_action_column_names_a_rows_kind_without_a_symbol_column():
         ("interest", D("0.40")),
         ("foreign-tax", D("-3.10")),
     ]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a bank row with a blank amount reads as a $0 withdrawal",
+)
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"Date,Description,Amount\n2026-09-01,Pay,100.00\n2026-09-02,Pending,\n",
+        b"Date,Description,Amount\n2026-09-01,Pay,100.00\n2026-09-02,Pending\n",
+        b"Date,Description,Debit,Credit\n2026-09-01,Pay,,100.00\n2026-09-02,Pending,,\n",
+    ],
+    ids=["blank", "missing", "debit-and-credit-blank"],
+)
+def test_a_bank_row_without_an_amount_is_refused_naming_it(data):
+    """R3.11: a blank is never read as 0. A bank row's kind is its amount's sign (S1.3.2), and
+    a blank has none: a row with no amount (its cell blank, past a short row's end, or both its
+    debit and credit blank) refuses the file, naming the row, as an amount that doesn't read
+    does. A written 0.00 stays a $0 transaction."""
+    with pytest.raises(ReadError) as refused:
+        csvfile.read(data, csvfile.propose(data)["mapping"])
+    assert str(refused.value).startswith("Row 3: ")
 
 
 @pytest.mark.xfail(
