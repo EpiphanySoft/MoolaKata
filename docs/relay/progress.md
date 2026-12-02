@@ -83,3 +83,68 @@ Doubts:
 4. Seen while settling `write__mutmut_5`: a `.tmp` left in the receipts folder by a server
    killed mid-write is never swept (the receipts sweep takes `.mkr` only). Possibly a gap
    for the coordinator to weigh; nothing changed for it.
+
+## Batch 33
+
+Files: `web/server/tests/test_keys.py` (seven tests: a keyring written 0600 under the usual
+umask; a new keyring's data directory made 0700, or one already there used; a wrong word named
+by its place from 1, and the failed checksum's text, both exact (the unlock page and `keys`
+show them, "Not a recovery phrase: …"); a secret sealed as stored (known associated data)
+opens under its record and field only; a secret's two 96-bit nonces (S15.3.3); a welcome
+phrase's token of 256 bits; a welcome phrase gone at the hour's instant, xfail),
+`web/server/tests/test_unlock.py` (two tests: the locked screen's whole state with a
+re-encryption's progress and the last unlock's error, and without them; an open store not
+yet serving is locked and asks for no admin, then serving asks for the first admin).
+
+Counts (31): killed 16, standing 0, queued 5, bug 0, still left 10 (proof pending; expected:
+7 killed, 1 queued, 1 bug, 1 killed, as below).
+
+Queued:
+- `moolakata.keys.phrase.x_to_words__mutmut_4`: equivalent: unread text; `to_words` is only
+  ever given a 16-byte key (new_master, the welcome's and a copy's keys, the dev keys), so
+  the ValueError's text is never shown.
+- `moolakata.keys.secrets.x__aad__mutmut_3`: equivalent: `"\x1F"` and `"\x1f"` are the same
+  string.
+- `moolakata.keys.secrets.x_open_sealed__mutmut_25`: equivalent: unread text; every caller
+  that catches a SecretError drops its text (startup check, re-encryption, Settings' key
+  test), and one that doesn't (a price source's key) logs it with `%r` only.
+- `moolakata.ui.unlock.x_state__mutmut_13`: equivalent: unread text (an `unscoped=` reason).
+- `moolakata.ui.unlock.x_state__mutmut_14`: equivalent: unread text, as _13.
+
+Still left, proof pending (`dongryphon/MoolaKata:46924878474`; the jobs ran past 115 minutes
+and were still running at 12:35 PM; the run was not cancelled). Each was tried locally against
+both touched test files with the change applied to a scratch copy:
+- `moolakata.keys.master.x_write_keyring__mutmut_12`, `_15`; `moolakata.keys.master.x_create_keyring__mutmut_5`,
+  `_6`, `_8`, `_9`, `_11`: proof pending (dongryphon/MoolaKata:46924878474, mutate keys.n-1);
+  all seven killed locally, expected killed.
+- `moolakata.keys.welcome.xǁPhrasesǁoffer__mutmut_3`: proof pending (dongryphon/MoolaKata:46924878474,
+  mutate keys.n-4); killed locally, expected killed.
+- `moolakata.keys.welcome.xǁPhrasesǁoffer__mutmut_2`: proof pending (as _3); survived locally,
+  expected queued: equivalent: `token_urlsafe(None)` takes the default, 32 bytes, the same
+  as 32.
+- `moolakata.keys.welcome.xǁPhrasesǁ_expire__mutmut_3`: proof pending (as _3); killed locally
+  (the strict xfail passes under it), expected bug: a welcome phrase is still on offer at
+  exactly an hour (`> LIFE`); S15.4.4 holds the phrases "as the connector's welcome holds
+  its own", and the walk decided a connector's expiry counts from its instant on (`<=`), so
+  the phrase should be gone then (`>=`). The same `Phrases` holds a rotation's new phrases
+  (S15.7.1). Test: `test_keys.py::test_a_welcome_phrase_is_gone_at_the_hours_instant`
+  (xfail, reason "walk: an expiry counts from its instant on").
+
+Proof: `dongryphon/MoolaKata:46924878474`, finished jobs keys.n-2, n-3, n-5 (21 changes):
+killed 16, survived 5 (the five queued). Jobs keys.n-1 (7) and keys.n-4 (3) still running.
+The helper first exited "the run didn't appear" (the run, started at once, was not listed within its 5-minute look);
+it was then followed with `--run`.
+
+Doubts:
+1. `_expire_3` as a bug extends the walk's connector expiry decision to the welcome's phrases
+   on the strength of S15.4.4's "as the connector's welcome holds its own". If the owner reads
+   the connector decision as the connector's alone, the xfail test goes and a plain test pins
+   `>` (alive at exactly the hour), killing it.
+2. `offer__mutmut_3` (a 33-byte token) is killed by pinning the token's length, 256 bits; a
+   longer token is not weaker, so it could instead be read as `shape:`.
+3. `to_words__mutmut_4`: the existing test already matched that ValueError's text with
+   `match=`, which a wrapped text still passes; queued as unread text (no caller gives a key
+   that isn't 16 bytes) rather than pinned exactly.
+4. The keys.n-1 and keys.n-4 jobs ran far longer than their change counts suggest (n-3's 6
+   took 44 minutes); the master.py and welcome.py lines are run by many store, welcome and
+   unlock tests, as batch 32 saw with files.py.
