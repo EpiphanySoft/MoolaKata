@@ -1,6 +1,8 @@
 """Where a wallet's history comes from (requirements S1.6.2): each source's answers, and each
 failure as the wallet's own reported one, which never names an address."""
 
+import io
+
 import pytest
 from test_wallets import (
     CHANGE,
@@ -72,12 +74,30 @@ def test_each_kind_is_its_own_source_and_a_node_needs_its_host():
     assert isinstance(
         sources.make(sources.Config(kind="bitcoinNode", **node), g), sources.BitcoinNode
     )
-    with pytest.raises(sources.SourceError, match="Name the Electrum server's host first"):
+    with pytest.raises(sources.SourceError, match=r"^Name the Electrum server's host first\.$"):
         sources.make(sources.Config(kind="electrum"), g)
-    with pytest.raises(sources.SourceError, match="Name the Bitcoin node's host first"):
+    with pytest.raises(sources.SourceError, match=r"^Name the Bitcoin node's host first\.$"):
         sources.make(sources.Config(kind="bitcoinNode"), g)
     assert sources.Config(esploraUrl="/api").hosts() == ([], [])
     assert sources.Config(kind="bitcoinNode").hosts() == ([], [])
+
+
+@pytest.mark.parametrize(
+    "url, named",
+    [
+        ("https://mempool.space/api", False),
+        ("https://API.Mempool.space/api", False),
+        ("https://api.blockstream.info/api", False),
+        ("https://mymempool.space/api", True),
+        ("https://esplora.lan/api", True),
+    ],
+)
+def test_a_public_explorer_or_its_own_subdomain_is_no_host_an_admin_named(url, named):
+    # S13.5: an explorer of the household's own is a named host, which the guard lets reach
+    # the LAN; a public one, or any of its subdomains, never is. A host that only ends in a
+    # public one's name is another host.
+    host = url.split("/")[2].lower()
+    assert sources.Config(esploraUrl=url).hosts() == ([host], [host] if named else [])
 
 
 # ---------- Esplora
@@ -86,6 +106,75 @@ def test_each_kind_is_its_own_source_and_a_node_needs_its_host():
 def test_esplora_gives_the_tip_as_text_as_mempool_space_does():
     e = _esplora(lambda url: httpx.Response(200, text="919402"))
     assert e.test() == "Esplora answered: block 919,402"
+
+
+def test_an_explorers_answer_without_a_content_type_is_read_as_text():
+    e = _esplora(lambda url: httpx.Response(200, content=b"919402"))
+    assert e.test() == "Esplora answered: block 919,402"
+
+
+@pytest.mark.parametrize(
+    "url, base",
+    [
+        ("https://esplora.lan/api/", "https://esplora.lan/api"),
+        ("https://esplora.lan/api//", "https://esplora.lan/api"),
+        ("http://192.168.1.20:3002/", "http://192.168.1.20:3002"),
+        ("https://esplora.lan/BOX/", "https://esplora.lan/BOX"),
+    ],
+)
+def test_an_explorers_address_is_asked_without_its_trailing_slashes(url, base):
+    e = sources.Esplora(sources.Config(esploraUrl=url), net.Guard())
+    e.client = Http(lambda url: httpx.Response(200, text="7"))
+    e.test()
+    assert e.client.asked == [base + "/blocks/tip/height"]
+
+
+def _read(t: dict, tip: int = 900_009) -> sources.Tx:
+    """The one transaction an explorer lists for FIRST, read by `history`."""
+
+    def answer(url):
+        if url.endswith("/blocks/tip/height"):
+            return httpx.Response(200, text=str(tip))
+        return httpx.Response(200, json=[t])
+
+    (got,) = _esplora(answer).history([FIRST])
+    return got
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        {"confirmed": False, "block_time": 1_780_000_000},
+        {"confirmed": True, "block_height": 900_000},
+    ],
+)
+def test_a_transaction_is_dated_only_when_confirmed_with_its_blocks_time(status):
+    t = {"txid": "ab" * 32, "status": status, "vout": [{"scriptpubkey_address": FIRST, "value": 5}]}
+    assert _read(t).confirmedAt is None
+
+
+def test_a_transaction_read_without_the_tip_has_no_known_depth():
+    t = {"txid": "ab" * 32, "status": {"confirmed": True, "block_height": 900_000}}
+    assert sources._esplora_tx(t, {FIRST}).confirmations is None
+    assert sources._esplora_tx(t, {FIRST}, 900_009).confirmations == 10
+
+
+def test_a_transaction_listed_without_inputs_or_outputs_touches_nothing():
+    got = _read({"txid": "ab" * 32, "status": {"confirmed": False}})
+    assert (got.net, got.fee, got.addresses) == (0, 0, set())
+
+
+def test_a_transaction_paid_from_the_addresses_has_the_explorers_fee_even_none():
+    # A miner may take a transaction that pays no fee: its fee is 0, not made up.
+    t = {
+        "txid": "ab" * 32,
+        "status": {"confirmed": False},
+        "vin": [{"prevout": {"scriptpubkey_address": FIRST, "value": 10_000}}],
+        "vout": [{"scriptpubkey_address": CHANGE, "value": 10_000}],
+        "fee": 0,
+    }
+    got = _read(t)
+    assert (got.net, got.fee, got.addresses) == (-10_000, 0, {FIRST})
 
 
 def test_esplora_pages_an_addresses_confirmed_transactions_25_at_a_time():
@@ -118,6 +207,7 @@ def test_esplora_pages_an_addresses_confirmed_transactions_25_at_a_time():
     [
         (httpx.ConnectTimeout(f"/address/{FIRST}"), " didn't answer (ConnectTimeout)."),
         (httpx.Response(429), " asked to slow down (429); it is tried again later."),
+        (httpx.Response(400), " answered 400."),
         (httpx.Response(503), " answered 503."),
         (httpx.Response(200, json=[{"status": {}}]), "'s answer couldn't be read (KeyError)."),
         (httpx.Response(200, json={"txid": FIRST}), "'s answer couldn't be read (TypeError)."),
@@ -197,6 +287,41 @@ def test_a_raw_transactions_long_counts_are_read():
     raw += ((1).to_bytes(8, "little") + b"\x00") * 253 + bytes(4)
     ins, outs = sources.parse_tx(raw)
     assert ins == [] and len(outs) == 253 and outs[0] == (b"", 1)
+
+
+@pytest.mark.parametrize(
+    "first, size, n",
+    [(b"\xfc", 0, 252), (b"\xfd", 2, 0xFFFF), (b"\xfe", 4, 70_000), (b"\xff", 8, 2**33 + 5)],
+)
+def test_a_count_takes_the_bitcoin_varints_form_its_first_byte_names(first, size, n):
+    # Under 0xFD the byte is the count; 0xFD, 0xFE and 0xFF are followed by it in 2, 4 or 8
+    # bytes, little-endian. What follows the count is left to read.
+    f = io.BytesIO(first + (n.to_bytes(size, "little") if size else b"") + b"rest")
+    assert sources._varint(f) == n and f.read() == b"rest"
+
+
+def test_a_spend_of_an_output_past_the_first_is_read_by_its_index(monkeypatch):
+    # An input names the output it spends by txid and a 4-byte little-endian index.
+    import hashlib
+
+    first, other = keys.script_of(FIRST), keys.script_of(CHANGE)
+    fund = _raw([("11" * 32, 0)], [(other, 7_000), (first, 50_000)])
+    spend = _raw([("ab" * 32, 1)], [(other, 40_000)])
+    assert sources.parse_tx(spend)[0] == [("ab" * 32, 1)]
+    raws = {"ab" * 32: fund, "cd" * 32: spend, "11" * 32: _raw([("22" * 32, 0)], [(other, 60_000)])}
+    sh = hashlib.sha256(first).digest()[::-1].hex()
+    hist = [{"tx_hash": "ab" * 32, "height": 0}, {"tx_hash": "cd" * 32, "height": 0}]
+
+    def answer(method, *params):
+        if method == "blockchain.scripthash.get_history":
+            return hist if params[0] == sh else []
+        if method == "blockchain.transaction.get":
+            return raws[params[0]].hex()
+        return _electrum_answers()(method, *params)
+
+    e, _ = _connected(monkeypatch, answer)
+    got = {t.txid: (t.net, t.fee) for t in e.history([FIRST])}
+    assert got == {"ab" * 32: (50_000, 0), "cd" * 32: (-50_000, 10_000)}
 
 
 @pytest.mark.parametrize(
