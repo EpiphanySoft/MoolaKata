@@ -24,8 +24,14 @@ def as_xpub(z: str) -> str:
     return bk.b58check_encode(bytes.fromhex("0488b21e") + raw[4:])
 
 
-def test_the_checksum_is_bip_380s():
-    assert dsc.checksum("raw(deadbeef)") == "89f8spxm"
+# BIP 380's vector, and two more from its reference code: its symbols' classes are packed three
+# at a time, so a length of each remainder by 3 takes a path of its own.
+@pytest.mark.parametrize(
+    ("body", "want"),
+    (("raw(deadbeef)", "89f8spxm"), ("raw(dead)", "j7p6x6xf"), ("raw(deadbe)", "vwtc7tfv")),
+)
+def test_the_checksum_is_bip_380s(body, want):
+    assert dsc.checksum(body) == want
 
 
 def test_taproot_derives_bip_86s_addresses():
@@ -117,6 +123,18 @@ def test_a_nested_segwit_descriptor_writes_out_as_read():
     assert dsc.parse(d.text()) == d
 
 
+def test_a_sorted_multisig_sorts_its_derived_keys_whatever_their_order():
+    x = as_xpub(ZPUB)
+    pubs = sorted(
+        dsc.parse(f"wpkh({k}/0/*)").keys[0].key.child(0).child(0).key for k in (x, TR_XPUB)
+    )
+    script = b"\x51" + b"".join(b"\x21" + p for p in pubs) + b"\x52\xae"
+    want = bk.segwit_encode(0, hashlib.sha256(script).digest())
+    for first, second in ((TR_XPUB, x), (x, TR_XPUB)):
+        d = dsc.parse(f"wsh(sortedmulti(1,{first}/0/*,{second}/0/*))")
+        assert d.address(0, 0) == want
+
+
 def test_an_unsorted_multisig_keeps_its_keys_order():
     x = as_xpub(ZPUB)
     for first, second in ((TR_XPUB, x), (x, TR_XPUB)):
@@ -129,8 +147,17 @@ def test_an_unsorted_multisig_keeps_its_keys_order():
 def test_a_key_whose_tweak_is_out_of_range_makes_no_taproot_address(monkeypatch):
     """BIP 341: a tweak at or past the curve's order makes no key (a chance of about 2^-128,
     so the order is lowered to reach it)."""
-    d = dsc.parse(f"tr({TR_XPUB}/0/*)")
-    monkeypatch.setattr(bk, "N", 1)
-    with pytest.raises(bk.Refused) as e:
-        dsc.taproot(d.keys[0].key.key)
-    assert e.value.code == "descriptor-invalid"
+    pub = dsc.parse(f"tr({TR_XPUB}/0/*)").keys[0].key.key
+    tweak = int.from_bytes(dsc._tagged("TapTweak", pub[1:]), "big")
+    for order in (1, tweak):  # past it, and exactly on it
+        monkeypatch.setattr(bk, "N", order)
+        with pytest.raises(bk.Refused) as e:
+            dsc.taproot(pub)
+        assert (e.value.code, str(e.value)) == (
+            "descriptor-invalid",
+            "A key that can't make a taproot address.",
+        )
+
+
+def test_arguments_split_only_at_top_level_commas_however_deep():
+    assert dsc._split_top("a(b(c),d),e, f") == ["a(b(c),d)", "e", "f"]
