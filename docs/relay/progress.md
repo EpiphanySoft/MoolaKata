@@ -47,3 +47,21 @@ Doubts:
 - `post`'s name cut (`[:200]`, mutmut_39) is caught only through a kept statement: `repo.apply_import` cuts the name to 200 again, so on the import path the cut in `post` restates it. Not queued as `remove:` since `_keep` relies on it, but the owner may want one place for the cut.
 - mutmut_4 could be read as `remove:` rather than `equivalent:`: the size read needs no unscoped session. I left it `equivalent:`, since server work names why it reads unscoped as a rule (schema.md §7.6), and the reason-text survivors (5, 6, 87, 88) are one question for the whole area: every `unscoped=` reason survives the same way.
 - I tried each change before the proof as the coordinator described: a copy of `src/moolakata` in the scratchpad, with `web` and `docs` linked beside it so `paths.root_of` finds `web/VERSION`, put first on `PYTHONPATH`. Its outcomes matched the proof exactly.
+
+## Batch 3
+
+Files: `web/server/tests/test_connector.py` (tests `test_a_posted_file_is_read_as_its_account_owners_file`, `test_a_posted_csvs_mapping_is_its_owners_live_one_for_a_blank_institution_too`; helper `_reading`, which stands in for the reader's `parsing._call`, records each job's op, user and mapping, and answers with a refusal).
+
+Counts (7): killed 5, standing 0, queued 2, bug 0, still left 0.
+
+Queued (both in `_read`, moolakata/connector/files.py):
+
+- `x__read__mutmut_8`: equivalent: unread text, the read's unscoped reason `"XXconnector.files: readXX"`.
+- `x__read__mutmut_9`: equivalent: unread text, the read's unscoped reason upper-cased.
+
+Proof: `EpiphanySoft/MoolaKata:46827630055`, killed 5, survived 2 (exactly the 2 queued).
+
+Doubts:
+
+- The two tests call `files._read` directly with the reader faked (`parsing._call`), so they pin whose file a job is and which mapping it carries without starting the worker; the real reading of a posted CSV stays covered by `test_a_posted_csv_is_read_with_the_owners_saved_mapping`.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1); outcomes matched the proof.
