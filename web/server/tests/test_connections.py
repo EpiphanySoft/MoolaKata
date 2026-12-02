@@ -674,3 +674,58 @@ def test_a_connections_change_keeps_its_driver_and_settings_and_records_the_fiel
     assert (bank["label"], bank["settings"]["org"]) == ("CU checking", "CU2")
     r = change(c, "Conn", bank, settings={**ofx, "url": "https://ofx2.cu.example/ofx"})
     assert r.status_code == 403 and r.json()["errors"][0]["code"] == "reauth-required", r.text
+
+
+def test_a_removed_connection_ends_then_its_credential_and_its_accounts_sync_gone_and_recorded(
+    server, paired
+):
+    """S18.6.4: Remove ends a Connection then, by its owner: its sealed credential gone, its
+    accounts' sync off with no institution account named, and it is recorded in Activity
+    (S10.8) for its owner, naming it."""
+    import datetime as dt
+    import json
+
+    from moolakata import clock
+    from moolakata.store.entities.connector import Connection
+    from moolakata.store.entities.core import Activity
+
+    jane = make_user(server, "jane").id
+    c = sign_in(server, "jane")
+    cid = connection(server, jane, label="Schwab login")
+    aid = account(server, jane)
+    saved(edit(c, "Acct", f"/ui/api/accounts/{aid}", connectionId=cid, syncAccount="Checking"))
+    (row,) = c.get("/ui/api/profile/connections").json()["items"]
+    at = dt.datetime(2026, 10, 15, 12, 0, tzinfo=dt.UTC)
+    clock.fix(at)
+    try:
+        assert remove(c, "Conn", row).status_code == 200
+    finally:
+        clock.fix(None)
+    with server.db.read(unscoped="test") as s:
+        gone = s.get(Connection, cid)
+        assert (gone.state, gone.removedAt, gone.deletedById) == ("removed", at, jane)
+        assert (gone.sealedCredential, gone.sealedAt) == (None, None)
+        a = s.get(Account, aid)
+        assert (a.connectionId, a.syncAccount) == (None, None)
+        entries = s.query(Activity).filter_by(kind="connection.removed").all()
+        got = [(e.actorId, e.subjectKind, e.subjectId, e.ownerId, json.loads(e.detail))
+               for e in entries]  # fmt: skip
+    assert got == [(jane, "connection", cid, jane, {"label": "Schwab login"})]
+
+
+def test_a_connections_sign_in_host_is_its_sign_in_addresss_and_none_without_one(server, paired):
+    """S18.7.1: the owner is shown the host of the page the connector asks them to sign in at,
+    beside the address, so they see where it goes; none while there is no such page."""
+    jane = make_user(server, "jane").id
+    c = sign_in(server, "jane")
+    cid = connection(server, jane)
+
+    def shown() -> tuple:
+        (row,) = c.get("/ui/api/profile/connections").json()["items"]
+        return row["signInAddress"], row["signInHost"]
+
+    assert shown() == (None, None)
+    page = "https://api.schwabapi.com/v1/oauth/authorize?client_id=KEY&state=s"
+    r = paired.call(f"/connector/v1/connections/{cid}/sign-in", {"address": page})
+    assert r.status_code == 200, r.text
+    assert shown() == (page, "api.schwabapi.com")
