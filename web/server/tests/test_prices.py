@@ -1451,3 +1451,71 @@ def test_a_source_that_fails_for_one_instrument_is_still_ok(server, monday, capl
     ctx.stop.set()
     with pytest.raises(Stopping):
         pricing.refresh(server, ctx)
+
+
+def _refusals(r) -> list[tuple]:
+    return [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]]
+
+
+def test_add_a_source_is_refused_at_its_name_unless_shipped_and_not_already_added(server):
+    """S4.2.3: Add a source picks from every source MoolaKata ships, each once; one removed
+    can be added again."""
+    admin = sign_in(server, "admin", ADMIN_PW)
+    unknown = make(admin, "Src", name="stub")  # dev-only, on a server that isn't (S17.7)
+    assert unknown.status_code == 422
+    assert _refusals(unknown) == [("name", "source-unknown", "Choose a source MoolaKata ships.")]
+    first = make(admin, "Src", name="tiingo")
+    again = make(admin, "Src", name="tiingo")
+    assert again.status_code == 409
+    assert _refusals(again) == [("name", "source-added", "Tiingo is already added.")]
+    assert remove(admin, "Src", first.json()).status_code == 200
+    assert make(admin, "Src", name="tiingo").status_code == 200
+
+
+def test_a_new_source_comes_after_every_live_one_for_each_class_it_serves(server):
+    """S4.2.3: a source added is last in the order of preference of each class it serves:
+    one past the highest place a live source holds there, wherever that source's row is read,
+    and first where none serves the class."""
+    with server.db.tx(unscoped="test") as s:
+        r = Rows(s)
+        r.source("cboe", {"equity": 1})
+        r.source("coinbase", {"equity": 3, "etf": 0})
+        r.source("manual", {"equity": 2})
+        r.source("recorder-test", {"etf": 7}, deleted=True)
+    admin = sign_in(server, "admin", ADMIN_PW)
+    made = make(admin, "Src", name="tiingo").json()
+    assert made["preference"] == {"equity": 4, "etf": 1, "mutual-fund": 1}
+
+
+def test_a_source_added_records_its_admin_and_says_so_to_every_admin(server):
+    """S4.2.3, S10.8: the source keeps who added it; Activity tells every admin, and no one
+    else, that they added it."""
+    bob = make_user(server, "bob")
+    eve = make_user(server, "eve", admin=True)
+    admin = sign_in(server, "admin", ADMIN_PW)
+    made = make(admin, "Src", name="tiingo").json()
+    with server.db.read(unscoped="test") as s:
+        by = s.get(PriceSource, made["id"]).createdById
+        assert by == Rows(s).owner
+
+    def entries(name):
+        # Leaving out the server's setting up and the sign-ins that read the feeds.
+        items = sign_in(server, name).get("/ui/api/activity").json()["items"]
+        return [(e["kind"], e["actorId"], e["text"]) for e in items
+                if not e["kind"].startswith(("signin", "user."))]  # fmt: skip
+
+    assert entries(eve.username) == [
+        ("prices.source-added", by, "Ada Admin added the price source tiingo")
+    ]
+    assert entries(bob.username) == []
+
+
+def test_only_an_admin_changes_or_removes_a_source(server):
+    """S4.2.3: price sources are an admin's to change; anyone else is told so."""
+    make_user(server, "bob")
+    src = make(sign_in(server, "admin", ADMIN_PW), "Src", name="tiingo").json()
+    bob = sign_in(server, "bob")
+    only = [(None, "admins-only", "Only admins can do this.")]
+    for r in (change(bob, "Src", src, enabled=True), remove(bob, "Src", src)):
+        assert r.status_code == 403
+        assert _refusals(r) == only
