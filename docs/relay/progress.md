@@ -350,3 +350,22 @@ Doubts:
 - `x__connection_current__mutmut_8` and `x__connection_update__mutmut_59` (`row.settings and "{}"`) are real differences, killed: a change that leaves its settings out would merge onto none and be refused, and an OFX change with its address unchanged would ask for the password again.
 - The Activity entries are compared as a sorted list (each with actor, subject kind, owner and fields), since four changes in one test may share a millisecond and their ids' order isn't the order they were made; the subject id is the query's filter.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
+
+## Batch 16
+
+Files: `web/server/tests/test_connections.py` (tests `test_a_removed_connection_ends_then_its_credential_and_its_accounts_sync_gone_and_recorded`, through the save route's delete, with the clock fixed around the Remove; `test_a_connections_sign_in_host_is_its_sign_in_addresss_and_none_without_one`, through the connector's sign-in route and Profile › Connections). No stubs.
+
+Counts (22): killed 21, standing 0, queued 1, bug 0, still left 0.
+
+Queued:
+
+- `moolakata.ui.connector.x__host__mutmut_2`: equivalent: `_host`'s `if address` guard; `urlsplit(None).hostname` and `urlsplit("").hostname` are both None, so the guard on its own changes nothing (a `remove:` the owner may prefer, though leaning on `urlsplit(None)` is the less clear code).
+
+Proof: `EpiphanySoft/MoolaKata:46923984326`, killed 21, survived 1 (exactly the 1 queued).
+
+Doubts:
+
+- `x__connection_remove__mutmut_5` (`removedAt = None`) was already caught by test_connector.py's `test_an_ended_pairing_ends_its_own_connections_when_and_by_whom_it_ended` (an earlier batch of this lane, written after the records); the new test states the removal time again, as part of Remove's whole rule.
+- `sealedCredential = ""` and `syncAccount = ""` are killed by asserting None in the rows; through the API alone `""` reads the same (`credentialWaiting` false, no sync account shown), so these pin the stored shape, not something a user sees.
+- The first proof helper call failed with "the run didn't appear", although the run had started (46923984326, on 5d0e851c): the helper's run list missed it for its 5 minutes. I waited on it with `prove.py ... --run 46923984326` instead. Two "completed" notices for the background wait came early, while the helper was still running; I went by the helper's own exit.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
