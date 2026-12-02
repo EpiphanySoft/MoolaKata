@@ -206,3 +206,30 @@ Doubts:
 - `x_unpair__mutmut_22` (`newAddress = ""`) is killed by asserting the ended row's stored `newAddress` is None, as batch 7 did for `sealedCredential`. No reader sees it: the view and the alerts read only the live connector (`current`, `paired`), and an ended one never returns. remove: the clearing could go (or stay as tidiness); the owner may read it as `equivalent:` instead.
 - `x_unpair__mutmut_11` and `x_by_key__mutmut_8` (the `deleted` filters) counted killed, as batches 5 to 8 did: both lookups run unscoped (the Unpair transaction; the connector routes' finder), where no access view applies; the test sets `deletedAt` itself, since no code deletes a Connector.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
+
+## Batch 10
+
+Files: `web/server/tests/test_connector.py` (tests `test_a_report_under_either_key_records_what_the_connector_runs_and_where_from`, `test_a_reports_entries_are_each_read_on_their_own_and_each_live_one_answered_whole`, `test_a_reported_message_keeps_200_characters_and_a_sign_in_address_under_2000`). No stubs.
+
+Counts (37): killed 28, standing 0, queued 9, bug 0, still left 0.
+
+Queued (all in moolakata/connector/manage.py):
+
+- `x_apply_report__mutmut_2`: equivalent: unread text, the transaction's unscoped reason `"XXconnector.manage: apply reportXX"`.
+- `x_apply_report__mutmut_3`: equivalent: unread text, the transaction's unscoped reason upper-cased.
+- `x_apply_report__mutmut_50`: equivalent: default `"XXXX"` for an entry without an id; like `""` it is no Connection's id (ids are `Conn_…`), so both entries are passed over.
+- `x_apply_report__mutmut_150`: remove: the `else "?"` for an owner not found; `Connection.ownerId` is a NOT NULL foreign key to User with ON DELETE CASCADE, so `owner` is never None.
+- `x_apply_report__mutmut_151`: remove: the `"?"` itself; same reason.
+- `x_apply_report__mutmut_160`: remove: `c.settings or "{}"`; settings is NOT NULL with default `'{}'` (and `"{}"` in the entity), and is only written as `json.dumps(...)`, so it is never empty.
+- `x__heard__mutmut_6`: shape: `lastAddress is None or knownAddress is None`; the first heard address sets both, and nothing clears either after, so exactly one None never occurs. A CHECK that they are null together would make the shape impossible.
+- `x_apply_locked__mutmut_2`: equivalent: unread text, the transaction's unscoped reason `"XXconnector.manage: apply lockedXX"`.
+- `x_apply_locked__mutmut_3`: equivalent: unread text, the transaction's unscoped reason upper-cased.
+
+Proof: `EpiphanySoft/MoolaKata:46878041694`, killed 28, survived 9 (exactly the 9 queued).
+
+Doubts:
+
+- `x_apply_report__mutmut_12`, `x__heard__mutmut_3`, `x_apply_locked__mutmut_12` (protocol recorded as None) are killed by asserting the stored `Connector.protocol`, but no code reads that column (it is not in Settings › Connector's view, and `answer_pair` only writes it too). remove: the column and its writes could go, or the view could show it; the owner may read these as `equivalent:` instead.
+- `x_apply_report__mutmut_55`, `_56`, `_134`, `_135` (`state == "removed"`) are killed with a Connection the test sets to `removed` without deleting it. No code makes that shape under a live pairing: Remove (`ui/connections.py` `_connection_remove`) also deletes, and `_end` removes without deleting but ends the connector too. shape: the `state == "removed"` checks restate `c.deleted` for every row code makes; the rule pinned (S18.6.4: a removed Connection is unchanged by a report and named removed) holds either way.
+- The first test calls `manage.apply_report` and `manage.apply_locked` directly (as batch 9's tests did) to set the version, protocol and address, including a report from no address (`call.address` is None when the request has no client); the routes stay covered by the existing report tests.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
