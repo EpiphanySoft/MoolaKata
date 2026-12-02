@@ -362,3 +362,65 @@ def test_a_statement_read_without_its_period_takes_its_activitys_and_its_rows_ed
         "withdrawals": Decimal("-100.00"),
         "income": Decimal(0),
     }, "a fee is none of them"
+
+
+FIGURES = """Example Brokerage
+Holdings
+ABC ACME CORP 10 230.00 2,300.00
+DEF DEFINED CO 1,200 12.50 15,000.00 14,000.00
+922908769 VANGUARD FUND 10 25 250
+Target 2045 Fund 1,200
+"""
+
+
+def test_a_positions_figures_start_at_its_whole_shares_and_a_leading_cusip_is_its_name():
+    """S1.3.3.8: a row's figures start at its first number written with a point or a comma, with
+    the whole numbers just before it (whole shares); with none written so, at its first number
+    after a CUSIP that leads it. Three or more numbers are all figures; with fewer, a bare whole
+    number is none (a fund's *2045*), a figure with a comma is one."""
+    b = brokerage.parse(FIGURES.splitlines(), TODAY)
+    D = Decimal
+    assert b.positions == [
+        brokerage.Position("ABC ACME CORP", "ABC", None, D("10"), D("230.00"), D("2300.00")),
+        brokerage.Position(
+            "DEF DEFINED CO", "DEF", None, D("1200"), D("12.50"), D("15000.00"), D("14000.00")
+        ),
+        brokerage.Position(
+            "922908769 VANGUARD FUND", None, "922908769", D("10"), D("25"), D("250")
+        ),
+        brokerage.Position("Target 2045 Fund", None, None, None, None, D("1200")),
+    ]
+    # A CUSIP of digits right before its figures is still its name, never a figure.
+    assert brokerage._figures_start("922908769 10 2,500.00") == 10
+    assert brokerage._figures_start("922908769 10 25 250") == 10
+
+
+def test_a_summary_reads_a_labels_first_figure_signed_from_its_first_150_lines():
+    """S1.3.3.8: the summary is read from the labelled lines near the top, the first 150; a label
+    with no figure after it (a column heading) is passed over for the next; a minus is a loss."""
+    s = brokerage.parse(
+        [
+            "Account Summary",
+            "Starting Value Ending Value",
+            "Ending Value $10,000.00",
+            "Change in Value -1,210.55",
+        ],
+        TODAY,
+    ).summary
+    assert (s.starting, s.ending, s.change) == (None, Decimal("10000.00"), Decimal("-1210.55"))
+    filler, last = ["Page text"], ["Ending Value 1.00"]
+    assert brokerage.parse(filler * 149 + last, TODAY).summary.ending == Decimal("1.00")
+    assert brokerage.parse(filler * 150 + last, TODAY).summary.ending is None
+
+
+def test_a_heading_is_a_line_of_60_characters_at_most_with_no_figures():
+    """The section headings start a statement's positions, its activity or a part not read."""
+    assert [brokerage._heading(x) for x in ("Holdings", "Transaction Detail", "Disclosures")] == [
+        "positions",
+        "activity",
+        "other",
+    ]
+    assert brokerage._heading("Holdings".ljust(60, ".")) == "positions"
+    assert brokerage._heading("Holdings".ljust(61, ".")) is None
+    # A summary's line of the same word is no heading.
+    assert brokerage._heading("Investments $25,000.00") is None
