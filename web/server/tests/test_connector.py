@@ -1444,6 +1444,76 @@ def test_a_posted_csv_is_read_with_the_owners_saved_mapping(server, paired):
         assert imp.format == "csv" and imp.fileName == "x" * 200
 
 
+def _reading(monkeypatch) -> list:
+    """The reader's jobs as they are asked for, each answered with a refusal: what is read, and
+    whose file it is, is what these tests look at, not the reading."""
+    from moolakata import parsing
+
+    jobs = []
+
+    def call(op, data, user=None, **params):
+        jobs.append((op, user, params.get("mapping")))
+        return {"error": "read"}
+
+    monkeypatch.setattr(parsing, "_call", call)
+    return jobs
+
+
+def test_a_posted_file_is_read_as_its_account_owners_file(server, monkeypatch):
+    """S9.8.4.2, S18.8: a connector's OFX or CSV file is read in the worker as the file of the
+    account's owner, so the worker is started fresh between one user's file and another's."""
+    from moolakata.connector import files
+    from moolakata.importers.parsed import ReadError
+    from moolakata.store.entities.accounts import ImportMapping
+
+    jane = make_user(server, "jane").id
+    _, a = _posting(server, jane)
+    jobs = _reading(monkeypatch)
+    csv = b"Date,Description,Amount\n2026-09-01,Pay,100.00\n"
+    with server.db.tx(unscoped="test") as s:
+        s.add(ImportMapping(id=ids.new_id("Map"), ownerId=jane, institution="UMB",
+                            columns='{"date": 0}'))  # fmt: skip
+    for data in (OFX, csv):
+        with pytest.raises(ReadError):
+            files._read(server, a, data)
+    assert jobs == [("ofx", jane, None), ("csv", jane, {"date": 0})]
+
+
+def test_a_posted_csvs_mapping_is_its_owners_live_one_for_a_blank_institution_too(
+    server, monkeypatch
+):
+    """S18.8, S1.3.2: the mapping a posted CSV is read with is its owner's, not another user's
+    for the same institution, and not one deleted; an account with no institution takes the
+    mapping saved with none."""
+    from moolakata.connector import files
+    from moolakata.importers.parsed import ReadError
+    from moolakata.store.entities.accounts import ImportMapping
+
+    jane, bob = make_user(server, "jane").id, make_user(server, "bob").id
+    with server.db.read(unscoped="test") as s:
+        a = s.get(Account, account(server, jane, institution=None))
+    jobs = _reading(monkeypatch)
+    csv = b"Date,Description,Amount\n2026-09-01,Pay,100.00\n"
+
+    def save(owner: str, columns: str, **kw) -> None:
+        with server.db.tx(unscoped="test") as s:
+            s.add(ImportMapping(id=ids.new_id("Map"), ownerId=owner, institution="",
+                                columns=columns, **kw))  # fmt: skip
+
+    for owner, columns, kw in (
+        (bob, '{"bob": 1}', {}),
+        (jane, '{"deleted": 1}', {"deletedAt": clock.now()}),
+    ):
+        save(owner, columns, **kw)
+        with pytest.raises(files.Refused) as e:
+            files._read(server, a, csv)
+        assert e.value.code == "mapping-missing", columns
+    save(jane, '{"jane": 1}')
+    with pytest.raises(ReadError):
+        files._read(server, a, csv)
+    assert jobs == [("csv", jane, {"jane": 1})]
+
+
 def test_a_posted_photo_is_kept_on_the_account_unread(server, paired):
     """S18.8, S1.3.3.6: a statement as a photo is kept as it is, once, with no text layer to
     read it by."""
