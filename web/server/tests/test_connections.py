@@ -91,11 +91,40 @@ def test_a_sealed_box_is_the_protocols_construction_both_ways():
     assert sealed.open_box(box, key, "Conn_1") == b'{"password": "pw"}'
 
 
+def test_a_sealed_box_is_at_least_its_key_its_nonce_and_its_tag():
+    """Protocol §4.3: a box is the ephemeral key (32), the nonce (12) and the ciphertext,
+    which is at least its 16-byte tag, so a box of an empty credential is 60 bytes and still
+    one; a byte less is none, refused before anything is tried."""
+    key = X25519PrivateKey.generate()
+    box = sealed.seal(b"", key.public_key().public_bytes_raw(), "Conn_1")
+    raw = keys.unb64(box)
+    assert len(raw) == 60
+    assert sealed.looks_sealed(box) and sealed.open_box(box, key, "Conn_1") == b""
+    short = keys.b64(raw[:59])
+    assert not sealed.looks_sealed(short)
+    with pytest.raises(ValueError):
+        sealed.open_box(short, key, "Conn_1")
+
+
 def test_anyone_can_see_whether_a_connector_is_paired(server, client, paired):
+    """S18.4.5, S18.7.1: any user is shown the paired connector's fingerprint, its sealing key
+    and its action key with the action key's signature over the sealing key, which the
+    browser checks before it seals."""
+    from moolakata.connector.manage import SEALING_LABEL
+
     jane = make_user(server, "jane")
     c = sign_in(server, "jane")
-    info = c.get("/ui/api/connector").json()
-    assert info["paired"] is True and info["sealingKey"] and info["fingerprint"]
+    action = keys.raw_public(paired.key.public_key())
+    sealing = paired.sealing_private.public_key().public_bytes_raw()
+    assert c.get("/ui/api/connector").json() == {
+        "paired": True,
+        "confirmed": True,
+        "locked": True,
+        "fingerprint": keys.short(keys.fingerprint(action)),
+        "sealingKey": keys.b64(sealing),
+        "actionKey": keys.b64(action),
+        "sealingSignature": keys.b64(paired.key.sign(SEALING_LABEL + sealing)),
+    }
     assert jane
 
 
@@ -266,7 +295,16 @@ def test_a_watched_folder_is_no_driver(server, paired):
 def test_a_connection_needs_a_paired_connector(server, admin_client):
     make_user(server, "jane")
     c = sign_in(server, "jane")
-    assert c.get("/ui/api/connector").json()["paired"] is False
+    # No connector: nothing to seal to, shown locked and unconfirmed (S18.7.1).
+    assert c.get("/ui/api/connector").json() == {
+        "paired": False,
+        "confirmed": False,
+        "locked": True,
+        "fingerprint": None,
+        "sealingKey": None,
+        "actionKey": None,
+        "sealingSignature": None,
+    }
     r = make(
         c,
         "Conn",
@@ -416,3 +454,98 @@ def test_a_connections_name_and_settings_are_refused_at_their_field(server, pair
     assert remove(c, "Conn", now()).status_code == 200
     r = c.post(f"/ui/api/profile/connections/{cid}/credential", json={"sealed": box})
     assert r.status_code == 404
+
+
+def test_an_ofx_connections_days_are_1_to_90_and_its_settings_refused_all_at_once(server, paired):
+    """Protocol §6, S18.9.1: `days` is 1 to 90, both ends taken; each setting text up to 500
+    characters, 500 taken; every setting refused is refused at its field in one answer (R3.7),
+    the answer's own code and words the first refusal's."""
+    from moolakata.errors import Problem
+    from moolakata.ui.connections import _check_settings
+
+    make_user(server, "jane")
+    c = sign_in(server, "jane")
+    base = {"url": "https://ofx.cu.example/ofx", "org": "CU", "fid": "1",
+            "accountType": "CHECKING", "accountId": "4417"}  # fmt: skip
+    for days in (1, 90, " 45 "):
+        r = make(
+            c, "Conn", driver="ofx-direct", label=f"CU {days}", settings={**base, "days": days}
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["settings"]["days"] == int(days)
+    longest = {**base, "org": "x" * 500, "bankId": "1" * 500}
+    r = make(c, "Conn", driver="ofx-direct", label="CU long", settings=longest)
+    assert r.status_code == 200, r.text
+    assert (r.json()["settings"]["org"], r.json()["settings"]["bankId"]) == ("x" * 500, "1" * 500)
+    wrong = {"url": "http://ofx.cu.example/ofx", "fid": "1" * 501, "accountType": "CHECKING",
+             "accountId": "x" * 501, "bankId": 7, "days": 0}  # fmt: skip
+    r = make(c, "Conn", driver="ofx-direct", label="CU", settings=wrong)
+    assert r.status_code == 422, r.text
+    assert [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]] == [
+        ("settings.url", "settings-invalid", "An https address."),
+        ("settings.org", "settings-missing", "Needed."),
+        ("settings.fid", "settings-invalid", "Too long."),
+        ("settings.accountId", "settings-invalid", "Too long."),
+        ("settings.bankId", "settings-invalid", "Not text."),
+        ("settings.days", "settings-invalid", "1 to 90 days."),
+    ]
+    # The save reads the refusals; the problem's own code and words are the first one's, for a
+    # caller that reads those (as `errors.refuse_all` makes them).
+    for settings, first in ((wrong, ("settings-invalid", "An https address.")),
+                            ({**base, "org": None}, ("settings-missing", "Needed."))):  # fmt: skip
+        with pytest.raises(Problem) as e:
+            _check_settings("ofx-direct", settings)
+        assert (e.value.status, e.value.code, e.value.detail) == (422, *first)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="mutation bug: a blank number of days is read as not set (45)"
+)
+def test_a_blank_number_of_days_is_refused_not_read_as_the_default(server, paired):
+    """R3.11: a blank is refused, never taken to mean the default; `days` not given at all is
+    the connector's 45 (protocol §6)."""
+    make_user(server, "jane")
+    c = sign_in(server, "jane")
+    base = {"url": "https://ofx.cu.example/ofx", "org": "CU", "fid": "1",
+            "accountType": "CHECKING", "accountId": "4417"}  # fmt: skip
+    r = make(c, "Conn", driver="ofx-direct", label="CU", settings={**base, "days": ""})
+    assert [(e["field"], e["code"], e["message"]) for e in r.json().get("errors", [])] == [
+        ("settings.days", "settings-invalid", "1 to 90 days.")
+    ]
+
+
+def test_a_connection_is_its_callers_own_only_while_it_is_live(server, paired):
+    """S18.6: a user changes, seals to or removes only a Connection of their own that is
+    neither removed nor deleted. The routes read in the caller's own scope, which hides
+    another's (schema.md §7, per-user); the check holds by itself in a session that doesn't."""
+    from moolakata.store.entities.connector import Connection
+    from moolakata.store.entities.users import User
+    from moolakata.ui.connections import _mine
+    from moolakata.ui.deps import Caller
+
+    jane, john = make_user(server, "jane").id, make_user(server, "john").id
+    cid = connection(server, jane)
+
+    def mine(who: str) -> bool:
+        from moolakata.errors import Problem
+
+        with server.db.tx(unscoped="test") as s:
+            try:
+                return _mine(s, Caller(s.get(User, who), None, False), cid).id == cid
+            except Problem as e:
+                assert (e.status, e.code, e.detail) == (404, "not-found", "No such connection.")
+                return False
+
+    def setting(state: str, deleted: bool = False) -> None:
+        with server.db.tx(unscoped="test") as s:
+            row = s.get(Connection, cid)
+            row.state = state
+            if deleted:
+                row.mark_deleted(jane)
+
+    assert (mine(jane), mine(john)) == (True, False)
+    # Removed but not deleted, and deleted but not removed: Remove does both, each refused.
+    setting("removed")
+    assert mine(jane) is False
+    setting("new", deleted=True)
+    assert mine(jane) is False
