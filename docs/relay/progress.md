@@ -25,3 +25,40 @@ Doubts:
 
 1. mutmut_67 is not strictly "no output can differ": with a moving clock, `fetchedAt` would be the construction instant rather than the run's start; only a ticking test clock could tell, which I judged contrived. Queued `equivalent:`; it could instead be killed by passing `now` through a test clock that advances per call.
 2. ruff's SIM300 flags `ASKED == [...]` (an all-caps name read as a constant), so the assertion is written `[...] == ASKED`.
+
+## Batch 32
+
+36 survivors in `moolakata/prices/quotes.py` `refresh` (24) and `moolakata/prices/refresh.py` `close_history`, `held`, `on_watchlists`, `priced_seen`, `_held_by`, `priced`, `store` (12).
+
+Files: `web/server/tests/test_watchlist_quotes.py`: new tests `test_spys_word_is_never_another_funds_quote` (a watched VT on a holiday is neither asked for the word nor given SPY's quote), `test_a_watched_spy_asked_for_the_days_word_is_quoted_once_in_the_run`, `test_a_watched_instrument_is_asked_by_its_id_and_class_of_a_source_built_for_the_run` (the `hosted-test` source: Ref by id and class, built with a client, counted in the run's limits), `test_the_dev_stub_quotes_on_a_dev_server_alone` (S4.2; `server.config` replaced through monkeypatch with `dataclasses.replace`), `test_a_failed_quote_is_logged_only_when_the_failure_is_unexpected` (counts the log's records, never their text), `test_a_quote_taken_is_dated_at_its_runs_start_however_long_its_source_takes` (a new test source `ticking-test` that moves the fixed clock 40 s per answer; new and replaced quotes alike); `import dataclasses`. `web/server/tests/test_prices.py`: `test_a_watchlists_instruments_are_priced_a_year_back_or_from_their_first_holding` (S4.4, S12.2.12; a deleted user's Watchlist prices nothing), `test_a_viewers_prices_leave_out_deleted_contracts_and_instruments` (S4.2.3; `priced_seen` in the viewer's own session). No stubs of the modules' internals; the sources are the tests' own.
+
+Counts: killed 15, standing 2, queued 19, bug 0, still left 0 (36).
+
+Killed: quotes x_refresh__mutmut_7, 43, 54, 55, 72, 87, 89, 101, 103, 111, 149 (54 and 55 by batch 31's test); refresh x_on_watchlists__mutmut_5, x_priced__mutmut_112, x_priced_seen__mutmut_15, 49.
+
+Also queued for killed ones (note 3):
+
+- x_priced_seen__mutmut_15, 49: `shape:` nothing in `src/` deletes an OptionContract or an Instrument (household tables; `options/adjust.py` deletes only transactions), so the `deleted` filters on them matter only for rows no path makes today. Killed by a direct test of the rule; keep or drop the filters with the owner.
+
+Standing:
+
+- x_priced_seen__mutmut_26 (`Item.accountId.in_(accounts)` dropped), 28 (`Item.deleted == false()` dropped): standing: filter. `priced_seen` runs in the viewer's session (`ui/prices.py` `_view`, `db.read(user=…)`); Item is a child of Account, so its view gives the live items of the accounts the viewer reads, the same accounts `access.accounts` lists.
+
+Queued:
+
+- x_refresh__mutmut_3, 4, 129, 130: `equivalent:` unread text: the `unscoped=` reason of the run's read and write.
+- x_refresh__mutmut_128: `equivalent:` `db.tx(unscoped=None)`: the session then has no scope at all; it reads and writes only Quote, a household table with no access view, which the scoping guard lets an unnamed session read (it refuses only guarded tables), so nothing read or written differs. Only the reason is lost.
+- x_refresh__mutmut_33, 37, 38: `equivalent:` `day_of("equity", now)` with None, "XXequityXX" or "EQUITY": `day_of` tells only "crypto" (UTC) from anything else (Eastern). As batch 31's 3, 7, 8.
+- x_refresh__mutmut_109: `remove:` `later[src.id] = e.seconds` stored as None: `later` is read only for membership; a set would do. As batch 31's 38.
+- x_refresh__mutmut_113, 114, 115, 120: `equivalent:` unread text: the log line's wording and its arguments (whether it is logged at all is pinned).
+- x_close_history__mutmut_3: `equivalent:` `.order_by(None)`: under SQLite both indexes this query can use (the live unique (instrumentId, date) and `ix_Price_date`) give one instrument's rows by date, and the existing test's closes are written out of order and still come back sorted. It rests on the query plan, so keeping the ORDER BY is better than a mark.
+- x_held__mutmut_6, 13, 14: `equivalent:` the account prefilter (an instrument's live trade, or a live statement) only spares replays: an account it leaves out (no trade of an instrument, only deleted ones, no statement) holds no open lot, so `held` is the same set.
+- x__held_by__mutmut_22: `equivalent:` the cash query is narrowed to the held ids only for cost: the result subtracts cash from the held ids, so every cash instrument gives the same.
+- x_store__mutmut_8: `equivalent:` `have` is read only for the days being stored, so reading every close of the instrument gives the same inserts and replacements.
+
+Proof: donclaudio777/MoolaKata:46911309961, killed 15, survived 21 (the 2 standing and 19 queued above).
+
+Doubts:
+
+1. x_refresh__mutmut_149 (`fetchedAt=now` dropped) is killed here by a test source that moves the fixed clock while it answers, the alternative batch 31's doubt 1 named for its mutmut_67 (queued there as `equivalent:`). The two should go the same way: either this test stands and 67 gets the same treatment, or both are queued.
+2. x_refresh__mutmut_128 could be read as "unread text" too; I queued it `equivalent:` with its own reason since the change drops the scope, not just its words.
