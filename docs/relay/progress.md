@@ -170,3 +170,33 @@ Doubts:
 
 - The self-turn-off entry is pinned with the admins' flag True, as the code has it (S10.1's activity list names two-step turned on or off); no requirement says otherwise.
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed), all 37 killed there too; the scratch copy is deleted.
+
+## Batch 9
+
+Files: `web/server/tests/test_twostep.py` (after batch 8's tests: `test_a_new_sign_in_takes_the_place_of_its_users_waiting_one_and_no_other` and `test_a_sign_in_token_found_at_its_end_is_dropped` (calling `start_sign_in` and `pending_user` directly in unscoped sessions, as the sign-in routes run), `test_a_sign_in_waiting_for_its_code_ends_at_its_very_end_with_the_words_shown` (through the routes), `test_a_good_code_says_which_kind_it_was` (calling `check_code` directly); imports of `Problem` and `OneTimeToken`) and `web/server/tests/test_users.py` (`test_one_of_two_admins_may_be_switched_off_and_the_last_is_refused_with_the_words_shown` after `test_the_last_admin_stays`, through the save route; at its end a section "who is an admin, and a live invitation, called directly": `test_admins_are_the_live_active_local_members_of_the_admins_group` (unscoped, as the sign-up confirmation reads the admins to tell), a `frozen` clock fixture, and `test_an_invitation_is_live_for_its_own_user_until_its_very_end`). Nothing stubbed. Records planted: a reset token beside the two-step ones; a group membership, a removed admin membership, an inactive, a deleted and a linked admin (a Link as test_copies.py makes one, the user with a remoteId and no password, as `ck_User_remote` needs); invitation and reset tokens.
+
+Counts (39): killed 35, standing 1, queued 3, bug 0, still left 0.
+
+Killed by the proof: every survivor of `start_sign_in` (2-5, 7-10: the user's waiting two-step token goes, another user's and the user's reset link stay), `pending_user` but mutmut_8 (15: refused at its very end; 22, 29-31: two-step-expired's words; 18: the token found at its end is dropped), `check_code` (25, 26, 33, 34: "code" for the app's code, "recovery-code" for a recovery code), `_last_admin_guard` (7: one of two admins may be switched off; 8, 16, 17: the refusal at `active`; 10, 20-22: its words), `admin_ids` (10-14: not a member of another group, a removed membership, an inactive, deleted or linked user) and `invited` (5: not another user's invitation; 6: not a link of another kind; 7, 14: not one at its very end).
+
+Standing:
+
+- `moolakata.auth.users.x_group_ids__mutmut_8`: standing: filter: `Group.deleted == false()`; every caller (`user_row`, `_admin_change`, `_user_current`, `set_groups`) runs in the admin's scoped session, whose Group view hides deleted groups (`_group` in access_views.py, joined tables scoped too).
+
+Queued:
+
+- `moolakata.auth.twostep.x_pending_user__mutmut_8`: equivalent: `token or "XXXX"`; no token's hash is the digest of "" or "XXXX" (hashes come from `new_token`), so a blank token finds nothing either way. `TwoStepCode.token` is a required str, so the `or ""` could also be removed.
+- `moolakata.auth.users.x_group_ids__mutmut_10`: equivalent: `.join(Group, None)`; SQLAlchemy infers the same `ON "Group".id = "UserGroups"."groupId"` from the one foreign key (compiled and compared).
+- `moolakata.auth.users.x_group_ids__mutmut_12`: equivalent: `.join(Group)`, the same inferred condition.
+
+Also queued, not counted (killed above, by note 3):
+
+- `moolakata.auth.twostep.x_pending_user__mutmut_18`: remove: the `s.delete(row)` of a token found expired never lands through the route: the refusal raised after it rolls the unit of work back (`db.tx`), and runtime.py's hourly prune removes expired tokens; killed by a direct test catching the refusal inside the unit of work.
+- `moolakata.auth.twostep.x_check_code__mutmut_33`, `_34`: shape: the sign-in route reads only `how == "code"`, so any other text acts as "recovery-code"; killed by a direct test of the docstring's two values. A two-valued result (an enum) would make the text impossible to get wrong.
+
+Proof: EpiphanySoft/MoolaKata:46885089797, success: killed 35, survived 4 (the standing one and the three queued above). Two jobs, about 50 and 55 minutes.
+
+Doubts:
+
+- `admin_ids` doesn't require the Admins group be active, as `is_admin` and the AccessAdmin view do (`g.active`); the built-in group can't be switched off (`group-built-in`), so it can't differ today. Not pinned, no survivor asked.
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 35 killed, the 4 above survived, as the proof showed; the scratch copy is deleted.
