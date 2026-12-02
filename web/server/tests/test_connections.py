@@ -58,6 +58,39 @@ def test_a_sealed_box_opens_only_with_the_sealing_key_and_the_connection():
     assert not sealed.looks_sealed("abc")
 
 
+def test_a_sealed_box_is_the_protocols_construction_both_ways():
+    """Protocol §4.3 (S18.7.1): the browser seals and the connector opens, each on its own, so
+    the box is the construction written there, built here by hand: HKDF-SHA256 with the label
+    `moolakata connector credential` and the Connection's id as salt, AES-256-GCM, the box the
+    ephemeral key, the nonce and the ciphertext. What `seal` makes opens that way, and what is
+    made that way `open_box` opens."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    def aes_key(shared: bytes, cid: str) -> bytes:
+        label = b"moolakata connector credential"
+        return HKDF(algorithm=hashes.SHA256(), length=32, salt=cid.encode(), info=label).derive(
+            shared
+        )
+
+    key = X25519PrivateKey.generate()
+    public = key.public_key().public_bytes_raw()
+    raw = keys.unb64(sealed.seal(b'{"password": "pw"}', public, "Conn_1"))
+    shared = key.exchange(X25519PublicKey.from_public_bytes(raw[:32]))
+    opened = AESGCM(aes_key(shared, "Conn_1")).decrypt(raw[32:44], raw[44:], None)
+    assert opened == b'{"password": "pw"}'
+
+    once = X25519PrivateKey.generate()
+    nonce = b"\x07" * 12
+    shut = AESGCM(aes_key(once.exchange(key.public_key()), "Conn_1")).encrypt(
+        nonce, b'{"password": "pw"}', None
+    )
+    box = keys.b64(once.public_key().public_bytes_raw() + nonce + shut)
+    assert sealed.open_box(box, key, "Conn_1") == b'{"password": "pw"}'
+
+
 def test_anyone_can_see_whether_a_connector_is_paired(server, client, paired):
     jane = make_user(server, "jane")
     c = sign_in(server, "jane")

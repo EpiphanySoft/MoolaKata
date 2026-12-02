@@ -573,6 +573,44 @@ def test_a_paired_connectors_key_is_found_as_its_action_or_its_status_key(server
         assert manage.by_key(s, b"\x00" * 32) is None
 
 
+def test_a_paired_only_calls_finder_takes_the_status_key_only_where_its_route_allows(
+    server, paired
+):
+    """S18.4.2: a route only the paired connector calls finds that connector by the call's
+    key, and takes its status key only where the route says so (a report, `unpaired`): any
+    other call under it is refused `status-key`, telling the connector to unlock; a key of no
+    pairing is refused `not-paired`. The finder is made when the routes are, so it is called
+    here as each route makes it."""
+    from moolakata.connector import routes
+
+    action = keys.raw_public(paired.key.public_key())
+    status = keys.raw_public(paired.status.public_key())
+    with server.db.read(unscoped="test") as s:
+        row_id = manage.paired(s).id
+
+    def found(find, public):
+        (row, which), key = find(server, signing.Caller(public, "n"))
+        return row.id, which, key
+
+    only_action, either = routes.paired(), routes.paired(status=True)
+    assert found(only_action, action) == (row_id, "action", keys.b64(action))
+    assert found(either, action) == (row_id, "action", keys.b64(action))
+    assert found(either, status) == (row_id, "status", keys.b64(status))
+    with pytest.raises(signing.Refused) as e:
+        only_action(server, signing.Caller(status, "n"))
+    assert (e.value.code, e.value.message) == (
+        "status-key",
+        "Only the connector's action key makes this call: unlock it first.",
+    )
+    for find in (only_action, either):
+        with pytest.raises(signing.Refused) as e:
+            find(server, signing.Caller(b"\x00" * 32, "n"))
+        assert (e.value.code, e.value.message) == (
+            "not-paired",
+            "This server has no pairing with that connector.",
+        )
+
+
 def _admin_id(server) -> str:
     from moolakata.store.entities.users import User
 
