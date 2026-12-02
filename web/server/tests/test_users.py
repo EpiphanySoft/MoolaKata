@@ -8,7 +8,10 @@ from edits import change, make, save_settings, saved
 from sqlalchemy import select
 
 from moolakata import settings
+from moolakata.auth import passwords
 from moolakata.auth import users as accounts
+from moolakata.errors import FieldError, Problem
+from moolakata.people import ONE_LINE
 from moolakata.store.entities.core import Activity
 from moolakata.store.entities.users import Session, User
 
@@ -886,3 +889,93 @@ def test_an_invitation_is_live_for_its_own_user_until_its_very_end(server, froze
             )
     with server.db.read(unscoped="test") as s:
         assert (accounts.invited(s, ann.id), accounts.invited(s, eve.id)) == (True, False)
+
+
+# ---------- the first admin and the fields' own refusals, called directly ----------
+
+
+def test_the_first_admin_is_made_once_an_admin_and_logged_as_their_own_doing(store, frozen):
+    # S10.1.2: made only while the server has no users. 80 characters is a name's longest
+    # (S10.1.1), counted without the spaces around it.
+    name = "Pat " + "T" * 76
+    with store.db.tx(unscoped="test") as s:
+        uid = accounts.make_first_admin(
+            s, f"  {name} ", "female", " Pat@Home.lan ", passwords.choose(PW, 12)
+        ).id
+    with store.db.read(unscoped="test") as s:
+        u = s.get(User, uid)
+        assert (u.username, u.displayName, u.email) == ("admin", name, "pat@home.lan")
+        assert u.passwordChangedAt == frozen
+        assert accounts.admin_ids(s) == [uid]
+        [a] = s.scalars(select(Activity).where(Activity.kind == "user.created-first-admin"))
+        assert (a.actorId, a.subjectKind, a.subjectId, a.ownerId, a.forAdmins) == (
+            uid,
+            "user",
+            uid,
+            uid,
+            True,
+        )
+    with pytest.raises(Problem) as e, store.db.tx(unscoped="test") as s:
+        accounts.make_first_admin(s, "Sam", "male", "sam@home.lan", passwords.choose(PW, 12))
+    assert (e.value.status, e.value.code, e.value.detail) == (
+        409,
+        "admin-exists",
+        "This server's admin is set up already: sign in.",
+    )
+
+
+@pytest.mark.parametrize("name", ["", "P" * 81])
+def test_the_first_admins_refusals_come_at_once_each_at_its_field_with_the_words_shown(store, name):
+    # S10.1.2, R3.7: every refusal at once, the problem's own words the first one's.
+    short = passwords.choose("short", 12)
+    with pytest.raises(Problem) as e, store.db.tx(unscoped="test") as s:
+        accounts.make_first_admin(s, name, "other", "nope", short)
+    p = e.value
+    assert (p.status, p.code, p.detail) == (
+        422,
+        "name-invalid",
+        "Your name, 80 characters at most.",
+    )
+    assert [(f.field, f.code, f.message) for f in p.errors] == [
+        ("displayName", "name-invalid", "Your name, 80 characters at most."),
+        ("sex", "sex-invalid", "Female or male."),
+        ("password", *short.problem),
+        ("email", "email-invalid", "Enter an email address."),
+    ]
+    with store.db.read(unscoped="test") as s:
+        assert not accounts.has_users(s)
+
+
+def test_the_once_published_password_is_refused_only_at_the_welcome(store):
+    # S10.1.2: no password is published, so the welcome refuses the one that once was;
+    # anywhere else a password is judged by S13.7.3's rule alone.
+    assert accounts.new_password(store.db, accounts.DEFAULT_PASSWORD).problem is None
+    assert accounts.new_password(store.db, accounts.DEFAULT_PASSWORD, setup=True).problem == (
+        accounts.IS_DEFAULT.code,
+        accounts.IS_DEFAULT.message,
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "words"),
+    [
+        ("N" * 80, None),
+        (" " + "N" * 80 + " ", None),
+        ("N" * 81, "Enter a name of up to 80 characters."),
+        ("  ", "Enter a name of up to 80 characters."),
+        ("Pat\tTester", ONE_LINE),
+    ],
+)
+def test_a_name_is_one_line_of_at_most_80_characters_refused_at_its_field(name, words):
+    # S10.1.1, at the field the caller names (a group's is "name").
+    expected = [] if words is None else [FieldError("name", "name-invalid", words)]
+    assert accounts._name_problems(name, "name") == expected
+
+
+def test_a_username_a_user_holds_is_taken_at_its_field_with_the_words_shown(server):
+    make_user(server, "ann")
+    with server.db.read(unscoped="test") as s:
+        assert accounts._username_problems(s, "ann") == [
+            FieldError("username", "username-taken", "This username is taken.")
+        ]
+        assert accounts._username_problems(s, "bob") == []
