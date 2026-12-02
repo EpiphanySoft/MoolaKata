@@ -112,3 +112,24 @@ Doubts:
 - `x_current__mutmut_5` and `x_paired__mutmut_4` (`Connector.deleted == false()`) are the brief's "standing: filter" kind, but I counted them killed: `confirm`, the connector routes and the alerts read these lookups unscoped, where no access view applies, and an unscoped test tells them apart. No code deletes a Connector (pairings end by state), so the test sets `deletedAt` itself.
 - `x_encode_code__mutmut_14`/`_16` (JSON with spaces) are killed by pinning the exact code; the protocol says "as a link code is" without naming compact JSON. A code with spaces still decodes on both sides, so the owner may read these as `equivalent:` instead.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; `web/ui` also linked, which the app reads at start; copy deleted after); outcomes matched the proof.
+
+## Batch 6
+
+Files: `web/server/tests/test_connector.py` (tests `test_a_new_pairing_code_withdraws_the_one_out_and_no_other_connector`, `test_the_first_pairing_code_makes_the_link_key_set_by_its_admin`; helper `_admin_id`; `test_a_pairing_code_needs_the_address_and_expires` now asserts the no-address refusal's words).
+
+Counts (31): killed 29, standing 0, queued 2, bug 0, still left 0.
+
+Queued (both in `pair_code`, moolakata/connector/manage.py):
+
+- `x_pair_code__mutmut_15`: equivalent: unread text, the transaction's unscoped reason `"XXconnector.manage: pair codeXX"`.
+- `x_pair_code__mutmut_16`: equivalent: unread text, the transaction's unscoped reason upper-cased.
+
+Proof: `EpiphanySoft/MoolaKata:46840959797`, killed 29, survived 2 (exactly the 2 queued).
+
+Doubts:
+
+- `x_pair_code__mutmut_58`/`_59` (`token_urlsafe(None)`, `(25)`) are killed by pinning the secret as 24 random bytes (32 characters); neither protocol document names the secret's size (`links/manage.py` uses 24 too). A longer secret is no less correct, so the owner may read these as `equivalent:` or want the size written into connector-protocol.md §4.1.
+- `x_pair_code__mutmut_35`/`_38` (`private_key(..., None)`) are killed only on a server without a link key yet: `by` is read only when the key is first made (protocol §2.2, "makes it at the first pairing"), where it becomes the sealed key's `setById`. `FakeConnector` makes the key unscoped with no one first, so most tests never reach it.
+- `x_pair_code__mutmut_45`/`_48` (the `deleted` filter on withdrawn codes) counted killed, as batch 5 did: the transaction is unscoped, so no access view applies; the test sets `deletedAt` itself, since no code deletes a Connector.
+- The test calls `manage.pair_code` directly (not the route) to run on `frozen_clock`; the route stays covered by `pair_code(admin)` everywhere else. No stubs.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
