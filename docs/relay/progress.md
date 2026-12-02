@@ -152,3 +152,25 @@ Doubts:
 
 1. x__add__mutmut_73 and 78 (`createdById` left None) are killed by reading the stored row: nothing in `src/` or `web/ui/` reads `PriceSource.createdById` today (Settings shows the key's setter, not the source's adder). If the owner thinks an unread column isn't behaviour, they turn into `remove:` (the column) instead.
 2. The order a new source takes isn't spelled out in S4.2.3 ("its order of preference per class"); the test pins "last for each class it serves, first where none serves it", which `_add` does. Worth a line in S4.2.3 with batch 34's doubt 2.
+
+## Batch 36
+
+11 survivors in `moolakata/ui/prices.py` `_source_create` (4), `_source_editable` (5) and `_source_current` (2).
+
+Files: `web/server/tests/test_prices.py`: new tests `test_a_source_added_that_needs_no_key_is_reached_once_saved` (S13.5, S4.2.3; Coinbase added through the save, the guard refuses its host before and lets it through after), `test_a_source_moolakata_no_longer_ships_or_one_removed_is_not_found_to_change` (S4.2.3; a live row named `retired-test`, which no source registers, and a removed Coinbase row: a change to either is refused 404 `not-found`, "Not found"), `test_turning_a_source_off_keeps_its_places` (S4.2.3; a Coinbase row at crypto 3 turned off keeps `{"crypto": 3}`). Rows written through the file's `Rows`; no stubs.
+
+Counts: killed 7, standing 0, queued 4, bug 0, still left 0 (11).
+
+Killed: x__source_create__mutmut_29; x__source_editable__mutmut_7, 13, 20, 21, 22; x__source_current__mutmut_11.
+
+Queued:
+
+- x__source_create__mutmut_23, 27, 28: `equivalent:` the `after` key renamed (None, "XXegressXX", "EGRESS"): it only decides whether a second op asking for the guard's rebuild in the same save runs it again; a create with a key (whose `_source_update` asks under "egress" first) or a create beside a Settings or wallet change then rebuilds the guard twice from the same committed rows, to the same hosts. Only a count of `apply_egress` calls tells them apart, which would mean spying on the module's own function (note 6).
+- x__source_current__mutmut_12: `remove:` `src.preference or "{}"`: the column is NOT NULL with default `'{}'` and every save writes `exactjson.dumps` of a dict, so it is never empty (R3.11, note 7); as batch 34's x__row__mutmut_52 and batch 35's x__add__mutmut_48, same fallback.
+
+Proof: MojoKata/MoolaKata:46951864320 (note 10), killed 7, survived 4 (the 4 queued above). The helper found the run on its first try.
+
+Doubts:
+
+1. x__source_create__mutmut_23, 27, 28 could be killed by counting `apply_egress` calls in a save that creates a keyed source (the rule `Ctx.after` states: once per key, S13.8.11.6), but that spies on the module's own function, so they're queued `equivalent:`; the same holds for the "egress" keys in `_source_update`, `_source_delete`, `ui/settings.py` and `ui/wallets.py` should their survivors come up.
+2. The 404 for a source no longer shipped pins "Not found" as the refusal's text: it is the save's refusal at the record (the dialog shows it), the same words every kind's `editable` uses.
