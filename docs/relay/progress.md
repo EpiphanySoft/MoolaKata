@@ -641,3 +641,55 @@ Doubts:
   Secret; a guarded read added there later would fail loudly (Unscoped), not read wrongly.
 - Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
   linked), deleted after; they matched the proof exactly.
+
+## Batch 14
+
+Files: `web/server/tests/test_bitcoin_sync.py`.
+
+Counts (30): killed 26, standing 0, queued 4, bug 0, still left 0.
+
+Killed: `x__fee__mutmut_8`, `_17`, `_25`–`_27`, `_30`–`_33`, `_40`, `_44`, `_52`, `_56`, `_64`,
+`_74`, `_78`–`_82` (S8.19: a fee's two records read whole: the sale of its sats at the owner's
+typed price for the day over an older close, by the wallet's own lot method (`hifo`), named
+"Network fee: its sats sold", beside the cash fee "Bitcoin network fee" of minus the same amount
+with no instrument, quantity, price or lot method, both tied to the transfer; a second row, a fee
+of 0.01 BTC at July 2010's $0.06, is worth $0.00, which `qty / price` would make $0.17);
+`x_revalue_fees__mutmut_11`, `_24`, `_25`, `_35`, `_57` (three fees waiting at 0: a day still
+without a price leaves its fee waiting but not the ones after it, each valued at its own day's
+price, not the latest, a price the owner typed among them, the count is of those valued, and a
+fee once valued keeps its value when a close for its own day comes later); `_12` (a waiting fee's
+sale its owner deleted through the save is not valued, nor its cash moved).
+
+Queued:
+
+- `moolakata.bitcoin.sync.x__fee__mutmut_4`: equivalent: `record` runs `revalue_fees` after every
+  `_fee` in the same session, which values any sale left at 0 at the same `_price(s, btc, day,
+  owner)` and writes its amount, price and cash; a sale `_fee` left unpriced is valued there.
+- `moolakata.bitcoin.sync.x__fee__mutmut_6`: equivalent: no price for `None`, so valued by
+  `revalue_fees` after, as `_4`.
+- `moolakata.bitcoin.sync.x__fee__mutmut_14`: equivalent: a value of 0 always is valued by
+  `revalue_fees` after, as `_4` (a value that rounds to $0.00 is valued again to $0.00 there).
+- `moolakata.bitcoin.sync.x_revalue_fees__mutmut_17`: equivalent: SQLite's LIKE ignores ASCII
+  case, so `BTCFEE:%` matches what `btcfee:%` does (as `mark_gone`'s `btc:%` already marked).
+
+Proof: `dongryphon/MoolaKata:46876602300`, killed 26, survived 4 (the four queued).
+
+Doubts:
+
+- For the owner, beside `_4`, `_6`, `_14`: remove: `_fee`'s own valuing restates `revalue_fees`,
+  which `record` runs right after on the same rows; `_fee` could write every fee at 0 and leave
+  the valuing to it (one place for the rule), or keep it as is.
+- `revalue_fees`'s count (`_57`) is read by no caller (`record` and `user_zones` ignore it); killed
+  by the direct test as its stated result. remove: the return value could go.
+- `_11` is killed by pinning that a fee once valued keeps its value when a close for its own day
+  arrives later (it was valued at the latest close before it). That is the code's rule as
+  written ("Fees recorded before bitcoin had a price"); the owner may read S8.19 as "the day's
+  price" once known, in which case a backfilled close would revalue it, and this test would change.
+- A fee valued at $0.00 (a tiny fee at an early price) stays at amount 0, so every later read's
+  `revalue_fees` values it again to $0.00: harmless, noted only.
+- `_12`'s rule (a deleted waiting sale is left, its cash too) is pinned as written; the cash
+  row stays live at 0 beside a deleted sale. The deletion goes through the save (`edits.remove`),
+  which allows it with no question.
+- The new tests call `refresh.install()` as the file's other fee test does (stored closes are read
+  through it). No stubs. Local tries used a scratch copy of the package (with `web/VERSION`,
+  `web/ui` and `docs` linked), deleted after; they matched the proof exactly.
