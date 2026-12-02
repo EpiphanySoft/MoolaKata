@@ -22,7 +22,7 @@ Queued:
 Proof: `dongryphon/MoolaKata:46901956112`: killed 66, survived 3 (the three queued).
 
 Doubts:
-1. The help strings (41 of the kills) are pinned: they are what the host's operator reads to
+1. The help strings (38 of the kills) are pinned: they are what the host's operator reads to
    learn the commands, so I took them as user-facing text rather than unread text. If the
    coordinator reads them as unread, the help test goes and those become `equivalent:` lines.
 2. The three `dest` items could instead be killed by pinning "required: keys_command", but
