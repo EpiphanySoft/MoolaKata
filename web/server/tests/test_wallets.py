@@ -638,7 +638,8 @@ def test_settings_bitcoin_keeps_the_password_secret_and_tests_the_source(server,
     assert stub.status_code == 422, "the stub is dev mode's"
     server.config = dataclasses.replace(server.config, stubs=True)
     r = c.post("/ui/api/settings/bitcoin/test")
-    assert r.status_code == 200 and "answered" in r.json()["answer"]
+    assert r.status_code == 200, r.text
+    assert r.json()["answer"] == "The stub source answered: block 919,402"
     # A new host clears the password, so it is never sent there (S16.7).
     assert save_settings(c, {"bitcoinNodeHost": "192.168.1.30"}).status_code == 200
     assert c.get("/ui/api/settings/bitcoin").json()["password"] is None

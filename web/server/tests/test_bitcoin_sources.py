@@ -1,6 +1,7 @@
 """Where a wallet's history comes from (requirements S1.6.2): each source's answers, and each
 failure as the wallet's own reported one, which never names an address."""
 
+import base64
 import datetime as dt
 import hashlib
 import io
@@ -14,6 +15,8 @@ from test_wallets import (
     FIRST,
     NOTICE,
     SECOND,
+    XPUB,
+    YPUB,
     ZPUB,
     Wire,
     _electrum,
@@ -35,6 +38,7 @@ class Http:
     def __init__(self, answer):
         self.answer = answer
         self.asked: list = []
+        self.bodies: list = []
 
     def get(self, url):
         self.asked.append(url)
@@ -42,6 +46,7 @@ class Http:
 
     def post(self, url, json):
         self.asked.append((url, json["method"], json["params"]))
+        self.bodies.append(json)
         return self._out(self.answer(json["method"], json["params"]))
 
     @staticmethod
@@ -57,9 +62,9 @@ def _esplora(answer) -> sources.Esplora:
     return e
 
 
-def _node(answer) -> sources.BitcoinNode:
-    cfg = sources.Config(kind="bitcoinNode", host="node.lan", port=8332, tls=False)
-    node = sources.BitcoinNode(cfg, net.Guard())
+def _node(answer, **cfg) -> sources.BitcoinNode:
+    cfg = {"host": "node.lan", "port": 8332, "tls": False, **cfg}
+    node = sources.BitcoinNode(sources.Config(kind="bitcoinNode", **cfg), net.Guard())
     node.client = Http(answer)
     return node
 
@@ -652,7 +657,10 @@ def test_an_electrum_servers_refusal_names_what_it_refused():
 @pytest.mark.parametrize(
     "answer, words",
     [
-        (httpx.ConnectError("refused"), "The Bitcoin node at http://node.lan:8332 didn't answer"),
+        (
+            httpx.ConnectError("refused"),
+            "The Bitcoin node at http://node.lan:8332 didn't answer (ConnectError).",
+        ),
         (httpx.Response(401), "The Bitcoin node refused the RPC user or password."),
         (httpx.Response(502, text="<html>Bad gateway</html>"), "The Bitcoin node answered 502."),
         (
@@ -668,6 +676,38 @@ def test_a_nodes_failure_says_what_to_fix(answer, words):
     with pytest.raises(sources.SourceError) as got:
         _node(lambda method, params: answer).test()
     assert str(got.value).startswith(words)
+
+
+def test_a_node_over_tls_is_asked_at_its_https_address():
+    node = _node(lambda method, params: _rpc({"chain": "main", "blocks": 1}), tls=True)
+    node.test()
+    assert node.client.asked[0][0] == "https://node.lan:8332/"
+    failing = _node(lambda method, params: httpx.ConnectError("refused"), tls=True)
+    with pytest.raises(sources.SourceError, match=r"^The Bitcoin node at https://node\.lan:8332 "):
+        failing.test()
+
+
+@pytest.mark.parametrize(
+    "user, password, sent",
+    [("alice", "rpc-pass-1", "alice:rpc-pass-1"), (None, None, ":"), ("alice", None, "alice:")],
+)
+def test_a_node_is_sent_the_rpc_user_and_password_and_a_blank_one_as_blank(user, password, sent):
+    # A blank RPC user or password is sent empty, never as the word None (S16.7: the
+    # password is cleared when the host changes).
+    cfg = sources.Config(kind="bitcoinNode", host="node.lan", rpcUser=user, password=password)
+    node = sources.BitcoinNode(cfg, net.Guard())
+    assert (
+        node.client.headers["Authorization"] == "Basic " + base64.b64encode(sent.encode()).decode()
+    )
+
+
+def test_each_request_to_a_node_is_json_rpc_1_as_bitcoin_core_reads_it():
+    # Bitcoin Core takes "1.0" as its legacy form and refuses any version but 1.0 and 2.0.
+    node = _node(lambda method, params: _rpc({"chain": "main", "blocks": 1}))
+    node.test()
+    assert node.client.bodies == [
+        {"jsonrpc": "1.0", "id": "mk", "method": "getblockchaininfo", "params": []}
+    ]
 
 
 def test_a_node_watches_a_typed_address_whole_and_imports_it_once():
@@ -731,3 +771,24 @@ def test_a_descriptor_key_is_given_to_the_node_a_chain_at_a_time():
     (recv, top), (chg, _) = sources.descriptors(k, None)
     assert recv.startswith(f"wpkh({xpub}/0/*)") and chg.startswith(f"wpkh({xpub}/1/*)")
     assert top == 0, "nothing derived yet: the first address"
+
+
+@pytest.mark.parametrize(
+    "value, script, inner",
+    [
+        (XPUB, "p2pkh", "pkh({})"),
+        (YPUB, "p2sh-p2wpkh", "sh(wpkh({}))"),
+        (ZPUB, "p2wpkh", "wpkh({})"),
+    ],
+)
+@pytest.mark.parametrize("top, ranged", [(None, 0), (0, 0), (24, 24)])
+def test_an_extended_key_is_given_to_the_node_as_its_scripts_two_chains(
+    value, script, inner, top, ranged
+):
+    # The node reads every extended key as an xpub; the script is the descriptor's own.
+    xpub = keys.b58check_encode(bytes.fromhex("0488b21e") + keys.b58check_decode(value)[4:])
+    k = WalletKey(id="WKey_x", accountId="a", kind="xpub", value=value, script=script)
+    assert sources.descriptors(k, top) == [
+        (inner.format(f"{xpub}/0/*"), ranged),
+        (inner.format(f"{xpub}/1/*"), ranged),
+    ]
