@@ -1033,6 +1033,66 @@ def test_unpair_stops_every_connection_and_turns_sync_off(server, paired, admin,
         ]
 
 
+def test_an_ended_pairing_ends_its_own_connections_when_and_by_whom_it_ended(
+    server, admin, client, paired, frozen_clock
+):
+    """S18.4.3, S18.4.4: a replaced pairing and an Unpair each end the connector, by the admin
+    and when, and every live Connection of that connector: removed then, its credential gone,
+    its accounts' sync off with no institution account named. A Connection already removed,
+    of this connector or an earlier one, keeps when it was removed. Each end is recorded for
+    admins, by the admin who ended it."""
+    from edits import remove
+
+    by = _admin_id(server)
+    jane = make_user(server, "jane").id
+    with server.db.read(unscoped="test") as s:
+        first_id = manage.paired(s).id
+    kept = connection(server, jane)
+    synced = account(server, jane, kept)
+    gone = connection(server, jane, label="Gone")
+    c = sign_in(server, "jane")
+    (row,) = [x for x in c.get("/ui/api/profile/connections").json()["items"] if x["id"] == gone]
+    assert remove(c, "Conn", row).status_code == 200
+    removed_at = clock.now()
+
+    def later() -> dt.datetime:
+        clock.fix(clock.now() + dt.timedelta(hours=1))
+        return clock.now()
+
+    code = manage.pair_code(server, by)[1]
+    replaced_at = later()
+    second = FakeConnector(server, client)
+    assert second.pair(code).status_code == 200
+    with server.db.read(unscoped="test") as s:
+        first = s.get(Connector, first_id)
+        assert (first.state, first.endedAt, first.endedById) == ("ended", replaced_at, by)
+        ended = s.get(Connection, kept)
+        assert (ended.state, ended.removedAt) == ("removed", replaced_at)
+        assert (ended.sealedCredential, ended.sealedAt) == (None, None)
+        a = s.get(Account, synced)
+        assert (a.connectionId, a.syncAccount) == (None, None)
+        assert s.get(Connection, gone).removedAt == removed_at, "removed before: kept as it was"
+        second_id = manage.paired(s).id
+    mine = connection(server, jane, label="On the second")
+    unpaired_at = later()
+    assert manage.unpair(server, by)
+    with server.db.read(unscoped="test") as s:
+        row = s.get(Connector, second_id)
+        assert (row.state, row.endedAt, row.endedById) == ("ended", unpaired_at, by)
+        assert (s.get(Connection, mine).state, s.get(Connection, mine).removedAt) == (
+            "removed",
+            unpaired_at,
+        )
+        assert s.get(Connection, kept).removedAt == replaced_at, "the first connector's"
+        assert s.get(Connection, gone).removedAt == removed_at
+    ends = sorted(
+        (a.kind, a.actorId, a.forAdmins)
+        for a in activity_rows(server)
+        if a.kind in ("connector.replaced", "connector.unpaired")
+    )
+    assert ends == [("connector.replaced", by, True), ("connector.unpaired", by, True)]
+
+
 def test_pairing_and_unpairing_need_the_password_again(server, admin, monkeypatch):
     from moolakata.ui import deps
 
