@@ -4,6 +4,7 @@ reports and what they are answered with, sealed credentials, file posts through 
 Settings › Connector, the address ranges of Settings › Network, and the alerts."""
 
 import datetime as dt
+import hashlib
 import json
 
 import pytest
@@ -1512,6 +1513,94 @@ def test_a_posted_csvs_mapping_is_its_owners_live_one_for_a_blank_institution_to
     with pytest.raises(ReadError):
         files._read(server, a, csv)
     assert jobs == [("csv", jane, {"jane": 1})]
+
+
+STATEMENT = ["UMB Bank, N.A.", "Statement Period: Sep 1 - Sep 30, 2026", "Ending balance 12.00"]
+
+
+def _text_layer(monkeypatch) -> list:
+    """The reader's jobs as they are asked for: a PDF's text layer answered with `STATEMENT`,
+    anything else (its thumbnail) as one that can't be drawn."""
+    from moolakata import parsing
+
+    jobs = []
+
+    def call(op, data, user=None, **params):
+        jobs.append((op, user))
+        return {"lines": STATEMENT} if op == "text" else {"error": "draw"}
+
+    monkeypatch.setattr(parsing, "_call", call)
+    return jobs
+
+
+def test_a_kept_statement_is_named_dated_and_covered_by_its_period(server, monkeypatch):
+    """S1.3.3.6, S18.8: a posted PDF statement is read for its text layer and drawn as the
+    account owner's file (S9.8.4.2); kept as a receipt dated its period's end and named by its
+    institution and period, with the text layer's lines kept as read; recorded as a kept import
+    covering the period, by the Connection, and only the owner's streams are told."""
+    from moolakata.connector import files
+    from moolakata.store.entities.core import Activity
+    from moolakata.store.entities.receipts import Receipt
+
+    jane = make_user(server, "jane").id
+    c, a = _posting(server, jane)
+    jobs = _text_layer(monkeypatch)
+    told = []
+    monkeypatch.setattr(server.events, "publish", lambda *args, **kw: told.append((args, kw)))
+    pdf = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+    got = files.post(server, c, a, pdf, {"fileName": "umb.pdf"})
+    assert got == {"imported": None, "kept": True, "repeated": False}
+    assert sorted(set(jobs)) == [("text", jane), ("thumbnail", jane)]
+    assert told == [(("import", {"accountId": a.id}), {"users": [jane]})]
+    with server.db.read(unscoped="test") as s:
+        (r,) = s.query(Receipt).all()
+        (imp,) = s.query(Import).filter_by(accountId=a.id).all()
+        (act,) = s.query(Activity).filter(Activity.via.is_not(None)).all()
+    assert (r.date, r.payee) == (
+        dt.date(2026, 9, 30),
+        "UMB Bank, N.A. statement, Sep 1 – Sep 30, 2026",
+    )
+    assert (r.readStatus, r.readMethod, r.text) == ("read", "text", "\n".join(STATEMENT))
+    assert (imp.format, imp.coveredFrom, imp.coveredTo) == (
+        "kept",
+        dt.date(2026, 9, 1),
+        dt.date(2026, 9, 30),
+    )
+    assert (act.kind, act.subjectId, act.ownerId) == ("import.kept", a.id, jane)
+
+
+def test_a_statement_is_kept_once_per_account_while_its_import_is_live(server, monkeypatch):
+    """S1.3.3.6, S18.8: a statement is kept once on an account: the same file again adds
+    nothing and tells no one; a different file, the same file on another account, and the
+    same file after its import was deleted are each kept."""
+    from moolakata.connector import files
+
+    jane = make_user(server, "jane").id
+    c, a = _posting(server, jane)
+    with server.db.read(unscoped="test") as s:
+        b = s.get(Account, account(server, jane, name="Savings"))
+    _text_layer(monkeypatch)
+    told = []
+    monkeypatch.setattr(server.events, "publish", lambda *args, **kw: told.append(args))
+    pdf = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+    other = pdf + b"% another statement\n"
+    kept = {"imported": None, "kept": True, "repeated": False}
+    assert files.post(server, c, a, pdf, {}) == kept
+    assert files.post(server, c, a, pdf, {}) == {"imported": None, "kept": True, "repeated": True}
+    assert len(told) == 1
+    assert files.post(server, c, a, other, {}) == kept
+    assert files.post(server, c, b, pdf, {}) == kept
+    with server.db.tx(unscoped="test") as s:
+        digest = hashlib.sha256(pdf).hexdigest()
+        (first,) = s.query(Import).filter_by(accountId=a.id, fileHash=digest).all()
+        first.deletedAt = clock.now()
+    assert files.post(server, c, a, pdf, {}) == kept
+    with server.db.read(unscoped="test") as s:
+        live = s.query(Import).filter(Import.deletedAt.is_(None)).all()
+    assert sorted((i.accountId == a.id, i.fileHash) for i in live) == sorted(
+        (on_a, hashlib.sha256(data).hexdigest())
+        for on_a, data in ((True, pdf), (True, other), (False, pdf))
+    )
 
 
 def test_a_posted_photo_is_kept_on_the_account_unread(server, paired):
