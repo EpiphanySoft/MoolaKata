@@ -13,7 +13,7 @@ from test_users import kinds, mails
 from moolakata import clock
 from moolakata.auth import twostep
 from moolakata.auth.tokens import digest
-from moolakata.store.entities.core import Secret
+from moolakata.store.entities.core import Activity, Secret
 from moolakata.store.entities.users import RecoveryCode, Session
 
 PW = "a long user passphrase"
@@ -355,3 +355,60 @@ def test_a_seed_being_set_up_is_kept_as_set_by_its_user(server, frozen):
     with server.db.read(unscoped="test") as s:
         [pending] = s.scalars(select(Secret).where(Secret.recordId == jane.id)).all()
     assert (pending.field, pending.setById) == (twostep.PENDING_SEED, jane.id)
+
+
+def _entry(server, kind: str) -> tuple:
+    with server.db.read(unscoped="test") as s:
+        [a] = s.scalars(select(Activity).where(Activity.kind == kind)).all()
+        return (a.actorId, a.subjectKind, a.subjectId, a.ownerId, a.forAdmins)
+
+
+def test_a_wrong_code_while_turning_it_on_is_refused_at_the_code_with_the_words_shown(
+    server, frozen
+):
+    make_user(server, "jane")
+    c = sign_in(server, "jane")
+    seed = c.post("/ui/api/profile/two-step").json()["secret"]
+    good = {code(seed, offset) for offset in (-1, 0, 1)}
+    wrong = next(w for w in ("000000", "111111", "222222", "333333") if w not in good)
+    r = c.post("/ui/api/profile/two-step/confirm", json={"code": wrong})
+    words = "That code isn't right. Check the app shows MoolaKata, and the phone's clock."
+    assert (r.status_code, r.json()["code"], r.json()["detail"]) == (422, "code-wrong", words)
+    [error] = r.json()["errors"]
+    assert (error["field"], error["code"], error["message"]) == ("code", "code-wrong", words)
+
+
+def test_turning_it_on_keeps_the_seed_as_set_by_its_user_and_tells_the_admins_and_the_user(
+    server, frozen
+):
+    jane = make_user(server, "jane")
+    turn_on(sign_in(server, "jane"))
+    with server.db.read(unscoped="test") as s:
+        [seed] = s.scalars(select(Secret).where(Secret.recordId == jane.id)).all()
+    assert (seed.field, seed.setById) == (twostep.SEED, jane.id)
+    # The admins see it in the activity log, about the user, as the user's own doing.
+    assert _entry(server, "user.two-step-on") == (jane.id, "user", jane.id, jane.id, True)
+    body = mails(server)[-1].get_content()
+    assert "was just turned on. Each sign-in now asks for a code from your app.\n\n" in body
+
+
+def test_the_code_that_turned_it_on_is_not_taken_again_to_sign_in(server, frozen):
+    # S10.1.6: each step's code is taken once; the one that turned it on is spent.
+    make_user(server, "jane")
+    seed, _ = turn_on(sign_in(server, "jane"))
+    with new_client(server) as b:
+        token = b.post("/ui/api/session", json={"login": "jane", "password": PW}).json()[
+            "twoStepToken"
+        ]
+        r = b.post("/ui/api/session/two-step", json={"token": token, "code": code(seed)})
+        assert r.status_code == 401
+        r = b.post("/ui/api/session/two-step", json={"token": token, "code": code(seed, 1)})
+        assert r.status_code == 200
+
+
+def test_new_recovery_codes_are_logged_about_their_user_as_their_own_doing(server, frozen):
+    jane = make_user(server, "jane")
+    c = sign_in(server, "jane")
+    turn_on(c)
+    assert c.post("/ui/api/profile/two-step/recovery-codes").status_code == 200
+    assert _entry(server, "user.recovery-codes")[:4] == (jane.id, "user", jane.id, jane.id)
