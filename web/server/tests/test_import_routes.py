@@ -690,27 +690,35 @@ def test_a_mapping_saved_into_a_shared_account_is_its_owners_for_its_institution
 @pytest.fixture
 def statement(server, monkeypatch):
     """A statement's import run here, to its end, as the pool runs it: its job, and what the
-    reader's worker was asked (the time it has, the pages it may scan, whose file it is). The
-    worker still reads it: this only watches its boundary."""
+    reader's worker was asked (the time it has, the pages it may scan, whose file it is) with
+    the job's state and progress as it was asked. The worker still reads it: this only watches
+    its boundary."""
     from moolakata.receipts import reading
 
-    asked = []
+    now = {"asked": []}
 
     class Watched(reading.Worker):
         def read(self, data, media, limit=reading.TIME_LIMIT, pages=None, *, user, check=False):
-            asked.append((limit, pages, user))
+            job = now["job"]
+            now["asked"].append((limit, pages, user, job.state, job.progress))
             return super().read(data, media, limit, pages, user=user, check=check)
 
     monkeypatch.setattr(reading, "Worker", Watched)
 
     def statement(user_id: str, account_id: str, text: str):
-        job = server.jobs.create("import", user_id)
-        asked.clear()
+        now["job"], now["asked"] = server.jobs.create("import", user_id), []
         data = text_pdf(text.splitlines())
-        imports._run_statement(server, job, account_id, user_id, data, "s.pdf", "application/pdf")
-        return job, list(asked)
+        imports._run_statement(
+            server, now["job"], account_id, user_id, data, "s.pdf", "application/pdf"
+        )
+        return now["job"], now["asked"]
 
     return statement
+
+
+def _held_as(held: imports.Held) -> tuple:
+    """Whose an upload held for its check is, by what name, and what was read of it how."""
+    return held.accountId, held.userId, held.fileName, held.lines, held.method
 
 
 def test_a_card_statement_with_no_period_is_read_dated_by_today_and_on_the_cards_side(
@@ -735,7 +743,8 @@ def test_a_card_statement_with_no_period_is_read_dated_by_today_and_on_the_cards
     add(jane, checking["id"], "1203.11", day="2026-09-05")
     text = "\n".join(x for x in CARD.splitlines() if not x.startswith("Opening/Closing"))
     job, asked = statement(card["ownerId"], card["id"], text)
-    assert asked == [(reading.STATEMENT_TIME_LIMIT, ocr.STATEMENT_PAGES, card["ownerId"])]
+    me = card["ownerId"]
+    assert asked == [(reading.STATEMENT_TIME_LIMIT, ocr.STATEMENT_PAGES, me, "running", 0.1)]
     assert (job.state, job.progress, job.error) == ("done", 1.0, None)
     assert job.result == {
         "needsReview": True,
@@ -777,14 +786,19 @@ def test_a_card_statement_with_no_period_is_read_dated_by_today_and_on_the_cards
             },
         ],
     }
-    assert job.result["uploadId"] in imports._held
+    held = imports._held[job.result["uploadId"]]
+    assert _held_as(held) == (card["id"], me, "s.pdf", text.splitlines(), "text")
+    assert [r.description for r in held.statement.rows] == [
+        "KROGER #412", "PAYMENT THANK YOU", "DELTA AIR"
+    ]  # fmt: skip
 
 
 def test_a_part_of_no_lines_in_a_statement_naming_no_period_has_none(
     server, jane, statement, monkeypatch
 ):
     """S1.3.3.5: each part of a statement of several accounts is dated by the whole's period,
-    else by its own lines; a part with no lines in a statement naming no period has none."""
+    else by its own lines; a part with no lines in a statement naming no period has none. The
+    whole is held, by its name and as it was read, for its parts to be checked."""
     monkeypatch.setattr(clock, "_fixed", dt.datetime(2026, 10, 13, 12, tzinfo=dt.UTC))
     checking = new_account(jane, name="Free Checking", institution="UMB Bank")
     lines = [
@@ -801,6 +815,84 @@ def test_a_part_of_no_lines_in_a_statement_naming_no_period_has_none(
         (p["last4"], p["periodStart"], p["periodEnd"], len(p["rows"])) for p in job.result["parts"]
     ]
     assert got == [("4821", "2026-09-15", "2026-09-15", 1), ("9030", None, None, 0)]
+    assert (job.result["fileName"], job.result["method"]) == ("s.pdf", "text")
+    held = imports._held[job.result["uploadId"]]
+    me = checking["ownerId"]
+    assert _held_as(held) == (checking["id"], me, "s.pdf", lines, "text")
+
+
+def test_a_statement_with_no_lines_is_held_to_be_kept_naming_its_period_or_none(
+    server, jane, statement
+):
+    """S1.3.3.6: a statement in which no transactions are found fails as empty, in its words,
+    and is held as it was read, under its name and its person's, to be kept if they like; its
+    period is the one it names, none when it names none."""
+    a = new_account(jane, institution="UMB Bank")
+    me = a["ownerId"]
+    lines = ["UMB Bank, n.a.", "Nothing happened."]
+    job, _ = statement(me, a["id"], "\n".join(lines))
+    assert (job.state, job.progress, job.result) == ("failed", 0.1, None)
+    assert job.error == {
+        "code": "statement-empty",
+        "message": imports.EMPTY,
+        "uploadId": job.error["uploadId"],
+        "fileName": "s.pdf",
+        "periodStart": None,
+        "periodEnd": None,
+    }
+    held = imports._held[job.error["uploadId"]]
+    assert _held_as(held) == (a["id"], me, "s.pdf", lines, "text")
+    assert held.statement is None
+
+
+def test_a_brokerage_statement_is_held_under_its_name_for_its_check(server, jane, statement):
+    """S1.3.3.8: a brokerage statement read from its text is held, by its name, for the person
+    to check its positions and cash."""
+    from test_brokerage import SCHWAB
+
+    a = new_account(jane, name="Individual Brokerage", type="brokerage", institution="Schwab")
+    job, _ = statement(a["ownerId"], a["id"], SCHWAB)
+    assert job.state == "done", job.error
+    got = job.result
+    assert (got["kind"], got["fileName"], got["method"]) == ("brokerage", "s.pdf", "text")
+    held = imports._held[got["uploadId"]]
+    # The reader gives each line with its runs of spaces as one.
+    read = [" ".join(x.split()) for x in SCHWAB.splitlines()]
+    assert _held_as(held) == (a["id"], a["ownerId"], "s.pdf", read, "text")
+
+
+def test_a_statement_read_by_one_who_only_reads_the_account_holds_nothing(server, statement):
+    """S9.6: write access is checked again as a statement is read, as it may have been taken
+    away since the upload: nothing is held for one who only reads the account."""
+    import contextlib
+
+    from test_statements import _shared
+
+    from moolakata.errors import Problem
+
+    _, _, acct, ids = _shared(server, allow="read", institution="UMB Bank")
+    before = set(imports._held)
+    with contextlib.suppress(Problem):
+        statement(ids["john"], acct["id"], UMB)
+    assert set(imports._held) == before
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a statement read refused write access leaves its job running",
+)
+def test_a_statement_read_refused_write_access_ends_its_job_in_the_refusals_words(server):
+    """S13.8.7: long work's job ends and the live stream announces it; a statement read by one
+    who can no longer write the account ends failed, in the refusal's words, as an import's
+    run does."""
+    from test_statements import _shared
+
+    _, _, acct, ids = _shared(server, allow="read", institution="UMB Bank")
+    job = server.jobs.create("import", ids["john"])
+    data = text_pdf(UMB.splitlines())
+    imports._run_statement(server, job, acct["id"], ids["john"], data, "s.pdf", "application/pdf")
+    assert (job.state, job.result) == ("failed", None)
+    assert job.error["message"] == "You can read this account but not change it."
 
 
 def test_a_statement_into_an_account_naming_no_institution_is_known_by_the_one_it_names(

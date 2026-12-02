@@ -655,6 +655,27 @@ def test_a_lines_date_takes_its_year_from_the_period_the_text_or_today():
     assert statements._date_of((None, None, None, "Sep.", "3"), None, 2026) == dt.date(2026, 9, 3)
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a statement naming no period dates a line in today's year, in the future",
+)
+def test_a_line_of_a_statement_naming_no_period_is_never_dated_in_the_future():
+    """S1.3.3.1: a statement holds what has happened. With no period to take the year from, a
+    line's month and day take it from today as they would from the period's end: a month past
+    the next one is the year before (a December or an August line read in January is last
+    year's), as a receipt's date is read never in the future (S9.8.2.5.2)."""
+    st = statements.parse(
+        ["Deposits", "08/15 PAYROLL 50.00", "Dec 20 REFUND 5.00", "01/05 BONUS 1.00"],
+        dt.date(2027, 1, 13),
+    )
+    assert [r.date for r in st.rows] == [
+        dt.date(2026, 8, 15),
+        dt.date(2026, 12, 20),
+        dt.date(2027, 1, 5),
+    ]
+    assert (st.periodStart, st.periodEnd) == (dt.date(2026, 8, 15), dt.date(2027, 1, 5))
+
+
 def test_a_card_statements_running_balance_is_turned_to_the_accounts_side():
     st = parse(
         "Previous Balance $100.00\n09/03 GROCER 40.00 140.00\nNew Balance $140.00", card=True
