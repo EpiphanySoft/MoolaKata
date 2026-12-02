@@ -134,6 +134,82 @@ def test_csv_proposal_finds_the_header_and_columns():
     assert len(p["sample"]) == 3
 
 
+def test_a_csvs_header_is_the_first_of_its_first_15_rows_of_two_cells_one_naming_a_date():
+    """S1.3.2: banks write account details above the header, and a header names a date
+    column, whatever its words around "date"; a note of one cell is never the header."""
+    notes = [["Account", "4821"]] * 14
+    assert csvfile.header_row([*notes, ["Date", "Amount"]]) == 14
+    assert csvfile.header_row([*notes, ["Account", "4821"], ["Date", "Amount"]]) == 0, (
+        "past the first 15 rows none is looked for"
+    )
+    rows = [["Statement date 09/30/2026"], ["Settlement Date", "Amount"]]
+    assert csvfile.header_row(rows) == 1
+
+
+def test_a_proposal_guesses_trade_columns_only_for_an_account_that_holds_instruments():
+    """S1.3.2: the action, symbol, quantity, price and fees are guessed only for an account
+    that holds instruments; for any other they are left unchosen, as a column not found is."""
+    data = (
+        b"Date,Action,Symbol,Quantity,Price,Fees,Amount,Description\n"
+        b"2026-01-05,Buy,VTI,10,250.00,0,-2500.00,Bought\n"
+    )
+    plain = {
+        "delimiter": ",",
+        "skipRows": 0,
+        "negateAmounts": False,
+        "date": "Date",
+        "amount": "Amount",
+        "debit": None,
+        "credit": None,
+        "payee": "Description",
+        "memo": None,
+        "balance": None,
+        "id": None,
+        "action": None,
+        "symbol": None,
+        "quantity": None,
+        "price": None,
+        "fees": None,
+        "dateFormat": "%Y-%m-%d",
+    }
+    assert csvfile.propose(data)["mapping"] == plain
+    assert csvfile.propose(data, trades=True)["mapping"] == {
+        **plain,
+        "action": "Action",
+        "symbol": "Symbol",
+        "quantity": "Quantity",
+        "price": "Price",
+        "fees": "Fees",
+    }
+
+
+def test_a_proposals_preview_is_its_first_eight_rows():
+    rows = [f"2026-09-{d:02},Shop {d},-{d}.00\n" for d in range(1, 11)]
+    p = csvfile.propose(("Date,Description,Amount\n" + "".join(rows)).encode())
+    assert p["sample"] == [r.strip().split(",") for r in rows[:8]]
+
+
+def test_a_proposals_date_format_is_read_from_the_rows_that_reach_the_date_column():
+    """A total row short of the date column is passed over, not read as a date."""
+    data = b"Description,Amount,Date\nCoffee,4.50,2026-09-02\nTotal,4.50\n"
+    assert csvfile.propose(data)["mapping"]["dateFormat"] == "%Y-%m-%d"
+
+
+def test_a_semicolon_csv_is_read_by_its_own_delimiter():
+    data = b"Date;Description;Amount\n2026-09-02;Coffee, large;-4.50\n"
+    m = csvfile.propose(data)["mapping"]
+    assert (m["delimiter"], m["date"], m["payee"], m["amount"]) == (
+        ";",
+        "Date",
+        "Description",
+        "Amount",
+    )
+    p = csvfile.read(data, m)
+    assert [(r.date, r.payee, r.amount) for r in p.rows] == [
+        (dt.date(2026, 9, 2), "Coffee, large", D("-4.50"))
+    ]
+
+
 def test_csv_reads_with_its_mapping():
     p = csvfile.read(CSV, csvfile.propose(CSV)["mapping"])
     assert [r.amount for r in p.rows] == [D("3120.00"), D("-142.18"), D("-4.50")]
@@ -149,11 +225,20 @@ def test_csv_reads_with_its_mapping():
         ("12.00-", D("-12")),
         ("1.234,56", D("1234.56")),
         ("−7.25", D("-7.25")),
+        ("12.00 USD", D("12.00")),
+        ("1 234.56", D("1234.56")),
         ("", None),
+        ("-", None),
+        ("--", None),
     ],
 )
 def test_amounts_as_banks_write_them(text, value):
     assert csvfile.amount(text) == value
+
+
+def test_an_amount_with_anything_but_its_figure_left_is_refused():
+    with pytest.raises(ReadError, match=r"^'4\.50X' is not an amount$"):
+        csvfile.amount("4.50X")
 
 
 def test_card_exports_with_positive_spending():
@@ -194,7 +279,7 @@ def test_a_csv_that_cant_be_read_says_why():
     with pytest.raises(ReadError, match=r"^The file's text can't be read\.$"):
         csvfile.decode(b"Date,Payee\n\x81\x8d\x8f\xff\n")
     assert csvfile.decode("Date,Payee\nCafé\n".encode("cp1252")) == "Date,Payee\nCafé\n"
-    with pytest.raises(ReadError, match="is empty"):
+    with pytest.raises(ReadError, match=r"^The file is empty\.$"):
         csvfile.propose(b"")
     data = b"Date,Description,Amount\n2026-09-02,Coffee,4.50\n"
     m = csvfile.propose(data)["mapping"]
@@ -220,6 +305,8 @@ def test_a_mapping_names_each_column_it_lacks_at_its_field():
     ]
     whole = {"date": "D", "dateFormat": "%Y-%m-%d", "debit": "Out", "symbol": "S"}
     assert csvfile.check_mapping(whole) == []
+    credit = {"date": "D", "dateFormat": "%Y-%m-%d", "credit": "In", "payee": "P"}
+    assert csvfile.check_mapping(credit) == [], "a credit column alone is an amount"
 
 
 def test_a_csv_row_without_a_date_is_passed_over():
@@ -240,6 +327,10 @@ def test_a_csv_proposal_with_an_amount_column_drops_debit_and_credit():
     data = b"Date,Description,Amount,Debit,Credit\n2026-09-02,Coffee,-4.50,4.50,\n"
     m = csvfile.propose(data)["mapping"]
     assert (m["amount"], m["debit"], m["credit"]) == ("Amount", None, None)
+    for other in (b"Debit", b"Credit"):
+        data = b"Date,Description,Amount," + other + b"\n2026-09-02,Coffee,-4.50,4.50\n"
+        m = csvfile.propose(data)["mapping"]
+        assert (m["amount"], m["debit"], m["credit"]) == ("Amount", None, None), other
 
 
 def test_a_cash_foreign_tax_row_is_money_out():
@@ -318,6 +409,15 @@ def test_notes_below_a_csvs_rows_are_left_out():
     proposal = csvfile.propose(data)
     assert proposal["trailer"] == 2 and len(proposal["sample"]) == 2
     assert [r.payee for r in csvfile.read(data, proposal["mapping"]).rows] == ["Pay", "Shop"]
+
+
+def test_a_blank_line_after_a_csvs_first_row_ends_its_rows():
+    """S1.3.2: the rows end at the first blank line below them, even after one row."""
+    data = b"Date,Description,Amount\n2026-09-01,Pay,100.00\n\nExported 10/01/2026,by,web\n"
+    proposal = csvfile.propose(data)
+    assert proposal["trailer"] == 1
+    assert proposal["sample"] == [["2026-09-01", "Pay", "100.00"]]
+    assert [r.payee for r in csvfile.read(data, proposal["mapping"]).rows] == ["Pay"]
 
 
 def test_a_single_days_rows_keep_their_order_when_the_balances_dont_tell():
