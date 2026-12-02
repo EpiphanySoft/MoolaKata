@@ -1,6 +1,7 @@
 """Keeping wallets current (requirements S1.6.2): which source a read asks, a Bitcoin node's
 watch-only wallet, the rounds a read extends the gap by, and how the hourly read stops or fails."""
 
+import base64
 import datetime as dt
 import threading
 import types
@@ -8,7 +9,7 @@ from decimal import Decimal as D
 
 import pytest
 from conftest import make_user, sign_in
-from edits import saved, wallet
+from edits import remove, saved, wallet
 from sqlalchemy import select
 from test_accounts import new_account
 
@@ -17,6 +18,7 @@ from moolakata.bitcoin import sources, sync
 from moolakata.store.entities.accounts import Account, Transaction
 from moolakata.store.entities.prices import Price
 from moolakata.store.repos import ledger as repo
+from moolakata.store.repos import secrets as secret_repo
 
 ZPUB = (
     "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868Rv"
@@ -49,10 +51,61 @@ def test_the_stub_is_dev_modes_and_any_other_source_is_made_from_its_settings(se
     _source(server, "stub")
     with server.db.read(unscoped="test") as s, pytest.raises(sources.SourceError) as e:
         sync.source(server, s)
-    assert "dev mode's" in str(e.value)
+    # The wallet shows a read's failure in its own words (S1.6.2.5).
+    assert str(e.value) == "The stub source is dev mode's: choose an explorer or a node."
     _source(server, "esplora")
     with server.db.read(unscoped="test") as s:
         assert isinstance(sync.source(server, s), sources.Esplora)
+
+
+def _node_settings(server) -> None:
+    """Settings › Bitcoin naming a node, its RPC user and its password, sealed (S16.7)."""
+    with server.db.tx(unscoped="test: Settings › Bitcoin saved") as s:
+        for key, value in {
+            "bitcoinSource": "bitcoinNode",
+            "bitcoinNodeHost": "192.168.1.20",
+            "bitcoinNodePort": 8332,
+            "bitcoinNodeTls": False,
+            "bitcoinRpcUser": "rpc-user",
+        }.items():
+            settings.put(s, key, value, None)
+        secret_repo.put(s, server.keys.secrets, *sync.PASSWORD, "rpc-pass", None)
+
+
+def test_a_node_is_asked_with_every_setting_and_its_password_unsealed(server):
+    _node_settings(server)
+    with server.db.read(unscoped="test") as s:
+        assert sync.config(s, server.keys.secrets) == sources.Config(
+            kind="bitcoinNode",
+            host="192.168.1.20",
+            port=8332,
+            tls=False,
+            rpcUser="rpc-user",
+            password="rpc-pass",
+        )
+        node = sync.source(server, s)
+    assert isinstance(node, sources.BitcoinNode) and node.url == "http://192.168.1.20:8332"
+    sent = base64.b64decode(node.client.headers["Authorization"].removeprefix("Basic "))
+    assert sent == b"rpc-user:rpc-pass", "the password unsealed with the server's key"
+
+
+def test_the_source_is_reachable_only_once_a_live_wallet_exists(server, jane):
+    """The egress guard opens the node's host for a wallet (S13.5), read without the secrets
+    key, so a sealed password is never opened for it."""
+    _node_settings(server)
+
+    def opened():
+        with server.db.read(unscoped="test") as s:
+            return sync.hosts(s)
+
+    assert opened() == ([], []), "no account"
+    new_account(jane)
+    assert opened() == ([], []), "an account, but no wallet"
+    w = _wallet(jane)
+    assert opened() == (["192.168.1.20"], ["192.168.1.20"])
+    record = jane.get(f"/ui/api/accounts/{w}").json()
+    assert remove(jane, "Acct", record, confirm=True).status_code == 200
+    assert opened() == ([], []), "its wallet deleted"
 
 
 def test_no_wallet_is_read_now_until_settings_bitcoin_is_saved(server, jane):
@@ -69,11 +122,13 @@ class Node(sources.BitcoinNode):
 
     def __init__(self):
         self.imported: list[tuple[str, list]] = []
+        self.read: list[str] = []
 
     def wallet(self, name, wanted):
         self.imported.append((name, wanted))
 
     def history_of(self, name):
+        self.read.append(name)
         return [sources.Tx("a" * 64, T1, 50_000, 0, {FIRST})], {LONE}
 
 
@@ -89,6 +144,7 @@ def test_a_bitcoin_node_is_given_each_keys_descriptors_and_its_history_read(
         assert name == s.get(Account, w).bitcoinNodeWallet, (
             "the wallet's name kept with the account"
         )
+    assert set(node.read) == {name}, "each round reads that wallet's history"
     assert (f"addr({LONE})", None) in wanted
     ranged = [d for d, top in wanted if top is not None]
     assert len(ranged) == 2 and all(top == 19 for d, top in wanted if top is not None), (
