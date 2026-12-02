@@ -584,3 +584,60 @@ Doubts:
   secrets repository, the wallet and its deletion through the API; the stand-in node is the
   existing one (the RPC boundary). Local tries used a scratch copy of the package (with
   `web/VERSION`, `web/ui` and `docs` linked), deleted after: all 9 killed locally.
+
+## Batch 13
+
+Files: `web/server/tests/test_bitcoin_sync.py`.
+
+Counts (38): killed 26, standing 0, queued 12, bug 0, still left 0.
+
+Killed: `x_sync_account__mutmut_10` (the not-saved refusal's words: the existing test now asserts
+them exactly); `_37`, `_38`, `_42`, `_43`, `_52`, `_56` (an address's count is of the read's
+transactions that touched it, each once: two for the first receive address, one for the second,
+none for every other shown); `_101` (a read of the second wallet proposes the owner's coins moved
+from the first as a pair, S1.7.1); `_104`–`_106`, `_108`–`_111`, `_117`–`_126` (S4.4: a read
+that records the first coins while bitcoin has no stored price runs the `prices` task now; not
+when bitcoin is priced, nor when nothing is recorded; another coin's price (ETH) or a fund listed
+as BTC (class etf, S2.1) isn't bitcoin's); `x__price__mutmut_6` (a fee's sats are sold at the
+price the wallet's owner typed for the day).
+
+Queued:
+
+- `moolakata.bitcoin.sync.x_sync_account__mutmut_1`: equivalent: the first read's session scope is
+  never used: `chosen` and `config` read Setting through statements unscoped on their own
+  (`settings.saved`, `settings.get`), and Secret has no access view, so no query differs.
+- `moolakata.bitcoin.sync.x_sync_account__mutmut_2`: equivalent: unread text (an `unscoped=` reason).
+- `moolakata.bitcoin.sync.x_sync_account__mutmut_3`: equivalent: unread text, as `_2`.
+- `moolakata.bitcoin.sync.x_sync_account__mutmut_21`: equivalent: unread text, as `_2`.
+- `moolakata.bitcoin.sync.x_sync_account__mutmut_22`: equivalent: unread text, as `_2`.
+- `moolakata.bitcoin.sync.x_sync_account__mutmut_32`: equivalent: unread text, as `_2`.
+- `moolakata.bitcoin.sync.x_sync_account__mutmut_33`: equivalent: unread text, as `_2`.
+- `moolakata.bitcoin.sync.x_sync_account__mutmut_71`: equivalent: unread text, as `_2`.
+- `moolakata.bitcoin.sync.x_sync_account__mutmut_72`: equivalent: unread text, as `_2`.
+- `moolakata.bitcoin.sync.x_sync_account__mutmut_5`: remove: `chosen`'s `server` parameter is
+  never read (it reads only the setting), so `chosen(None, s)` is the same.
+- `moolakata.bitcoin.sync.x_sync_account__mutmut_113`: equivalent: the join's ON restates
+  Price's one foreign key to Instrument, which SQLAlchemy infers when it is `None`.
+- `moolakata.bitcoin.sync.x_sync_account__mutmut_115`: equivalent: the ON left out, inferred the
+  same, as `_113`.
+
+Proof: `dongryphon/MoolaKata:46871065181`, killed 26, survived 12 (the twelve queued).
+
+Doubts:
+
+- `_10`'s refusal is killed by a direct call, but no caller reaches it: the read-now route
+  (`ui/wallets.sync_wallet`) and the hourly `sync_all` both check `chosen` first, with their own
+  words (the route's "No wallet is read…", capitalised; the hourly read returns quietly). For the
+  owner: remove: `sync_account`'s own `chosen` guard restates its callers', reached only if the
+  setting were removed between the two reads.
+- The price task is observed by replacing `server.tasks.run_now` with a recorder (as
+  `test_watchlist.py` and `test_prices_edges.py` do): the test server registers no tasks, and the
+  task is the boundary (a background run). The explorer is a stand-in source (`sync.source`
+  monkeypatched, as the file's existing tests do); records and prices are real rows.
+- `unpriced` looks only at stored closes (`Price`), not a price the owner typed: with a typed
+  BTC price and no close, the first coins still run the price task. Pinned as written (the
+  parametrized rows store closes only); noted in case the owner reads S4.4 otherwise.
+- `_1` holds only while every read in that block is of Setting through `settings.*` or of
+  Secret; a guarded read added there later would fail loudly (Unscoped), not read wrongly.
+- Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
+  linked), deleted after; they matched the proof exactly.
