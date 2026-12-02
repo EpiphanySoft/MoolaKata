@@ -374,6 +374,10 @@ def test_a_pairing_code_needs_the_address_and_expires(server, admin_client, admi
         settings.put(s, "publicUrl", None, None)
     r = admin.post("/ui/api/settings/connector/pairings")
     assert r.status_code == 422 and r.json()["code"] == "no-address"
+    assert r.json()["detail"] == (
+        "Set the address the connector reaches this server at (Settings › Connector), or the "
+        "public URL, first."
+    )
     with server.db.tx(unscoped="test") as s:
         settings.put(s, "publicUrl", ORIGIN, None)
     code = pair_code(admin)
@@ -432,6 +436,67 @@ def test_a_deleted_connector_is_neither_paired_nor_current_in_any_session(server
         row.deletedAt = clock.now()
     with server.db.read(unscoped="test") as s:
         assert manage.paired(s) is None and manage.current(s) is None
+
+
+def _admin_id(server) -> str:
+    from moolakata.store.entities.users import User
+
+    with server.db.read(unscoped="test") as s:
+        return s.query(User).filter_by(username="admin").one().id
+
+
+def test_a_new_pairing_code_withdraws_the_one_out_and_no_other_connector(
+    server, admin, paired, frozen_clock
+):
+    """S18.4.1: a code already out is withdrawn by the new one, ended by the admin who made the
+    new one and when; the paired connector stays paired until the new code is used, and a
+    deleted pairing is gone (schema.md §4), so it is left as it was. Each Pair is recorded for
+    admins, by the admin who made it."""
+    by = _admin_id(server)
+    gone, _ = manage.pair_code(server, by)
+    with server.db.tx(unscoped="test") as s:
+        s.get(Connector, gone.id).deletedAt = clock.now()
+    first, _ = manage.pair_code(server, by)
+    second, code = manage.pair_code(server, by)
+    with server.db.read(unscoped="test") as s:
+        rows = {r.id: r for r in s.query(Connector)}
+        assert manage.paired(s).state == "paired"
+    assert (rows[gone.id].state, rows[gone.id].endedAt, rows[gone.id].endedById) == (
+        "pairing",
+        None,
+        None,
+    )
+    assert (rows[first.id].state, rows[first.id].endedAt, rows[first.id].endedById) == (
+        "ended",
+        clock.now(),
+        by,
+    )
+    assert (rows[second.id].state, rows[second.id].pairedById) == ("pairing", by)
+    assert rows[second.id].codeExpiresAt == clock.now() + dt.timedelta(hours=24)
+    # The secret is 24 random bytes, 32 characters in the code; only its hash is kept.
+    secret = manage.decode_code(code)["c"]
+    assert len(secret) == 32 and len(keys.unb64(secret)) == 24
+    assert rows[second.id].codeHash == hashlib.sha256(secret.encode()).hexdigest()
+    made = [
+        (a.actorId, a.forAdmins, a.subjectKind, a.ownerId)
+        for a in activity_rows(server)
+        if a.kind == "connector.pairing"
+    ]
+    assert made == [(by, True, None, None)] * 4, "the paired fixture's Pair, then these three"
+
+
+def test_the_first_pairing_code_makes_the_link_key_set_by_its_admin(server, admin):
+    """connector-protocol.md §2.2: a server without a link yet makes its link key at the first
+    pairing; the sealed key records the admin who set it (S14.4)."""
+    from moolakata.store.entities.core import Secret
+
+    by = _admin_id(server)
+    with server.db.read(unscoped="test") as s:
+        assert s.query(Secret).filter_by(recordId="link").count() == 0
+    manage.pair_code(server, by)
+    with server.db.read(unscoped="test") as s:
+        (key,) = s.query(Secret).filter_by(recordType="Setting", recordId="link").all()
+    assert (key.field, key.setById) == ("privateKey", by)
 
 
 def test_the_hello_is_limited_by_address(server):
