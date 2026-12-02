@@ -243,3 +243,60 @@ Doubts:
 - `_71` (depth) is killed, but `depth` is still never read (batch 4's `remove:` doubt).
 - Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
   linked), deleted after.
+
+## Batch 6
+
+Files: `web/server/tests/test_bitcoin_keys.py`.
+
+Counts (40): killed 29, standing 0, queued 11, bug 0, still left 0.
+
+Killed: `x_secret_kind__mutmut_8`–`_10` (an xprv run into a word, `mykeyxprv…`, is still a
+secret: only the pattern search finds it, not the word-by-word check); `_26` (64 characters, one
+not a hex digit, are no key); `_27` (64 hex digits in capitals are a key); `_35`–`_44` (an
+extended private key of each prefix, x, y, z, t, u, v, cut short of the whole pattern, is a
+secret by its prefix); `_55`, `_63` (a WIF of each network, compressed or not: 5, K, 9, c);
+`x_parse__mutmut_38` (a wallet's text reads on past a repeated entry); `_40`, `_46`, `_47`
+(text with `pub` after its first character is a key from 101 characters, refused in a key's
+words, and at 100 an address, refused in an address's); `x_address_of_script__mutmut_1`, `_2`,
+`_18`, `_19` (an OP_RETURN of P2PKH's or P2SH's length and ending has no address); `_36`, `_37`,
+`_45` (BIP 350's version 16 of 2 bytes, a 4-byte script, reads back as its address); `_46` (a
+segwit version past 16 has no address).
+
+Queued:
+
+- `moolakata.bitcoin.keys.x_secret_kind__mutmut_53`: equivalent: no 51- or 52-character token
+  starting `X` decodes with a WIF's version: its first byte is 0x03 (51) or 0xCA–0xD1 (52),
+  never 0x80 or 0xEF.
+- `moolakata.bitcoin.keys.x_script_of__mutmut_19`: equivalent: unread text: `script_of`'s
+  refusal reaches only `sources._reads`, which replaces it with "couldn't be read (Refused)", and
+  it is called only on stored addresses, already read by `address_script`.
+- `moolakata.bitcoin.keys.x_script_of__mutmut_24`: equivalent: unread text, as `_19`.
+- `moolakata.bitcoin.keys.x_script_of__mutmut_25`: equivalent: unread text, as `_19`.
+- `moolakata.bitcoin.keys.x_script_of__mutmut_26`: equivalent: unread text, as `_19`.
+- `moolakata.bitcoin.keys.x_script_of__mutmut_33`: equivalent: `b"\xA9"` is the same byte as
+  `b"\xa9"` (a hex escape's case).
+- `moolakata.bitcoin.keys.x_script_of__mutmut_36`: equivalent: `b"\xAC"` is `b"\xac"`, as `_33`.
+- `moolakata.bitcoin.keys.x_script_of__mutmut_40`: equivalent: `b"\xA9"` is `b"\xa9"`, as `_33`.
+- `moolakata.bitcoin.keys.x_address_of_script__mutmut_8`: equivalent: `b"\xA9"` is `b"\xa9"`,
+  as `_33`.
+- `moolakata.bitcoin.keys.x_address_of_script__mutmut_12`: equivalent: `b"\xAC"` is `b"\xac"`,
+  as `_33`.
+- `moolakata.bitcoin.keys.x_address_of_script__mutmut_25`: equivalent: `b"\xA9"` is `b"\xa9"`,
+  as `_33`.
+
+Proof: `dongryphon/MoolaKata:46844675351`, killed 29, survived 11 (the eleven queued).
+
+Doubts:
+
+- `address_of_script` is read only by `dev/mocks.py` (the mock explorer), which feeds it scripts
+  of its own addresses; its eight kills are by direct tests of its rule. For the owner: shape:
+  no OP_RETURN or unknown version reaches it from its one caller.
+- `parse`'s 100-character bound (`_46`, `_47`) is pinned as written: any bound from 91 to 110
+  separates an address (at most 90) from a key (111); a key cut to 91–100 characters is refused
+  as no address rather than as a key not copied whole. Both say "check it was copied whole".
+- `secret_kind` treats any 64-hex-digit token as a private key, so a transaction id pasted into
+  the form is refused as a secret; existing behaviour, unchanged, noted for the owner.
+- The pattern search in `secret_kind` is what finds a key inside a word; the word-by-word prefix
+  check finds one cut short. Each is needed for its own case.
+- Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
+  linked), deleted after.
