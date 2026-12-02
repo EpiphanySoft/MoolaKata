@@ -1,6 +1,7 @@
 """The import routes' edges (requirements S1.3, S1.3.3, S1.9.3): each refusal at its field or
 status with its code and words, uploads held and let go, a reader that fails, a statement with
-no lines, a brokerage photo, and a row left out that is gone or changed meanwhile."""
+no lines, a brokerage photo, a row left out that is gone or changed meanwhile, and an import's
+run: its job, what the reader's worker is asked and the mapping it reads a CSV with."""
 
 import datetime as dt
 from pathlib import Path
@@ -477,3 +478,176 @@ def test_rows_added_from_those_left_out_take_the_importers_rules(server):
     assert c.post(f"/ui/api/imports/{imp}/left-out", json={"rows": rows}).json() == []
     got = c.get(f"/ui/api/transactions?account={loan['id']}").json()["items"]
     assert [x["categoryId"] for x in got] == [category, category]
+
+
+# ---------- an import's run (S1.3.2, S9.8.4.2, S13.8.7) ----------
+
+
+@pytest.fixture
+def run(server, monkeypatch):
+    """An import run here, to its end, as the pool runs it: its job, and what the reader's
+    worker was asked (the job, the person whose file it is and whether to propose a trade
+    history's columns) with the job's state and progress as it was asked. The worker still
+    answers: this only watches its boundary."""
+    from moolakata import parsing
+
+    real = parsing._call
+    now = {}
+
+    def watched(op, data, user=None, **params):
+        job = now["job"]
+        now["asked"].append((op, user, params.get("trades"), job.state, job.progress))
+        return real(op, data, user=user, **params)
+
+    monkeypatch.setattr(parsing, "_call", watched)
+
+    def run(user_id: str, account_id: str, data: bytes, mapping=None, save=False):
+        now["job"], now["asked"] = server.jobs.create("import", user_id), []
+        imports._run(server, now["job"], account_id, user_id, data, "file", mapping, save)
+        return now["job"], now["asked"]
+
+    return run
+
+
+def _ofx(rows: bool = True) -> bytes:
+    """The bank's OFX file; without `rows`, one of no transactions and no dates it covers."""
+    text = (FIX / "bank.ofx").read_bytes()
+    if rows:
+        return text
+    kept = [x for x in text.split(b"\n") if not x.startswith((b"<STMTTRN>", b"<BANKTRANLIST>"))]
+    return b"\n".join(kept).replace(b"</BANKTRANLIST>", b"")
+
+
+def _mapping(server, run, user_id: str, account_id: str) -> dict:
+    """The mapping the worker proposes for CSV, for a run to read it with."""
+    job, _ = run(user_id, account_id, CSV)
+    assert job.result["needsMapping"], job.result
+    imports._held.pop(job.result["uploadId"])
+    return job.result["mapping"]
+
+
+def test_an_import_reads_its_file_as_its_person_once_running_and_says_what_it_did(
+    server, jane, run, monkeypatch
+):
+    """S13.8.7, S9.8.4.2: the job is running while the worker reads the file, the worker is
+    told whose file it is, and the job ends done with what the import did and the dates the file
+    covers (none when it covers none); the person's live stream is told the account changed."""
+    told = []
+    monkeypatch.setattr(server.events, "publish", lambda *a, **kw: told.append((a, kw)))
+    a = new_account(jane)
+    me = a["ownerId"]
+    job, asked = run(me, a["id"], _ofx())
+    assert asked == [("ofx", me, None, "running", 0.1)]
+    assert (job.state, job.progress, job.error) == ("done", 1.0, None)
+    assert job.result == {
+        "importId": job.result["importId"],
+        "added": 5,
+        "matched": 0,
+        "changed": 0,
+        "transfers": 0,
+        "categorised": 0,
+        "coveredFrom": "2026-09-01",
+        "coveredTo": "2026-09-30",
+        "warnings": [],
+        "leftOut": [],
+        "accountId": a["id"],
+    }
+    assert job.result["importId"].startswith("Imprt_")
+    assert told[-1] == (("import", {"accountId": a["id"]}), {"users": [me]})
+    job, _ = run(me, a["id"], _ofx(rows=False))
+    assert job.state == "done", job.error
+    got = job.result
+    assert (got["added"], got["coveredFrom"], got["coveredTo"]) == (0, None, None)
+
+
+def test_a_csv_without_its_owners_mapping_is_held_with_a_proposal_for_what_the_account_holds(
+    server, jane, run
+):
+    """S1.3.2: the first CSV from an institution asks which columns are which; the worker
+    proposes them, a trade history's too for an account that holds instruments, and the job ends
+    done with the upload held for the person to check."""
+    for kind, trades in (("checking", False), ("brokerage", True)):
+        a = new_account(jane, type=kind, institution="Credit Union")
+        job, asked = run(a["ownerId"], a["id"], CSV)
+        assert asked == [("csv-propose", a["ownerId"], trades, "running", 0.1)]
+        assert (job.state, job.progress, job.error) == ("done", 1.0, None)
+        assert set(job.result) == {
+            "needsMapping", "uploadId", "trades", "headers", "sample", "mapping", "trailer"
+        }  # fmt: skip
+        assert job.result["needsMapping"] is True and job.result["trades"] is trades
+        assert job.result["headers"] == ["Date", "Description", "Amount"]
+        assert job.result["uploadId"] in imports._held
+
+
+def test_a_csv_is_read_with_the_mapping_saved_for_its_institution(server, jane, run):
+    """S1.3.2: a mapping is saved per institution, an account with none being one of its own;
+    a CSV into an account of an institution with one is read with it straight away, and one
+    from another institution, or with the mapping deleted, asks again."""
+    from moolakata.store.entities.accounts import ImportMapping
+
+    def reads(account) -> bool:
+        job, asked = run(account["ownerId"], account["id"], CSV)
+        assert job.state == "done", job.error
+        if job.result.get("needsMapping"):
+            imports._held.pop(job.result["uploadId"])
+            return False
+        assert asked == [("csv", account["ownerId"], None, "running", 0.1)]
+        assert (job.progress, job.result["added"]) == (1.0, 2)
+        return True
+
+    for institution in ("Credit Union", None):
+        first = new_account(jane, name="First", institution=institution)
+        me = first["ownerId"]
+        job, _ = run(me, first["id"], CSV, _mapping(server, run, me, first["id"]), save=True)
+        assert (job.state, job.result["added"]) == ("done", 2), job.error
+        assert reads(new_account(jane, name="Second", institution=institution))
+    assert not reads(new_account(jane, name="Other", institution="Other Bank"))
+    with server.db.tx(unscoped="test") as s:
+        for m in s.query(ImportMapping).all():
+            m.deletedAt = clock.now()
+    assert not reads(new_account(jane, name="Third", institution="Credit Union"))
+
+
+def test_a_mapping_used_without_saving_it_is_not_kept(server, jane, run):
+    """S1.3.2: a mapping the person chose not to save reads this file only; the next CSV from
+    the institution asks again."""
+    from moolakata.store.entities.accounts import ImportMapping
+
+    a = new_account(jane, institution="Credit Union")
+    me = a["ownerId"]
+    job, asked = run(me, a["id"], CSV, _mapping(server, run, me, a["id"]), save=False)
+    assert asked == [("csv", me, None, "running", 0.1)]
+    assert (job.state, job.result["added"]) == ("done", 2), job.error
+    with server.db.read(unscoped="test") as s:
+        assert s.query(ImportMapping).all() == []
+    job, _ = run(me, a["id"], CSV)
+    assert job.result["needsMapping"] is True
+
+
+def test_a_csv_into_a_shared_account_uses_its_owners_mapping_never_the_sharers(server, run):
+    """S1.3.2: the mapping is the account owner's, which whoever imports into the account uses:
+    a write sharer's own mapping for the same institution is not the owner's."""
+    from test_statements import _shared
+
+    _, john, acct, ids = _shared(server, institution="Credit Union")
+    his = new_account(john, institution="Credit Union")
+    mapping = _mapping(server, run, ids["john"], his["id"])
+    job, _ = run(ids["john"], his["id"], CSV, mapping, save=True)
+    assert job.state == "done", job.error
+    job, asked = run(ids["john"], acct["id"], CSV)
+    assert asked == [("csv-propose", ids["john"], False, "running", 0.1)]
+    assert job.result["needsMapping"] is True
+
+
+def test_an_import_by_one_who_only_reads_the_account_fails_in_its_refusals_words(server, run):
+    """S9.6, S13.8.7: write access is checked again as the import runs, as it may have been
+    taken away since the upload; the job fails in the refusal's own words."""
+    from test_statements import _shared
+
+    _, _, acct, ids = _shared(server, allow="read")
+    job, _ = run(ids["john"], acct["id"], _ofx())
+    assert (job.state, job.result) == ("failed", None)
+    assert job.error == {
+        "code": "import-failed",
+        "message": "You can read this account but not change it.",
+    }
