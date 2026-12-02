@@ -306,3 +306,28 @@ Doubts:
 - `x__mine__mutmut_12`/`_13` (`state == "removed"`) are killed with a row the test sets to `removed` without deleting it, as batches 10 and 11 did; Remove does both, so for rows code makes the two checks restate each other (shape).
 - The bug's xfail test asserts only `""`; a `days` of `None` (null) is kept as not set, since the key left out reads the same and protocol §6 gives it the default. The owner may want `null` refused too.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched what I expected: the 5 queued survived, the rest killed.
+
+## Batch 14
+
+Files: `web/server/tests/test_connections.py` (tests `test_a_connection_is_made_with_a_known_driver_a_name_of_1_to_60_letters_and_recorded`, `test_a_connections_name_is_taken_only_by_its_owners_live_connection`; `test_a_connection_needs_a_paired_connector` now asserts the no-connector refusal's field, code and words). No stubs. Merged main's 53667d31 first (notes item 8).
+
+Counts (40): killed 35, standing 2, queued 3, bug 0, still left 0.
+
+Standing (both in moolakata/ui/connections.py, `_make`):
+
+- `x__make__mutmut_61`: standing: filter, `Connection.ownerId == c.id` in the name-taken query; `_make` runs only in the save's transaction, in the caller's own scope, where `Connection` is per-user (schema.md §7) and another's is never found.
+- `x__make__mutmut_63`: standing: filter, `Connection.deleted == false()` in the same query; the access view leaves deleted rows out.
+
+Queued (all in moolakata/ui/connections.py, `_make`):
+
+- `x__make__mutmut_64`: remove: the name-taken query's `Connection.state != "removed"` restates `deleted == false()` for every row code makes (Remove does both); on the only shape that tells them apart (removed but not deleted) the table's `unique_live(ownerId, label)` still holds the name, so the save fails as `reference-missing` where the change answers `label-taken`. Removing the clause makes the query match the constraint.
+- `x__make__mutmut_70`: remove: `state != "XXremovedXX"`; same reason.
+- `x__make__mutmut_71`: remove: `state != "REMOVED"`; same reason.
+
+Proof: `EpiphanySoft/MoolaKata:46903565463`, killed 35, survived 5 (exactly the 2 standing and 3 queued).
+
+Doubts:
+
+- `_mine`'s owner check (batch 13) was an access check in Python, killed in an unscoped session; here the owner and `deleted` terms are filters in a query run in the caller's session, so I took the brief's standing filter kind and wrote no unscoped direct test of `_make` (one would kill both; the owner may prefer that). The new route test still states the rule: another user's name and a deleted Connection's name are free to take.
+- `_make`'s "1 to 60 letters" counts characters after trimming (`" J "` is `J`, one letter), as the code has it.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched what I expected: the 5 above survived, the rest killed.
