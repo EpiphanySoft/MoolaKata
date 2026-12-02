@@ -181,7 +181,7 @@ Killed by the proof: every survivor of `start_sign_in` (2-5, 7-10: the user's wa
 
 Standing:
 
-- `moolakata.auth.users.x_group_ids__mutmut_8`: standing: filter: `Group.deleted == false()`; every caller (`user_row`, `_admin_change`, `_user_current`, `set_groups`) runs in the admin's scoped session, whose Group view hides deleted groups (`_group` in access_views.py, joined tables scoped too).
+- `moolakata.auth.users.x_group_ids__mutmut_8`: standing: filter: `Group.deleted == false()`; every caller (`user_row`, `_admin_change`, `_user_current`, `set_user_groups`) runs in the admin's scoped session, whose Group view hides deleted groups (`_group` in access_views.py, joined tables scoped too).
 
 Queued:
 
