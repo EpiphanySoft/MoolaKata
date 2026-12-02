@@ -260,6 +260,15 @@ def test_price_sources_in_settings(admin_client, server):
     hosts = {s["name"]: s["hosts"] for s in view["available"]}  # shown at the welcome (S12.14.1)
     assert (hosts["cboe"], hosts["coinbase"], hosts["manual"]) == (
         ["cdn-api.cboe.com"], ["api.exchange.coinbase.com"], [])  # fmt: skip
+    # Add a source shows what each declares (S4.2.1): where to get its key, its terms and
+    # the day they were checked.
+    [tiingo] = [s for s in view["available"] if s["name"] == "tiingo"]
+    assert tiingo == {
+        "name": "tiingo", "label": "Tiingo", "classes": ["equity", "etf", "mutual-fund"],
+        "needsKey": True, "keyUrl": Tiingo.key_url, "terms": Tiingo.terms,
+        "termsChecked": Tiingo.terms_checked.isoformat(), "attribution": None, "fetches": True,
+        "hosts": ["api.tiingo.com"],
+    }  # fmt: skip
     assert view["refreshTime"] == "18:00"
     r = make(admin_client, "Src", name="tiingo")
     assert r.status_code == 200
@@ -974,6 +983,22 @@ def test_the_header_judges_each_holding_by_the_price_that_values_it(server, mond
     assert status() is True
 
 
+def test_the_header_judges_an_option_at_intrinsic_value_by_its_owners_price_of_the_underlying(
+    server, monday
+):
+    """S12.5, S3.7, S4.10: with no close of the underlying, a price its owner typed for it
+    values the option, and keeps the header fresh while it is."""
+    pricing.install()
+    with server.db.tx(unscoped="test") as s:
+        r = Rows(s)
+        under, opt = r.inst("U1"), r.inst("U1P", "option")
+        r.contract(opt, under, _d(12, 18))
+        r.txn(r.account(), opt, _d(10, 1))
+        r.typed(under, _d(10, 9))
+    with server.db.read(unscoped="test") as s:
+        assert pricing.status(s, True, r.owner)["stale"] is False
+
+
 def test_a_source_is_built_with_its_key_its_client_and_its_tasks_limits(server, monday):
     """S4.2.2: a source that needs a key gets it, one that calls out gets a client, and in a
     task its calls wait on the task's limits for it; outside one, nothing waits."""
@@ -1136,6 +1161,46 @@ def test_a_symbol_no_source_knows_is_recorded_until_its_first_close(server, mond
         s.get(PriceSource, src.id).enabled = False
     pricing.refresh(server)
     assert missed() == {}, "no source to ask: nothing known either way"
+
+
+def test_a_symbol_is_unknown_only_once_every_source_serving_it_was_asked_and_knew_no_close(
+    server, monday
+):
+    """S4.2.2: a source set aside for its limits, at the symbol or before it, wasn't asked, and
+    one that failed didn't say: either leaves the symbol unknown either way, whatever the next
+    source answers. Asked of every source serving it and given no close, it is recorded."""
+    import threading
+
+    from moolakata.store.entities.accounts import Instrument
+    from moolakata.store.repos import secrets as secret_repo
+    from moolakata.tasks import ProviderLimits, TaskContext
+
+    with server.db.tx(unscoped="test") as s:
+        r = Rows(s)
+        keyed = r.source("keyed-test", {"etf": 1})
+        secret_repo.put(s, server.keys.secrets, "PriceSource", keyed.id, "apiKey", "k", None)
+        r.source("recorder-test", {"etf": 3})  # knows no close of anything
+        acct = r.account()
+        for symbol, cls in (("E0", "etf"), ("E1", "etf"), ("EQ", "equity")):
+            r.txn(acct, r.inst(symbol, cls), _d(10, 1))
+
+    def missed():
+        with server.db.read(unscoped="test") as s:
+            return {i.symbol for i in s.scalars(select(Instrument)) if i.priceMissedAt}
+
+    # The keyed source's window already full: set aside at the first ETF, not asked for the
+    # second; the recorder alone serves the share.
+    limits = ProviderLimits()
+    limits.set("keyed-test", Keyed.limits)
+    assert [limits.delay("keyed-test") for _ in range(2)] == [0, 0]
+    ctx = TaskContext("prices", threading.Event(), limits, again=lambda _: None)
+    assert pricing.refresh(server, ctx) == {"stored": 0, "unpriced": 0, "unknown": 1}
+    assert missed() == {"EQ"}
+    with server.db.tx(unscoped="test") as s:
+        s.get(PriceSource, keyed.id).enabled = False
+        Rows(s).source("broken-test", {"etf": 2})  # fails, saying nothing of the symbol
+    assert pricing.refresh(server) == {"stored": 0, "unpriced": 0, "unknown": 1}
+    assert missed() == {"EQ"}
 
 
 def test_settings_prices_names_only_the_unknown_symbols_in_accounts_the_admin_sees(server, monday):

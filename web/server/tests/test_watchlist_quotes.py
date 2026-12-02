@@ -849,3 +849,18 @@ def test_a_quote_taken_is_dated_at_its_runs_start_however_long_its_source_takes(
         start = clock.now()
         quotes.refresh(server)
         assert kept(server)[aapl].fetchedAt == start
+
+
+def test_spys_word_is_as_of_its_runs_start_however_long_its_source_takes(market):
+    """S4.4.1: SPY asked a moment before midnight of a holiday, its answer coming after it,
+    still shuts the holiday: the word is the run's, about the day the run began on."""
+    server = market
+    SHUT.update(AAPL=et(2026, 11, 25, 15, 59), SPY=et(2026, 11, 25, 15, 59))
+    enable(server, "ticking-test")
+    watch(server, make_user(server, "jane"), "AAPL")
+    clock.fix(et(*THANKSGIVING, 10, 30).astimezone(dt.UTC))
+    quotes.refresh(server)  # AAPL's quote shows the market shut: SPY is asked next run
+    clock.fix((et(*THANKSGIVING, 23, 59) + dt.timedelta(seconds=40)).astimezone(dt.UTC))
+    quotes.refresh(server)
+    assert CALLS == ["AAPL", "SPY"]
+    assert server.market_days == {dt.date(*THANKSGIVING): True}
