@@ -6,6 +6,7 @@ Settings › Connector, the address ranges of Settings › Network, and the aler
 import datetime as dt
 import hashlib
 import json
+import time
 
 import pytest
 from conftest import ADMIN_PW, ORIGIN, make_user, new_client, sign_in, stale
@@ -214,6 +215,8 @@ def test_a_report_names_its_page_and_the_answer_says_whether_confirmed(server, a
     for bad in (
         "http://connector.lan:37374",
         "https://u:p@connector.lan",
+        "https://u@connector.lan",
+        f"https://{'c' * 287}:37374",  # 301 characters
         "https://connector.lan/somewhere",
         "https://connector.lan:37374/?next=x",
         "https://connector.lan:port",
@@ -223,6 +226,10 @@ def test_a_report_names_its_page_and_the_answer_says_whether_confirmed(server, a
     ):
         report(page=bad)
         assert admin.get("/ui/api/settings/connector").json()["page"] is None, bad
+    # Its root path is the page too, and an address of up to 300 characters is read.
+    for good, shown in ((page + "/", page), (f"https://{'c' * 286}:37374",) * 2):
+        report(page=good)
+        assert admin.get("/ui/api/settings/connector").json()["page"] == shown, good
     assert admin.post("/ui/api/settings/connector/confirm").status_code == 200
     assert report(page=page)["confirmed"] is True
     report()  # a connector that names no page any more
@@ -1653,6 +1660,14 @@ def test_a_report_keeps_only_what_each_field_can_hold(server, paired, admin):
     assert json.loads(kept().institutionAccounts) == [{"name": "", "last4": "4417"}]
     report({"institutionAccounts": [{"name": f"A{n}", "last4": "1234"} for n in range(60)]})
     assert len(json.loads(kept().institutionAccounts)) == 50
+    # Last four digits only where the number has four digits or more.
+    found = [
+        {"name": "A", "last4": "12"},
+        {"name": "B", "last4": "abcd"},
+        {"name": "C", "last4": " 51234 "},
+    ]
+    report({"institutionAccounts": found})
+    assert [x["last4"] for x in json.loads(kept().institutionAccounts)] == [None, None, "1234"]
     # A sign-in address that isn't one is kept as none.
     for address in ("https://[::1/v1/oauth/authorize", "https://api.schwabapi.com:x/v1/oauth/authorize",
                     "https://api.schwabapi.com/v1/oauth/authorize" + "x" * 2000, 7):  # fmt: skip
@@ -1809,6 +1824,103 @@ def test_a_sign_in_address_is_for_a_connection_of_this_connector(server, paired)
     with server.db.read(unscoped="test") as s:
         assert s.get(Connection, cid).signInAddress is None
         assert s.get(Connection, other).signInAddress is None
+
+
+def test_credentials_taken_drop_the_box_and_a_connection_waiting_on_them_is_ok(server, paired):
+    """S18.7.1, protocol §4.3.2: a sign-in address puts its Connection in need of a sign-in,
+    saying where. Once the connector files a sealed credential, MoolaKata deletes its copy and
+    any sign-in address, and a Connection that waited on it (new, or needing a sign-in) is ok,
+    with credentials received; one in any other state keeps its state and words."""
+    jane = make_user(server, "jane").id
+    new, waiting, failing = (connection(server, jane, label=n) for n in ("A", "B", "C"))
+    page = "https://api.schwabapi.com/v1/oauth/authorize?client_id=KEY"
+    r = paired.call(f"/connector/v1/connections/{waiting}/sign-in", {"address": page})
+    assert r.status_code == 200, r.text
+    with server.db.tx(unscoped="test") as s:
+        c = s.get(Connection, failing)
+        c.state, c.message = "failing", "bad password"
+
+    def kept(cid: str) -> tuple:
+        with server.db.read(unscoped="test") as s:
+            c = s.get(Connection, cid)
+            return c.state, c.message, c.sealedCredential, c.sealedAt, c.signInAddress
+
+    state, message, _, at, address = kept(waiting)
+    assert (state, message, address) == ("needs-sign-in", "sign in at the institution's page", page)
+    for cid in (new, waiting, failing):
+        at = kept(cid)[3].isoformat()
+        r = paired.call(f"/connector/v1/connections/{cid}/credential/taken", {"sealedAt": at})
+        assert r.status_code == 200 and r.json() == {"ok": True}, r.text
+    assert kept(new) == ("ok", "credentials received", None, None, None)
+    assert kept(waiting) == ("ok", "credentials received", None, None, None)
+    assert kept(failing) == ("failing", "bad password", None, None, None)
+
+
+def test_a_connector_reaches_only_its_own_live_connections(server, paired):
+    """S18.6.4, S18.7.1: the credential and sign-in calls name a Connection of this connector
+    that is neither removed nor deleted; any other is no such Connection, and is left as it
+    was. Read unscoped, where no access view leaves the others out."""
+    jane = make_user(server, "jane").id
+    removed, deleted = (connection(server, jane, label=n) for n in ("Removed", "Deleted"))
+    with server.db.tx(unscoped="test") as s:
+        s.get(Connection, removed).state = "removed"
+        s.get(Connection, deleted).mark_deleted(jane)
+    page = "https://api.schwabapi.com/v1/oauth/authorize?client_id=KEY"
+    for cid in (removed, deleted):
+        for call, body in (("credential/taken", {}), ("sign-in", {"address": page})):
+            r = paired.call(f"/connector/v1/connections/{cid}/{call}", body)
+            assert r.status_code == 404 and r.json()["message"] == "No such Connection.", call
+        with server.db.read(unscoped="test") as s:
+            c = s.get(Connection, cid)
+            assert (c.sealedCredential, c.signInAddress) == ("c2VhbGVk", None)
+    # Another connector's Connection isn't this one's, whatever its state.
+    mine = connection(server, jane)
+    with server.db.read(unscoped="test") as s:
+        assert manage.connection_of(s, manage.paired(s), mine).id == mine
+        other = Connector(id=ids.new_id("Cnctr"), state="paired")
+        assert manage.connection_of(s, other, mine) is None
+
+
+def test_only_a_paired_connector_heard_from_is_silent_and_only_past_15_minutes():
+    """S18.5.2, protocol §4.2: a paired connector not heard from for more than 15 minutes is
+    silent, for as long as it has been; one not paired, or not heard from yet, never is."""
+    heard = dt.datetime(2026, 10, 15, 12, 0, tzinfo=dt.UTC)
+    row = Connector(id="Cnctr_a", state="paired", lastReportAt=heard)
+    allowed = dt.timedelta(minutes=15)
+    assert manage.silent_for(row, heard + allowed) is None
+    late = allowed + dt.timedelta(microseconds=1)
+    assert manage.silent_for(row, heard + late) == late
+    hour = heard + dt.timedelta(hours=1)
+    for state in ("pairing", "ended"):
+        assert (
+            manage.silent_for(Connector(id="Cnctr_a", state=state, lastReportAt=heard), hour)
+            is None
+        )
+    assert manage.silent_for(Connector(id="Cnctr_a", state="paired"), hour) is None
+
+
+@pytest.fixture
+def host_in_chicago(monkeypatch):
+    """The host's own time zone hours behind UTC, so a time read in it rather than UTC shows."""
+    monkeypatch.setenv("TZ", "America/Chicago")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_a_runs_time_is_kept_in_utc_whatever_the_hosts_time_zone(host_in_chicago):
+    """Protocol §4.2: a run's time with an offset is the moment it names and one without is
+    read as UTC, never in the host's own time zone; either is kept in UTC. The year 1000 is
+    the first a timestamp's four-digit year keeps."""
+    for text, kept in (
+        ("2026-10-17T05:00:00", dt.datetime(2026, 10, 17, 5, 0, tzinfo=dt.UTC)),
+        ("2026-10-16T01:00:00-05:00", dt.datetime(2026, 10, 16, 6, 0, tzinfo=dt.UTC)),
+        ("1000-01-01T00:00:00Z", dt.datetime(1000, 1, 1, tzinfo=dt.UTC)),
+    ):
+        t = manage._when(text)
+        assert t == kept and t.utcoffset() == dt.timedelta(0), text
+    assert manage._when("0999-12-31T23:59:59Z") is None
 
 
 def test_where_a_connections_credentials_go_is_its_drivers_host_or_its_servers(
