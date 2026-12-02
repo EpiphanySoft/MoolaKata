@@ -1,6 +1,7 @@
 """Receipts' edges (requirements S9): what the module and the routes refuse, at their field or
 status, code and words, and the corners the main tests pass by."""
 
+import io
 from types import SimpleNamespace
 
 import pytest
@@ -48,8 +49,13 @@ def refused(r, field, code, words, status):
         (b"\x89PNG\r\n\x1a\n", "image/png"),
         (b"RIFF\x00\x00\x00\x00WEBPVP8 ", "image/webp"),
         (b"RIFF\x00\x00\x00\x00WAVEfmt ", None),
+        # Every brand a HEIF image or image sequence carries (ISO/IEC 23008-12).
         (b"\x00\x00\x00\x18ftypheic", "image/heic"),
+        (b"\x00\x00\x00\x18ftypheix", "image/heic"),
+        (b"\x00\x00\x00\x18ftypheim", "image/heic"),
+        (b"\x00\x00\x00\x18ftypheis", "image/heic"),
         (b"\x00\x00\x00\x18ftypmif1", "image/heic"),
+        (b"\x00\x00\x00\x18ftypmsf1", "image/heic"),
         (b"\x00\x00\x00\x18ftypisom", None),
         (b"GIF89a", None),
         (b"", None),
@@ -67,6 +73,70 @@ def test_a_thumbnail_of_an_image_past_the_pixel_cap_is_refused_not_left_out():
         "image-too-large",
         "The image is larger than 40 million pixels.",
     )
+
+
+def picture(data: bytes) -> Image.Image:
+    return Image.open(io.BytesIO(data))
+
+
+def test_an_image_of_exactly_the_pixel_cap_is_drawn_and_one_pixel_more_is_refused_at_the_file():
+    """S9.8.4.3: the cap is 40 million pixels, itself taken; past it the refusal is at the
+    upload's file."""
+    out = io.BytesIO()
+    Image.new("L", (8_000, 5_000), 200).save(out, "PNG")
+    assert picture(receipts.thumbnail(out.getvalue(), "image/png")).size == (360, 225)
+    with pytest.warns(Image.DecompressionBombWarning), pytest.raises(Problem) as e:
+        receipts.thumbnail(huge_png(40_000_001, 1), "image/png")
+    (err,) = e.value.errors
+    assert (err.field, err.code, err.message) == (
+        "file", "image-too-large", "The image is larger than 40 million pixels."
+    )  # fmt: skip
+
+
+def page_pdf(w: float, h: float) -> bytes:
+    """A one-page PDF whose page claims w × h points, its lower left quarter black."""
+    content = f"0 0 0 rg 0 0 {w / 2} {h / 2} re f"
+    objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Contents 4 0 R >>",
+        f"<< /Length {len(content)} >>\nstream\n{content}\nendstream",
+    ]
+    out = "%PDF-1.4\n"
+    offsets = []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n{o}\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n"
+    out += "".join(f"{o:010d} 00000 n \n" for o in offsets)
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    return out.encode()
+
+
+def test_a_pdfs_page_is_drawn_at_the_thumbnails_size():
+    """S9.5: a letter page, 612 × 792 points, is drawn 360 high, and its width of 278.2 pixels
+    is rounded up to 279 as the page is drawn; one drawn larger and shrunk to fit would be
+    278 wide."""
+    assert picture(receipts.thumbnail(page_pdf(612, 792), "application/pdf")).size == (279, 360)
+
+
+def test_a_pdfs_page_is_drawn_within_the_pixel_cap_whatever_size_it_claims():
+    """S9.8.4.3: a page claiming a million points a side is drawn at 40 million pixels at
+    most, never more (which could not be drawn) nor less, and its thumbnail is the usual
+    size."""
+    assert picture(receipts.thumbnail(page_pdf(1e6, 1e6), "application/pdf")).size == (360, 360)
+
+
+def test_a_thumbnail_and_a_photo_shown_as_jpeg_are_opaque_rgb():
+    """S9.1, S9.5: a picture with transparency is drawn without it, as JPEG has none and
+    the thumbnail's WebP keeps none."""
+    out = io.BytesIO()
+    Image.new("RGBA", (60, 40), (200, 30, 30, 90)).save(out, "PNG")
+    see_through = out.getvalue()
+    assert picture(receipts.thumbnail(see_through, "image/png")).mode == "RGB"
+    shown = picture(receipts.as_jpeg(see_through))
+    assert (shown.format, shown.mode, shown.size) == ("JPEG", "RGB", (60, 40))
 
 
 def test_a_file_whose_bytes_are_not_the_ones_uploaded_is_refused_as_it_is_read(server, jane):
