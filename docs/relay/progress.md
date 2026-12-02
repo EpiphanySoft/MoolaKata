@@ -198,3 +198,32 @@ Doubts:
 
 1. x__source_update__mutmut_144: under a stopped clock, a key set alone in the same instant as the source's last save leaves the version unmoved, against the line's own comment ("its version moves with it"). That happens only under `clock.fix` (tests, the mockup), never on a running clock, so I queued it `equivalent:` rather than `bug:`. If the owner wants the comment to hold under a stopped clock too, the fix is in how the line marks the row (and a test with a fixed clock would then kill 144); otherwise no test should pin the stopped-clock result.
 2. x__source_update__mutmut_128, 129: the same unread code and words sit in every op handler that raises `Problem(422, errors[0].code, errors[0].message, errors)` through a save; they will come up the same way in other areas.
+
+## Batch 38
+
+36 survivors in `moolakata/ui/prices.py` `_source_delete` (15), `_held_writable` (9) and `_typed_check` (12).
+
+Files: `web/server/tests/test_prices.py`: new test `test_a_source_removed_is_no_longer_reached_and_every_admin_is_told_who_removed_it` (S4.2.3, S13.5, S10.8; Coinbase added then removed: the row's `deletedById` is the admin, the guard lets `api.exchange.coinbase.com` through before and refuses it after, a second admin's Activity reads "Ada Admin removed the price source coinbase" with the actor's id, a non-admin's has nothing of it). `web/server/tests/test_prices_edges.py`: new test `test_a_typed_price_is_for_what_the_typer_trades_or_an_option_they_trade_rests_on` (S4.10, S4.4; Jane bought a call on AAPL (live contract) and a put on MSFT (contract removed), her one VTI trade is removed, IBM is traded by no one: AAPL's typed price is saved; MSFT, VTI, IBM and an id of no instrument are each refused 404 at `instrumentId`, `not-found`, "One of your holdings."); `OptionContract` imported. Rows written straight through a test session; no stubs.
+
+Counts: killed 32, standing 1, queued 3, bug 0, still left 0 (36).
+
+Killed: x__source_delete__mutmut_19, 22, 23, 24, 28, 29, 30, 31, 32, 33, 34, 41; x__held_writable__mutmut_3, 4, 5, 6, 7, 8, 9, 16; x__typed_check__mutmut_36, 45, 46, 47, 53, 54, 55, 56, 57, 58, 59, 60.
+
+Also queued for killed ones (note 3):
+
+- x__held_writable__mutmut_6: `shape:` nothing in `src/` deletes an OptionContract (as batch 32's x_priced_seen__mutmut_15), so the `OptionContract.deleted` filter matters only for rows no path makes; killed by a removed contract written straight to the database.
+
+Standing:
+
+- x__held_writable__mutmut_17 (`Transaction.deleted == false()` dropped): standing: filter. `_typed_check` runs in the typer's save session, and Transaction is a child of Account (`Seen.child("accountId")`), whose view keeps live rows only, so a removed trade is never read there. Tried on a scratch copy before the proof: survives the removed-VTI case.
+
+Queued:
+
+- x__source_delete__mutmut_35, 39, 40: `equivalent:` the `after` key renamed (None, "XXegressXX", "EGRESS"): it only decides whether a second op asking for the guard's rebuild in the same save runs it again, which then rebuilds the guard twice from the same committed rows to the same hosts. Only a count of `apply_egress` calls tells them apart (spying on the module's own function, note 6). As batch 36's x__source_create__mutmut_23, 27, 28 and 37's x__source_update__mutmut_162, 166, 167.
+
+Proof: MojoKata/MoolaKata:46974351055 (note 10), killed 32, survived 4 (the standing and the 3 queued above). The helper found the run on its first try.
+
+Doubts:
+
+1. x__source_delete__mutmut_19 (`deletedById` left None) is killed by reading the stored row: as batch 35's doubt 1 for `createdById`, nothing in `src/` or `web/ui/` may read a PriceSource's `deletedById` today; if the owner thinks an unread column isn't behaviour, it turns into `remove:`.
+2. The test of who may type a price for an instrument doesn't cover an account the typer reads but can't change (the `p.writable` part of `_held_writable`), as no survivor here asked for it.
