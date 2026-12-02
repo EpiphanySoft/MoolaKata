@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from moolakata.importers import csvfile, ofx
-from moolakata.importers.parsed import ReadError
+from moolakata.importers.parsed import ReadError, Row, Security
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -78,8 +78,13 @@ def test_csv_option_rows_are_contracts():
     assert p.rows[0].security == "AAPL260918P00150000"
     assert p.securities["AAPL260918P00150000"].instrumentClass == "option"
     plain = data.replace(b"Sell to Open", b"Sell")
-    with pytest.raises(ReadError, match="is an option"):
+    with pytest.raises(ReadError) as refused:
         csvfile.read(plain, csvfile.propose(plain, trades=True)["mapping"])
+    assert str(refused.value) == (
+        "Row 2: AAPL260918P00150000 is an option, and its action doesn't say whether it opens "
+        "or closes (Buy to Open, Sell to Close, Expired, Assigned). Record it on Positions, or "
+        "fix the file's action."
+    )
 
 
 def test_not_ofx_is_refused():
@@ -283,7 +288,7 @@ def test_a_csv_that_cant_be_read_says_why():
         csvfile.propose(b"")
     data = b"Date,Description,Amount\n2026-09-02,Coffee,4.50\n"
     m = csvfile.propose(data)["mapping"]
-    with pytest.raises(ReadError, match="no rows below its header"):
+    with pytest.raises(ReadError, match=r"^The file has no rows below its header\.$"):
         csvfile.read(b"Account 4821\n", {**m, "skipRows": 1})
     assert csvfile.read(b"Date,Description,Amount\n", m).rows == [], "a header alone adds nothing"
     with pytest.raises(ReadError, match="no column called 'Amount'"):
@@ -434,6 +439,151 @@ def test_a_single_days_rows_keep_their_order_when_the_balances_dont_tell():
         "One",
         "Two",
     ]
+
+
+def _order(rows: bytes) -> list[str]:
+    data = b"Date,Description,Amount,Balance\n" + rows
+    return [r.payee for r in csvfile.read(data, csvfile.propose(data)["mapping"]).rows]
+
+
+def test_a_csvs_rows_are_read_oldest_first_by_their_first_and_last_dates_then_their_balances():
+    """S1.11.2: a file whose last row is older than its first is newest first, two rows
+    included; when its first and last rows are of the same day the running balances tell (each
+    row's balance, less its amount, is the next one's), whatever the rows between say; a file
+    whose first row is older than its last is kept in its order, whatever the balances say."""
+    assert _order(b"2026-09-02,Lunch,-12.00,968.00\n2026-09-01,Groceries,-15.00,980.00\n") == [
+        "Groceries",
+        "Lunch",
+    ]
+    assert _order(b"2026-09-01,Lunch,-12.00,968.00\n2026-09-01,Coffee,-5.00,980.00\n") == [
+        "Coffee",
+        "Lunch",
+    ]
+    chained_up = (
+        b"2026-09-02,One,-1.00,50.00\n2026-09-01,Two,-2.00,51.00\n2026-09-02,Three,-3.00,53.00\n"
+    )
+    assert _order(chained_up) == ["Three", "Two", "One"]
+    oldest_first = (
+        b"2026-09-01,One,-1.00,50.00\n2026-09-02,Two,-2.00,51.00\n2026-09-02,Three,-3.00,53.00\n"
+    )
+    assert _order(oldest_first) == ["One", "Two", "Three"]
+
+
+def test_a_bank_csvs_rows_are_read_whole():
+    """S1.3.2: each row's date, amount, description, memo and id; a row's kind is a deposit
+    when its amount is above 0 and a withdrawal otherwise, a 0.00 line or a blank amount
+    staying a $0 transaction; a row without a date is passed over wherever it is, and cells
+    past a short row's end are blank. A mapping without a delimiter reads by commas."""
+    data = (
+        b"Date,Description,Amount,Memo,Transaction ID\n"
+        b"2026-09-01,Payroll,1.00,September,T1\n"
+        b"2026-09-02,Kroger,-142.18,,T2\n"
+        b",Subtotal,-141.18,,\n"
+        b"2026-09-03,Interest,0.50,,\n"
+        b"2026-09-04,Adjustment,0.00,,T4\n"
+        b"2026-09-05,Pending,,,T5\n"
+        b"2026-09-06,Short\n"
+    )
+    m = csvfile.propose(data)["mapping"]
+    assert (m["delimiter"], m["memo"], m["id"]) == (",", "Memo", "Transaction ID")
+    want = [
+        Row(dt.date(2026, 9, 1), "deposit", D("1.00"), "T1", "Payroll", "September"),
+        Row(dt.date(2026, 9, 2), "withdrawal", D("-142.18"), "T2", "Kroger", ""),
+        Row(dt.date(2026, 9, 3), "deposit", D("0.50"), None, "Interest", ""),
+        Row(dt.date(2026, 9, 4), "withdrawal", D("0.00"), "T4", "Adjustment", ""),
+        Row(dt.date(2026, 9, 5), "withdrawal", D(0), "T5", "Pending", ""),
+        Row(dt.date(2026, 9, 6), "withdrawal", D(0), None, "Short", None),
+    ]
+    assert csvfile.read(data, m).rows == want
+    assert csvfile.read(data, {**m, "delimiter": None}).rows == want
+    del m["delimiter"]
+    assert csvfile.read(data, m).rows == want
+
+
+def test_a_trade_historys_rows_are_read_whole():
+    """S1.3.2: a trade's cash takes its action's sign (a buy's and a fee's out), shares or
+    coins moved in or out and coins received as income move no cash (S8.5), and the account's
+    own currency is cash. A row's symbol is a security when it trades it, never for a deposit,
+    a withdrawal, a fee or a transfer of cash, nor for a cash row without one; its price, and
+    its fees as a positive figure (none for 0), are read."""
+    data = (
+        b"Date,Action,Symbol,Quantity,Price,Fees,Amount,Description\n"
+        b"2026-09-01,Buy,VTI,10,250.00,-1.30,2501.30,Bought\n"
+        b"2026-09-02,Interest,,,,,0.40,Cash interest\n"
+        b"2026-09-03,Interest,usd,,,,0.10,Sweep interest\n"
+        b"2026-09-04,Fee,XYZ,,,,2.00,Advisory fee\n"
+        b"2026-09-05,Deposit,XYZ,,,0,100.00,In\n"
+        b"2026-09-06,Withdrawal,XYZ,,,,-50.00,Out\n"
+        b"2026-09-07,Transfer,XYZ,5,,,0,Moved\n"
+        b"2026-09-08,Send,BTC,0.01,,,-600.00,Sent\n"
+        b"2026-09-09,Staking reward,ETH,0.1,,,25.00,Earned\n"
+    )
+    p = csvfile.read(data, csvfile.propose(data, trades=True)["mapping"])
+    assert p.rows == [
+        Row(
+            dt.date(2026, 9, 1),
+            "buy",
+            D("-2501.30"),
+            payee="Bought",
+            security="VTI",
+            quantity=D(10),
+            price=D("250.00"),
+            fees=D("1.30"),
+        ),
+        Row(dt.date(2026, 9, 2), "interest", D("0.40"), payee="Cash interest"),
+        Row(dt.date(2026, 9, 3), "interest", D("0.10"), payee="Sweep interest"),
+        Row(dt.date(2026, 9, 4), "fee", D("-2.00"), payee="Advisory fee"),
+        Row(dt.date(2026, 9, 5), "deposit", D("100.00"), payee="In"),
+        Row(dt.date(2026, 9, 6), "withdrawal", D("-50.00"), payee="Out"),
+        Row(dt.date(2026, 9, 7), "transfer", D(0), payee="Moved", quantity=D(5)),
+        Row(
+            dt.date(2026, 9, 8),
+            "transfer-out",
+            D(0),
+            payee="Sent",
+            security="BTC",
+            quantity=D("0.01"),
+        ),
+        Row(dt.date(2026, 9, 9), "reward", D(0), payee="Earned", security="ETH", quantity=D("0.1")),
+    ]
+    assert p.securities == {
+        s: Security(key=s, symbol=s, name=None, instrumentClass="other")
+        for s in ("VTI", "BTC", "ETH")
+    }
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a mapped action column is read only when a symbol column is mapped",
+)
+def test_an_action_column_names_a_rows_kind_without_a_symbol_column():
+    """S1.3.2: for an account that holds instruments the action column is one the owner names;
+    a cash row's kind follows it whether or not the file has a symbol column, as it does for a
+    row whose symbol cell is blank."""
+    data = (
+        b"Date,Type,Description,Amount\n"
+        b"2026-09-01,Interest,Cash interest,0.40\n"
+        b"2026-09-02,Foreign Tax Paid,Withheld,3.10\n"
+    )
+    m = csvfile.propose(data, trades=True)["mapping"]
+    assert (m["action"], m["symbol"]) == ("Type", None)
+    assert [(r.kind, r.amount) for r in csvfile.read(data, m).rows] == [
+        ("interest", D("0.40")),
+        ("foreign-tax", D("-3.10")),
+    ]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a comma that can't group thousands is dropped, not read as the "
+    "decimal point ('4,50' reads 450)",
+)
+def test_a_comma_that_cant_group_thousands_is_the_decimal_point():
+    """A comma groups thousands only before three digits; one before any other count can only
+    be the decimal point, as it is in `1.234,56`. A semicolon-split file writes its small
+    amounts so."""
+    assert csvfile.amount("4,50") == D("4.50")
+    assert csvfile.amount("-1234,5") == D("-1234.5")
 
 
 def test_an_ofx_date_not_written_as_a_date_falls_back_to_ofxtools():
