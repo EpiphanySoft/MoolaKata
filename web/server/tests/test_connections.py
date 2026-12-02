@@ -616,3 +616,61 @@ def test_a_connections_name_is_taken_only_by_its_owners_live_connection(server, 
         assert r.status_code == 200, (label, r.text)
     r = make(c, "Conn", driver="schwab", label="Live", settings=schwab)
     assert r.status_code == 422 and r.json()["errors"][0]["code"] == "label-taken", r.text
+
+
+def test_a_connections_change_keeps_its_driver_and_settings_and_records_the_fields_it_changed(
+    server, paired
+):
+    """S18.6, R3.7: a Connection keeps its driver; its name, trimmed, is 1 to 60 letters, both
+    ends taken, each refusal at its field in its words; a change that leaves its settings out
+    keeps them as they are. Only a changed address asks for the password again (S13.7.2). Each
+    change is recorded in Activity (S10.8), naming the fields it changed, and none when nothing
+    did."""
+    import json
+
+    from conftest import stale
+
+    from moolakata.store.entities.core import Activity
+
+    jane = make_user(server, "jane").id
+    c = sign_in(server, "jane")
+    schwab = {"appKey": "k1"}
+    ofx = {"url": "https://ofx.cu.example/ofx", "org": "CU", "fid": "1",
+           "accountType": "CHECKING", "accountId": "4417"}  # fmt: skip
+
+    def refused(r, field: str, code: str, words: str) -> None:
+        assert r.status_code == 422, r.text
+        e = r.json()["errors"][0]
+        assert (e["field"], e["code"], e["message"]) == (field, code, words)
+
+    made = make(c, "Conn", driver="schwab", label="Schwab", settings=schwab).json()
+    cid = made["id"]
+    r = change(c, "Conn", made, driver="ofx-direct", settings=ofx)
+    refused(r, "driver", "driver-fixed", "A connection keeps its driver; make another.")
+    r = change(c, "Conn", made, label="x" * 61)
+    refused(r, "label", "label-invalid", "A name: up to 60 letters.")
+    # The name alone, its settings left out: they stay as they were.
+    made = saved(change(c, "Conn", made, label=" J "))
+    assert (made["label"], made["settings"]) == ("J", schwab)
+    made = saved(change(c, "Conn", made, label="x" * 60))
+    made = saved(change(c, "Conn", made, settings={"appKey": "k2"}))
+    made = saved(change(c, "Conn", made, label="Schwab", settings={"appKey": "k3"}))
+    assert (made["label"], made["settings"]) == ("Schwab", {"appKey": "k3"})
+    with server.db.read(unscoped="test") as s:
+        entries = s.query(Activity).filter_by(subjectId=cid, kind="connection.updated").all()
+        got = sorted(
+            (e.actorId, e.subjectKind, e.ownerId, json.loads(e.detail)["fields"]) for e in entries
+        )
+    assert got == sorted(
+        (jane, "connection", jane, fields)
+        for fields in (["label"], ["label"], ["settings"], ["label", "settings"])
+    )
+    # An OFX Connection's name or other settings change without the password again; only its
+    # address asks for it.
+    bank = make(c, "Conn", driver="ofx-direct", label="CU", settings=ofx).json()
+    stale(server)
+    bank = saved(change(c, "Conn", bank, label="CU checking"))
+    bank = saved(change(c, "Conn", bank, settings={**ofx, "org": "CU2"}))
+    assert (bank["label"], bank["settings"]["org"]) == ("CU checking", "CU2")
+    r = change(c, "Conn", bank, settings={**ofx, "url": "https://ofx2.cu.example/ofx"})
+    assert r.status_code == 403 and r.json()["errors"][0]["code"] == "reauth-required", r.text
