@@ -832,3 +832,107 @@ def test_a_write_whose_source_fails_raises_the_sources_error_with_nothing_left(t
     with pytest.raises(RuntimeError, match="the source failed"):
         files.write(folder / "r.mkr", failing(), public, "r")
     assert list(folder.iterdir()) == []
+
+
+def test_a_keyring_is_written_0600_under_the_usual_umask(keyed_config, tmp_path):
+    """The keyring is the server account's alone from the moment it is written: 0600, as every
+    file kept beside the database (S14.2)."""
+    import stat
+
+    ring = master.read_keyring(keyed_config.keyring_path)
+    path = tmp_path / "elsewhere" / "keyring"
+    path.parent.mkdir()
+    umask = os.umask(0o022)
+    try:
+        master.write_keyring(path, ring)
+    finally:
+        os.umask(umask)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert master.read_keyring(path) == ring
+
+
+def test_a_new_keyring_makes_its_data_directory_0700_or_uses_the_one_there(config, master_key):
+    """S14.2, S15.4.4: the welcome makes the data directory the server's alone; one already
+    there (made by an image, a volume) is used as it is."""
+    import stat
+
+    umask = os.umask(0o022)
+    try:
+        master.create_keyring(config, master_key)
+    finally:
+        os.umask(umask)
+    assert stat.S_IMODE(config.data_dir.stat().st_mode) == 0o700
+    config.keyring_path.unlink()
+    ring = master.create_keyring(config, master_key)
+    assert master.read_keyring(config.keyring_path) == ring
+
+
+def test_a_wrong_word_is_named_by_its_place_and_a_failed_checksum_says_so():
+    """The unlock page and `keys` show these as they are (S15.4.2): the place counts from 1."""
+    words = phrase.to_words(bytes(16))
+    with pytest.raises(phrase.PhraseError) as e:
+        phrase.from_words(["zzzz", *words[1:]])
+    assert str(e.value) == "word 1 ('zzzz') is not in the word list"
+    with pytest.raises(phrase.PhraseError) as e:
+        phrase.from_words([*words[:2], "zebrax", *words[3:]])
+    assert str(e.value) == "word 3 ('zebrax') is not in the word list"
+    with pytest.raises(phrase.PhraseError) as e:
+        phrase.from_words(["zoo", *words[1:]])
+    assert str(e.value) == "the words do not check out: one of them is probably wrong"
+
+
+def test_a_secret_stored_opens_under_its_record_and_field():
+    """S15.3.3: a secret sealed as stored (its associated data naming the record and field,
+    unit-separated) still opens, under that record and field only."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    from moolakata.keys import secrets
+
+    secrets_key, dek = bytes(range(32)), bytes(range(32, 64))
+    nonce, wrap_nonce = bytes(12), bytes([1] * 12)
+    aad = b"moolakata secret\x1fPriceSource\x1fps_1\x1fapiKey"
+    stored = secrets.Sealed(
+        AESGCM(dek).encrypt(nonce, b"the key", aad),
+        nonce,
+        wrap_nonce + AESGCM(secrets_key).encrypt(wrap_nonce, dek, aad),
+    )
+    assert secrets.open_sealed(secrets_key, stored, "PriceSource", "ps_1", "apiKey") == "the key"
+    with pytest.raises(secrets.SecretError):
+        secrets.open_sealed(secrets_key, stored, "PriceSource", "ps_2", "apiKey")
+
+
+def test_a_secret_is_sealed_under_96_bit_nonces():
+    """AES-GCM's standard nonce (S15.3.3), for the value and for its wrapped data key."""
+    from moolakata.keys import secrets
+
+    sealed = secrets.seal(bytes(32), "value", "Setting", "smtp", "password")
+    assert len(sealed.nonce) == 12
+    assert len(sealed.wrappedKey) == 12 + 32 + 16  # nonce, data key, tag
+
+
+def test_a_welcome_phrases_token_is_256_random_bits():
+    """S15.4.4: the token its browser holds is 32 random bytes, URL-safe base64 unpadded."""
+    from moolakata.keys import welcome
+
+    token, _ = welcome.Phrases().offer()
+    assert len(token) == 43 and set(token) <= set(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    )
+
+
+@pytest.mark.xfail(strict=True, reason="walk: an expiry counts from its instant on")
+def test_a_welcome_phrase_is_gone_at_the_hours_instant(monkeypatch):
+    """S15.4.4: a phrase is held for an hour, as the connector's welcome holds its own; from
+    that instant on it is gone."""
+    import time
+
+    from moolakata.keys import welcome
+
+    now = [time.monotonic()]
+    monkeypatch.setattr(welcome.time, "monotonic", lambda: now[0])
+    offers = welcome.Phrases()
+    token, made = offers.offer()
+    now[0] = made.made + welcome.LIFE - 1
+    assert offers.get(token) is made
+    now[0] = made.made + welcome.LIFE
+    assert offers.get(token) is None

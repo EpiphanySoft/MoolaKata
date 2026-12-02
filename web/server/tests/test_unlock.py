@@ -467,3 +467,42 @@ def test_a_database_that_wont_open_is_answered_without_its_reason(locked, master
     assert r.status_code == 503 and r.json()["code"] == "cannot-unlock"
     assert r.json()["detail"] == "The server cannot open its data: see its log."
     assert srv.store is None
+
+
+def test_the_locked_screen_shows_a_reencryptions_progress_and_why_the_unlock_failed(
+    keyed_config, master_key
+):
+    """S15.7.2: while a re-encryption runs at the unlock, the locked screen follows its stage
+    and counts; when the unlock failed, it says why."""
+    from moolakata.store import reencrypt
+    from moolakata.ui import unlock
+
+    srv = Server(config=keyed_config)
+    srv.reencrypting = reencrypt.Progress()
+    srv.reencrypting.set("database", 3, 10)
+    srv.unlock_error = "the keyring cannot be read"
+    assert unlock.state(srv).model_dump() == {
+        "locked": True,
+        "uninitialised": False,
+        "needsAdmin": False,
+        "fingerprint": master.fingerprint(master_key),
+        "version": srv.version,
+        "reencrypting": {"stage": "database", "done": 3, "total": 10},
+        "error": "the keyring cannot be read",
+    }
+    srv.reencrypting = srv.unlock_error = None
+    state = unlock.state(srv)
+    assert state.reencrypting is None and state.error is None
+
+
+def test_an_open_store_is_locked_and_asks_for_no_admin_until_the_server_serves(keyed_config, store):
+    """S13.6, S10.1.2: the store opens a moment before the server serves; until then the page
+    stays locked, and only then does a server with no users ask for its first admin."""
+    from moolakata.ui import unlock
+
+    srv = Server(config=keyed_config, store=store)
+    state = unlock.state(srv)
+    assert state.locked is True and state.needsAdmin is False
+    srv.ready = True
+    state = unlock.state(srv)
+    assert state.locked is False and state.needsAdmin is True
