@@ -15,6 +15,7 @@ from test_accounts import new_account
 
 from moolakata import settings
 from moolakata.bitcoin import sources, sync
+from moolakata.prices import refresh
 from moolakata.store.entities.accounts import Account, Transaction
 from moolakata.store.entities.prices import Price, TypedPrice
 from moolakata.store.repos import ledger as repo
@@ -321,3 +322,109 @@ def test_a_fee_is_valued_at_the_price_its_owner_typed(server, jane):
             )
         }
     assert fee == {"sell": (D("0.90"), D("90000")), "fee": (D("-0.90"), None)}
+
+
+@pytest.mark.parametrize(
+    ("sats", "typed", "value"),
+    [
+        (1_000, "90000", "0.90"),
+        # At bitcoin's price of July 2010 a fee of 0.01 BTC is worth under half a cent.
+        (1_000_000, "0.06", "0.00"),
+    ],
+)
+def test_a_network_fee_is_a_sale_of_its_sats_beside_a_fee_of_its_cash(
+    server, jane, sats, typed, value
+):
+    """S8.19: a fee paid in bitcoin sells its sats at the day's price for the wallet's owner
+    (one they typed over an older close, S4.10), taken from the lots by the wallet's own lot
+    method, beside a fee of the same amount, so the cash is unchanged; each named for the
+    register and tied to the transfer that paid it."""
+    refresh.install()  # stored closes value the fee, as the running server reads them
+    me = jane.get("/ui/api/session").json()["user"]["id"]
+    w = new_account(jane, name="Hot wallet", type="crypto-wallet", lotMethod="hifo")["id"]
+    day, txid = T1.date(), "f" * 64
+    with server.db.tx(unscoped="test: a close the day before, a typed price, then a read") as s:
+        btc = repo.instrument(s, "BTC", "Bitcoin", "crypto")
+        s.add(
+            Price(instrumentId=btc.id, date=day - dt.timedelta(1), close=D("80000"), source="test")
+        )
+        s.add(TypedPrice(instrumentId=btc.id, userId=me, date=day, close=D(typed)))
+        s.flush()
+        sync.record(s, w, [sources.Tx(txid, T1, -(10_000 + sats), sats)])
+    with server.db.read(unscoped="test") as s:
+        rows = {
+            t.fitId: t for t in s.scalars(select(Transaction).where(Transaction.accountId == w))
+        }
+        fields = ("accountId", "date", "kind", "amount", "payee", "instrumentId", "quantity",
+                  "price", "lotMethod", "optionTransactionId")  # fmt: skip
+        fee = {
+            k: tuple(getattr(t, f) for f in fields) for k, t in rows.items() if k != f"btc:{txid}"
+        }
+    sent, qty = rows[f"btc:{txid}"].id, D(sats) / sources.SAT
+    assert fee == {
+        f"btcfee:{txid}": (w, day, "sell", D(value), "Network fee: its sats sold",
+                           btc.id, qty, D(typed), "hifo", sent),
+        f"btcfeecash:{txid}": (w, day, "fee", -D(value), "Bitcoin network fee",
+                               None, None, None, None, sent),
+    }  # fmt: skip
+
+
+def _fees(server, w) -> dict[dt.date, tuple]:
+    """Each fee's sale and its cash, by day: (sale's amount, its price, the cash's amount)."""
+    with server.db.read(unscoped="test") as s:
+        rows = list(s.scalars(select(Transaction).where(Transaction.accountId == w)))
+    cash = {t.fitId.removeprefix("btcfeecash:"): t.amount for t in rows if t.kind == "fee"}
+    return {
+        t.date: (t.amount, t.price, cash[t.fitId.removeprefix("btcfee:")])
+        for t in rows
+        if t.kind == "sell"
+    }
+
+
+def test_fees_waiting_are_valued_once_at_their_own_days_price(server, jane):
+    """Fees recorded before bitcoin had a price wait at 0 and are each valued at their own
+    day's price once it has one (S8.19, S4.10 for a price the owner typed); a day still without
+    one leaves its fee waiting, not the ones after it, and a fee once valued keeps its value."""
+    refresh.install()  # stored closes value the fee, as the running server reads them
+    me = jane.get("/ui/api/session").json()["user"]["id"]
+    w = new_account(jane, name="Hot wallet", type="crypto-wallet")["id"]
+    d1, d2, d3, later = (dt.date(2026, 3, n) for n in (2, 3, 4, 20))
+    at = lambda d: dt.datetime.combine(d, dt.time(15), dt.UTC)  # noqa: E731
+    with server.db.tx(unscoped="test: three reads, before a price") as s:
+        for i, d in enumerate((d1, d2, d3)):
+            sync.record(s, w, [sources.Tx(str(i) * 64, at(d), -11_000, 1_000)])
+    waiting = (D(0), None, D(0))
+    assert _fees(server, w) == dict.fromkeys((d1, d2, d3), waiting)
+    with server.db.tx(unscoped="test: closes from the second day on") as s:
+        btc = repo.instrument(s, "BTC", "Bitcoin", "crypto")
+        for d, close in ((d2, "100000"), (later, "120000")):
+            s.add(Price(instrumentId=btc.id, date=d, close=D(close), source="test"))
+        s.flush()
+        assert sync.revalue_fees(s, w) == 2
+    valued = (D("1.00"), D("100000"), D("-1.00"))
+    assert _fees(server, w) == {d1: waiting, d2: valued, d3: valued}
+    with server.db.tx(
+        unscoped="test: the owner types the first day's, a close comes for the third"
+    ) as s:
+        s.add(TypedPrice(instrumentId=btc.id, userId=me, date=d1, close=D("90000")))
+        s.add(Price(instrumentId=btc.id, date=d3, close=D("110000"), source="test"))
+        s.flush()
+        assert sync.revalue_fees(s, w) == 1
+    assert _fees(server, w) == {d1: (D("0.90"), D("90000"), D("-0.90")), d2: valued, d3: valued}
+
+
+def test_a_waiting_fee_deleted_is_left_as_it_is(server, jane):
+    """A fee's sale its owner deleted while it waited is not valued once bitcoin has a price,
+    nor is its cash moved."""
+    refresh.install()  # stored closes value the fee, as the running server reads them
+    w = new_account(jane, name="Hot wallet", type="crypto-wallet")["id"]
+    with server.db.tx(unscoped="test: a read, before a price") as s:
+        sync.record(s, w, [sources.Tx("f" * 64, T1, -11_000, 1_000)])
+        sale = s.scalars(select(Transaction.id).where(Transaction.kind == "sell")).one()
+    saved(remove(jane, "Txn", jane.get(f"/ui/api/transactions/{sale}").json()))
+    with server.db.tx(unscoped="test: a price, and the next read") as s:
+        btc = repo.instrument(s, "BTC", "Bitcoin", "crypto")
+        s.add(Price(instrumentId=btc.id, date=T1.date(), close=D("100000"), source="test"))
+        s.flush()
+        assert sync.revalue_fees(s, w) == 0
+    assert _fees(server, w) == {T1.date(): (D(0), None, D(0))}
