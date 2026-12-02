@@ -174,19 +174,29 @@ def test_a_phrase_that_isnt_one_counts_and_the_lockout_says_when_to_try_again(lo
     assert r.headers["retry-after"] == "800" and srv.store is None
 
 
-def test_a_phrase_that_keeps_failing_is_slowed_from_any_address(locked):
+def test_a_phrase_that_keeps_failing_is_slowed_from_any_address(locked, monkeypatch):
     """S13.7.5.1: the unlock's failures are slowed as a username's are, from anywhere: half a
     second for the fourth past the third."""
-    import time
+    from types import SimpleNamespace
 
-    from moolakata.ui.unlock import LOGIN
+    from moolakata.ratelimit import SignInGuard
+    from moolakata.ui import unlock
 
     srv, c = locked
+    now = [1000.0]
+    srv.sign_in = SignInGuard(clock=lambda: now[0])
+    paused = []
+
+    async def pause(seconds):
+        # The guard's clock steps by the pause instead of the test waiting it out.
+        paused.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(unlock, "asyncio", SimpleNamespace(sleep=pause))
     for _ in range(4):
-        srv.sign_in.failed(LOGIN, "203.0.113.9")
-    began = time.monotonic()
+        srv.sign_in.failed(unlock.LOGIN, "203.0.113.9")
     r = c.post("/ui/api/unlock", json={"phrase": "not a phrase"}, headers={"Origin": ORIGIN})
-    assert r.status_code == 422 and time.monotonic() - began >= 0.5
+    assert r.status_code == 422 and paused == [0.5] and now[0] == 1000.5
 
 
 def test_every_unlock_attempt_is_logged_with_the_callers_address(locked, master_key, caplog):
