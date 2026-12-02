@@ -73,3 +73,58 @@ Doubts:
   refusal is by prefix alone, before any decoding, so no real private key is needed.
 - Local tries: the module copy needs `web/VERSION` above it (`paths.root_of`), so the scratch
   copy is laid out as `<dir>/web/VERSION` and `<dir>/web/server/src/moolakata`.
+
+## Batch 3
+
+Files: `web/server/tests/test_descriptors.py`, `web/server/tests/test_bitcoin_keys.py`,
+`web/server/tests/test_wallets.py`.
+
+Counts (29): killed 20, standing 0, queued 9, bug 0, still left 0.
+
+Killed: `x_parse__mutmut_3` (a descriptor copied across lines and spaces reads as written
+whole); `_12`, `_17`–`_19` (the checksum refusal's words: a row in `_refusals`); `_49`,
+`_54`–`_56` (the sh() refusal's words: a row in `_refusals`); `_87`, `_94` (a single-key
+descriptor of each kind is one key of threshold 1, which the wallet lists, with its chains and
+ending); `_138`, `_145` (a multisig reads the chains its keys' ending names and writes the
+ending back); `_124`, `_125` (S1.6.1.4: a multisig of 15 keys is read, of 16 refused);
+`xǁRefusedǁ__init____mutmut_3` (a bad key or address is refused at `walletKeys` in the key's own
+words, through `ui/wallets.checked`); `x_b58check_decode__mutmut_29`, `_30` (a one-byte
+Base58Check payload reads back, a checksum alone is none); `x__convert__mutmut_24` (BIP 350's
+v2 vector, whose program doesn't fill its last character, written and read);
+`x__convert__mutmut_31` (a segwit address whose padding bits aren't zeros is no address: a row
+in `NOT_SEGWIT`).
+
+Queued:
+
+- `moolakata.bitcoin.keys.x__ripemd160__mutmut_5`: equivalent: an unknown digest name raises
+  `ValueError`, and the Python fallback gives the same digest.
+- `moolakata.bitcoin.keys.x__ripemd160__mutmut_6`: equivalent: `hashlib.new` takes
+  `"RIPEMD160"` as `"ripemd160"`, and failing that the fallback gives the same digest.
+- `moolakata.bitcoin.keys.x_ripemd160__mutmut_46`: equivalent: a longer slice adds only bytes
+  above the word's 32 bits (little-endian), and each sum is masked to 32 bits before use
+  (checked over 300 random lengths against hashlib).
+- `moolakata.bitcoin.keys.x_ripemd160__mutmut_47`: equivalent: the same as `_46`.
+- `moolakata.bitcoin.keys.x_ripemd160__mutmut_51`: equivalent: a 17th word is never read (the
+  word tables `_RL`, `_RR` go to 15).
+- `moolakata.bitcoin.keys.x_b58check_decode__mutmut_5`: equivalent: `B58` holds each character
+  once, so `rfind` finds what `find` does.
+- `moolakata.bitcoin.keys.x_b58check_decode__mutmut_16`: equivalent: `int.to_bytes` takes
+  `"big"` by default on Python 3.11 and later.
+- `moolakata.bitcoin.keys.x_b58check_encode__mutmut_9`: equivalent: `int.from_bytes` takes
+  `"big"` by default on Python 3.11 and later.
+- `moolakata.bitcoin.keys.x__polymod__mutmut_19`: equivalent: every value fed is 5 bits (a
+  bech32 character, a version up to 16, the hrp's halves), so `chk` stays under 2^30 and `top`
+  under 2^5: a sixth generator's bit is never set.
+
+Proof: `dongryphon/MoolaKata:46828844701`, killed 20, survived 9 (the nine queued).
+
+Doubts:
+
+- `b58check_decode`'s `len(raw) < 5` (`_29`, `_30`) is killed by a direct test of its rule, but
+  through its callers no output can differ: each needs 21, 37 or more, or 78 bytes, so a
+  one-byte payload never reaches one. For the owner: shape: the length guard only refuses a
+  payload of nothing, which the callers' own lengths refuse too.
+- The Refused-message kill goes through `ui/wallets.checked` (in `test_wallets.py`), where the
+  words reach the user; no test there needs a server.
+- The three byte-order equivalents (`_16`, encode `_9`) match batch 1's; `_polymod`'s `_19`
+  rests on every caller feeding 5-bit values (hrp fixed at "bc"), not on the function itself.
