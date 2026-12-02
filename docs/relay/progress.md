@@ -277,3 +277,42 @@ Doubts:
 2. `plan_by_id(..., "deletable")` refused for a write share says "This gift plan is shared with
    you to read.", which is wrong words for a share to change; only the 403 and its code are
    pinned. Possibly worth a look with doubt 1.
+
+## Batch 37
+
+Files: `web/server/tests/test_gifts.py` (two new tests: a person's dates in a year, read
+through `dates_in` on records made by the API, are their birthday, their wedding anniversary
+from the year after the wedding on (none in the wedding's own year), and the plan's own
+occasions, each whole: key, label, date, budget, kind and count (an unnamed anniversary is
+"Anniversary", a holiday by its name, a count only where the start year is known); and a plan
+with no yearly budget and no budget on any date has none for the year in spending, not 0.00).
+
+Counts (30): killed 25, standing 0, queued 5, bug 0, still left 0.
+
+Queued:
+- `moolakata.gifts.x_dates_in__mutmut_97`: remove: the "Occasion" fallback is for a custom
+  occasion with no name, which Save refuses (`name-missing`); an anniversary is labelled
+  "Anniversary" either way, so always "Anniversary" differs only on that unreachable shape.
+- `moolakata.gifts.x_dates_in__mutmut_104`: remove: as _97, the "Occasion" text is never shown.
+- `moolakata.gifts.x_dates_in__mutmut_105`: remove: as _97.
+- `moolakata.gifts.x_dates_in__mutmut_106`: remove: as _97.
+- `moolakata.gifts.x_year_budget__mutmut_19`: equivalent: `sum(each)` from int 0 over a
+  non-empty list of Decimals gives the same Decimal (value, exponent and type) as from `ZERO`;
+  the empty list never reaches it.
+
+Stand-ins: none.
+
+Proof: `dongryphon/MoolaKata:46980616566` (success): killed 25, survived 5 (the five queued).
+All were also tried locally first against a scratch copy, with the same result.
+
+Doubts:
+1. The kind of the wedding's date (`_46`, `_67`, `_68`) and of a holiday's (`_85`, `_92`,
+   `_93`) is read by nothing but `alerts.occasion_title`, which lowers only a plain
+   "Birthday"/"Anniversary" label; those dates' labels never are, so through callers their
+   kind never shows. Killed by the direct test of `dates_in`'s whole result (note 3); they
+   could instead be read as `shape:`.
+2. Seen while writing the test, not this batch's: an occasion's start year isn't checked at
+   Save (`_occasion_values` takes any `year`), so an anniversary starting in a later year is
+   listed this year with a negative count (`turns`), before it began. Possibly a gap or bug
+   for the coordinator; nothing changed for it.
+3. Neither gift-plan bug batch 36 raised is reached by `dates_in` or `year_budget`.
