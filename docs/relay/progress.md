@@ -454,3 +454,32 @@ Doubts:
 ## Batch 18 follow-up
 
 `_figures` dropping a bare whole quantity on a row of fewer than three numbers is a **bug**: `bug:` `Bond Fund 12 1,200.00` reads as value 1,200.00 with no quantity, where it should be quantity 12 and value 1,200.00. Against the importer's own rule: `_figures_start` puts "the whole numbers just before" the first point-or-comma figure among the figures on purpose ("a quantity of whole shares"), and they are read so on a row of three (`ABC ACME CORP 10 230.00 2,300.00`, quantity 10) and with a point on a row of two (`Bond Fund 12.000 1,200.00`, quantity 12.000); `_figures`' filter, meant for a fund's name (*2045*), then drops them on a row of two. Against S1.3.3.8.2: a position's quantity is read and checked against what MoolaKata holds, so a dropped quantity leaves the holdings check without one. A name's own number never reaches the filter by that path (`_figures_start` keeps a number with words after it in the name: `Target 2045 Fund 1,200` still reads value alone); the filter is still needed for a name line with no point-or-comma figure (`Vanguard Target Retirement 2045 Trust`, the first line of a two-line row). Test: `test_a_rows_whole_shares_beside_its_value_alone_are_its_quantity` in `web/server/tests/test_brokerage.py`, `xfail(strict=True, reason="mutation bug: ...")`, failing today on the quantity (None for 12).
+
+## Batch 20
+
+Files: `web/server/tests/test_brokerage.py` (the Schwab test also asserts `institution`; tests `test_a_positions_name_its_line_above_and_the_heading_over_it_are_read_with_its_figures`, through `parse` with a statement `NAMES`: a CUSIP alone and a symbol alone over their figures, a CUSIP over a name line, a 130-character name, a cash heading over rows of their own symbols, and a 121-character heading whose *Cash* falls past its 120th character; `test_the_cash_lines_totals_add_every_line_of_each_kind`), `web/server/tests/test_importers.py` (`test_a_csv_that_cant_be_read_says_why` now asserts both refusals' whole text; tests `test_a_file_with_a_nul_in_its_first_4096_bytes_is_not_text`, `test_a_file_looks_like_a_csv_when_the_last_two_of_its_tables_first_ten_lines_are_split`, `test_a_csvs_delimiter_is_a_comma_a_semicolon_or_a_tab_from_its_first_8192_characters`, the last direct on `_table`). No stubs.
+
+Counts (40): killed 30, standing 0, queued 10, bug 0, still left 0.
+
+Queued:
+
+- `brokerage.x_parse__mutmut_23`: equivalent: `section = ""` to start; `section` is only compared to `"positions"` and `"activity"`, so `""` and None both read no section.
+- `brokerage.x_parse__mutmut_24`: equivalent: `pending = ""` to start; `pending` is only tested for truth before it is set, and the heading that opens the positions resets it to None anyway.
+- `brokerage.x_parse__mutmut_25`: equivalent: `group = None` to start; no row is read before a heading opens the positions, and that heading sets `group = ""`, so the first value is never read.
+- `brokerage.x_parse__mutmut_26`: equivalent: `group = "XXXX"` to start; same reason.
+- `brokerage.x_parse__mutmut_34`: equivalent: a heading resets `group` to `"XXXX"`; `group` is only searched for a cash word (`CASH`), which `"XXXX"` holds no more than `""`.
+- `brokerage.x_parse__mutmut_40`: equivalent: a total line sets `pending = ""` for None; `pending` is only tested for truth.
+- `brokerage.x_parse__mutmut_48`: remove: `label`'s `if figures else line`; a line of no figures sets `pending` and continues before `label` is read, so the `else line` is never used.
+- `brokerage.x_parse__mutmut_70`: equivalent: a row sets `pending = ""` for None; same as `_40`.
+- `csvfile.x_decode__mutmut_9`: equivalent: `"UTF-8-SIG"`; Python's codec names are case-insensitive.
+- `csvfile.x_decode__mutmut_11`: equivalent: `"CP1252"`; same reason.
+
+Proof: `EpiphanySoft/MoolaKata:46951953463`, killed 30, survived 10 (exactly the 10 queued).
+
+Doubts:
+
+- `x_parse__mutmut_51` (`pending = line[:120]`) is killed only through a heading: a name taken from `pending` is cut to 120 again at `_position(label[:120], ...)`, so only `group` (a heading over rows of their own symbols) reads the uncut `pending`. The test pins that a heading of 121 characters whose *Cash* lies past the 120th is not a cash heading. The owner may rather call the cut on `pending` a restatement for names (shape: one cut for names and headings).
+- `x_parse__mutmut_93` (`_activity(..., None, ...)`) was already killed by batch 19's December-into-January test; counted killed here.
+- The bounds pinned (a NUL in the first 4096 bytes, the first 64 KiB looked at, the first ten lines of the table, the delimiter guessed from the first 8192 characters) are the code's; no requirement states them. The CSV requirement is cited as S1.3.2, as the file's other tests do.
+- A file split by a pipe reads as one column (the delimiter is a comma, a semicolon or a tab, a comma when none is found); pinned as the code has it.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly the 10 above survived, the rest killed.
