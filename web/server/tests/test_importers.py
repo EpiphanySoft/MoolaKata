@@ -631,6 +631,32 @@ def test_a_trade_rows_action_that_names_no_kind_reads_as_cash_by_its_amounts_sig
 
 @pytest.mark.xfail(
     strict=True,
+    reason="mutation bug: shares moved by a row whose action names no kind are dropped as cash",
+)
+@pytest.mark.parametrize(
+    "row",
+    [
+        b"2026-09-01,Journal,XYZ,10,0.00\n",
+        b"2026-09-01,Cash in Lieu,XYZ,0.5,12.34\n",
+        b"2026-09-01,,XYZ,5,0.00\n",
+    ],
+)
+def test_a_row_moving_shares_whose_action_names_no_kind_is_refused_naming_it(row):
+    """S1.3.2, R3.11: a row that names an instrument and a quantity moves shares, and only its
+    action says how; one whose action names none of the known words (or none at all) can't be
+    read as cash with the shares left out, so the file is refused, naming the row and its
+    action, as an option's row that doesn't say whether it opens or closes is."""
+    data = b"Date,Action,Symbol,Quantity,Amount\n" + row
+    m = csvfile.propose(data, trades=True)["mapping"]
+    assert (m["action"], m["symbol"], m["quantity"]) == ("Action", "Symbol", "Quantity")
+    with pytest.raises(ReadError) as refused:
+        csvfile.read(data, m)
+    assert str(refused.value).startswith("Row 2: ")
+    assert row.split(b",")[1].decode() in str(refused.value)
+
+
+@pytest.mark.xfail(
+    strict=True,
     reason="mutation bug: a mapped action column is read only when a symbol column is mapped",
 )
 def test_an_action_column_names_a_rows_kind_without_a_symbol_column():
@@ -746,6 +772,217 @@ def test_an_ofx_file_of_no_statement_or_of_several_is_refused():
     twice = bank.replace(block, block + block.replace(b"<TRNUID>1", b"<TRNUID>2"))
     with pytest.raises(ReadError, match="several accounts"):
         ofx.read(twice)
+
+
+def _broker(rows: bytes) -> list[Row]:
+    """The rows of a broker's OFX file whose transaction list is `rows`."""
+    data = (FIX / "brokerage.ofx").read_bytes()
+    start = data.index(b"<INVTRANLIST>")
+    end = data.index(b"</INVTRANLIST>")
+    head = b"<INVTRANLIST><DTSTART>20260101<DTEND>20260930\n"
+    return ofx.read(data[:start] + head + rows + data[end:]).rows
+
+
+def _sec(key: bytes) -> bytes:
+    return b"<SECID><UNIQUEID>" + key + b"<UNIQUEIDTYPE>CUSIP</SECID>"
+
+
+def test_an_ofx_brokers_cash_rows_are_read_whole():
+    """S1.3.2: a broker's cash row is read as a bank's is: its kind from its type, or, for a
+    type that names none, from its amount's sign (a deposit above 0, a withdrawal otherwise, a
+    written 0.00 included), on the day the broker wrote (S14.9.3), with its id, payee and
+    memo."""
+
+    def cash(trntype: bytes, posted: bytes, amount: bytes, fitid: bytes, rest: bytes = b""):
+        return (
+            b"<INVBANKTRAN><STMTTRN><TRNTYPE>%s<DTPOSTED>%s<TRNAMT>%s<FITID>%s%s</STMTTRN>"
+            b"<SUBACCTFUND>CASH</INVBANKTRAN>\n" % (trntype, posted, amount, fitid, rest)
+        )
+
+    rows = _broker(
+        cash(b"INT", b"20260102230000[-5:EST]", b"2.00", b"C1", b"<NAME>Bank<MEMO>Sweep")
+        + cash(b"OTHER", b"20260103", b"0.50", b"C2")
+        + cash(b"OTHER", b"20260104", b"0.00", b"C3")
+        + cash(b"OTHER", b"20260105", b"-3.00", b"C4")
+    )
+    assert rows == [
+        Row(dt.date(2026, 1, 2), "interest", D("2.00"), "C1", payee="Bank", memo="Sweep"),
+        Row(dt.date(2026, 1, 3), "deposit", D("0.50"), "C2"),
+        Row(dt.date(2026, 1, 4), "withdrawal", D(0), "C3"),
+        Row(dt.date(2026, 1, 5), "withdrawal", D("-3.00"), "C4"),
+    ]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a FITID written with an entity misses its raw date, read shifted to UTC",
+)
+def test_a_rows_date_is_the_one_written_whatever_its_fitid_holds():
+    """S14.9.3: a row's date is the day the institution wrote, never moved by a time zone,
+    for a FITID written with an entity (`&amp;`) as for any other."""
+    rows = _broker(
+        b"<INVBANKTRAN><STMTTRN><TRNTYPE>CREDIT<DTPOSTED>20260102230000[-5:EST]<TRNAMT>5.00"
+        b"<FITID>C&amp;1</STMTTRN><SUBACCTFUND>CASH</INVBANKTRAN>\n"
+        b"<BUYSTOCK><INVBUY><INVTRAN><FITID>B&amp;1<DTTRADE>20260105230000[-5:EST]</INVTRAN>"
+        + _sec(b"922908769")
+        + b"<UNITS>1<UNITPRICE>250.00<TOTAL>-250.00<SUBACCTSEC>CASH<SUBACCTFUND>CASH</INVBUY>"
+        b"<BUYTYPE>BUY</BUYSTOCK>\n"
+    )
+    assert [(r.fitId, r.date) for r in rows] == [
+        ("C&1", dt.date(2026, 1, 2)),
+        ("B&1", dt.date(2026, 1, 5)),
+    ]
+
+
+def test_an_ofx_brokers_trades_are_read_whole():
+    """S1.3.2: a trade of options, shares bought and shares sold carry their security,
+    quantity, price and total on the day the broker wrote (S14.9.3); their fees are the
+    commission and the fees added, either alone, and none when both are 0."""
+    tran = b"<INVTRAN><FITID>%s<DTTRADE>%s<MEMO>%s</INVTRAN>"
+    rows = _broker(
+        b"<BUYOPT><INVBUY>"
+        + tran % (b"O1", b"20260105230000[-5:EST]", b"Open")
+        + _sec(b"OPT1")
+        + b"<UNITS>1<UNITPRICE>5.20<COMMISSION>0.65<FEES>0.10<TOTAL>-520.75"
+        b"<SUBACCTSEC>CASH<SUBACCTFUND>CASH</INVBUY><OPTBUYTYPE>BUYTOOPEN<SHPERCTRCT>100"
+        b"</BUYOPT>\n"
+        b"<BUYSTOCK><INVBUY>"
+        + tran % (b"B1", b"20260106", b"Buy")
+        + _sec(b"922908769")
+        + b"<UNITS>10<UNITPRICE>250.00<COMMISSION>0<FEES>0.10<TOTAL>-2500.10"
+        b"<SUBACCTSEC>CASH<SUBACCTFUND>CASH</INVBUY><BUYTYPE>BUY</BUYSTOCK>\n"
+        b"<SELLSTOCK><INVSELL>"
+        + tran % (b"S1", b"20260107", b"Sell")
+        + _sec(b"922908769")
+        + b"<UNITS>-4<UNITPRICE>300.00<COMMISSION>1.00<TOTAL>1199.00"
+        b"<SUBACCTSEC>CASH<SUBACCTFUND>CASH</INVSELL><SELLTYPE>SELL</SELLSTOCK>\n"
+        b"<SELLSTOCK><INVSELL>"
+        + tran % (b"S2", b"20260108", b"Sell free")
+        + _sec(b"922908769")
+        + b"<UNITS>-1<UNITPRICE>301.00<COMMISSION>0<TOTAL>301.00"
+        b"<SUBACCTSEC>CASH<SUBACCTFUND>CASH</INVSELL><SELLTYPE>SELL</SELLSTOCK>\n"
+    )
+    vti = "922908769"
+    assert rows == [
+        Row(
+            dt.date(2026, 1, 5),
+            "buy-to-open",
+            D("-520.75"),
+            "O1",
+            memo="Open",
+            security="OPT1",
+            quantity=D(1),
+            price=D("5.20"),
+            fees=D("0.75"),
+        ),
+        Row(
+            dt.date(2026, 1, 6),
+            "buy",
+            D("-2500.10"),
+            "B1",
+            memo="Buy",
+            security=vti,
+            quantity=D(10),
+            price=D("250.00"),
+            fees=D("0.10"),
+        ),
+        Row(
+            dt.date(2026, 1, 7),
+            "sell",
+            D("1199.00"),
+            "S1",
+            memo="Sell",
+            security=vti,
+            quantity=D(4),
+            price=D("300.00"),
+            fees=D("1.00"),
+        ),
+        Row(
+            dt.date(2026, 1, 8),
+            "sell",
+            D("301.00"),
+            "S2",
+            memo="Sell free",
+            security=vti,
+            quantity=D(1),
+            price=D("301.00"),
+        ),
+    ]
+
+
+def test_an_ofx_brokers_income_and_other_actions_name_their_security():
+    """S1.3.2, S2.5: income, a reinvestment, shares moved in, splits, a return of capital and
+    an expense each name the security they are on. A short-term gain is a capital gain; a
+    reinvested long-term gain is income of its own type; a 3-for-2 split's ratio is 1.5, and a
+    split whose denominator is 0 has none rather than refusing the file."""
+    tran = b"<INVTRAN><FITID>%s<DTTRADE>%s</INVTRAN>"
+    vti = b"922908769"
+    acct = b"<SUBACCTSEC>CASH<SUBACCTFUND>CASH"
+    rows = _broker(
+        b"<INCOME>"
+        + tran % (b"G1", b"20260201")
+        + _sec(vti)
+        + b"<INCOMETYPE>CGSHORT<TOTAL>7.00"
+        + acct
+        + b"</INCOME>\n<REINVEST>"
+        + tran % (b"R1", b"20260202")
+        + _sec(vti)
+        + b"<INCOMETYPE>CGLONG<TOTAL>-30.00<SUBACCTSEC>CASH<UNITS>0.1<UNITPRICE>290.00"
+        b"<COMMISSION>1.00</REINVEST>\n<TRANSFER>"
+        + tran % (b"T1", b"20260203")
+        + _sec(vti)
+        + b"<SUBACCTSEC>CASH<UNITS>5<TFERACTION>IN<POSTYPE>LONG</TRANSFER>\n<SPLIT>"
+        + tran % (b"P1", b"20260204")
+        + _sec(vti)
+        + b"<SUBACCTSEC>CASH<OLDUNITS>2<NEWUNITS>3<NUMERATOR>3<DENOMINATOR>2</SPLIT>\n<SPLIT>"
+        + tran % (b"P2", b"20260205")
+        + _sec(vti)
+        + b"<SUBACCTSEC>CASH<OLDUNITS>2<NEWUNITS>3<NUMERATOR>3<DENOMINATOR>0</SPLIT>\n<RETOFCAP>"
+        + tran % (b"C1", b"20260206")
+        + _sec(vti)
+        + b"<TOTAL>12.00"
+        + acct
+        + b"</RETOFCAP>\n<INVEXPENSE>"
+        + tran % (b"E1", b"20260207")
+        + _sec(vti)
+        + b"<TOTAL>3.00"
+        + acct
+        + b"</INVEXPENSE>\n"
+    )
+    key = vti.decode()
+    assert rows == [
+        Row(
+            dt.date(2026, 2, 1),
+            "capital-gain",
+            D("7.00"),
+            "G1",
+            security=key,
+            dividendType="capital-gain",
+        ),
+        Row(
+            dt.date(2026, 2, 2),
+            "dividend",
+            D("30.00"),
+            "R1-in",
+            security=key,
+            dividendType="capital-gain",
+        ),
+        Row(
+            dt.date(2026, 2, 2),
+            "reinvest",
+            D("-30.00"),
+            "R1",
+            security=key,
+            quantity=D("0.1"),
+            price=D("290.00"),
+            fees=D("1.00"),
+        ),
+        Row(dt.date(2026, 2, 3), "transfer-in", D(0), "T1", security=key, quantity=D(5)),
+        Row(dt.date(2026, 2, 4), "split", D(0), "P1", security=key, splitRatio=D("1.5")),
+        Row(dt.date(2026, 2, 5), "split", D(0), "P2", security=key),
+        Row(dt.date(2026, 2, 6), "return-of-capital", D("12.00"), "C1", security=key),
+        Row(dt.date(2026, 2, 7), "fee", D("-3.00"), "E1", security=key),
+    ]
 
 
 # ---------- importers.parsed: an option's ticker, and what crosses the reader's pipe ----------
