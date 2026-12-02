@@ -168,15 +168,67 @@ def test_a_seed_phrase_whose_first_word_is_mistyped_is_one():
     assert bk.secret_kind(" ".join(["abandonn"] + ["abandon"] * 10 + ["about"])) == "seed phrase"
 
 
+_KEY = bytes(range(1, 33))
+PRIVATE_KEYS = {
+    "WIF, mainnet": (bk.b58check_encode(b"\x80" + _KEY), "5", "private key (WIF)"),
+    "WIF, mainnet compressed": (
+        bk.b58check_encode(b"\x80" + _KEY + b"\x01"), "K", "private key (WIF)"),
+    "WIF, testnet": (bk.b58check_encode(b"\xef" + _KEY), "9", "private key (WIF)"),
+    "WIF, testnet compressed": (
+        bk.b58check_encode(b"\xef" + _KEY + b"\x01"), "c", "private key (WIF)"),
+    "hex": (_KEY.hex(), "0", "private key (64 hex digits)"),
+    "hex in capitals": (_KEY.hex().upper(), "0", "private key (64 hex digits)"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("what", PRIVATE_KEYS)
+def test_a_private_key_in_each_form_and_network_is_a_secret(what):
+    """S1.6.3: a WIF of either network, compressed or not, and 64 hex digits in either case."""
+    text, first, kind = PRIVATE_KEYS[what]
+    assert (text[0], bk.secret_kind(text)) == (first, kind)
+
+
+@pytest.mark.parametrize("prefix", ["xprv", "yprv", "zprv", "tprv", "uprv", "vprv"])
+def test_an_extended_private_key_cut_short_is_a_secret_by_its_prefix(prefix):
+    """A part of one is still refused (S1.6.3): too short for the pattern of a whole key."""
+    assert bk.secret_kind(prefix + "9s21ZrQH143K") == "extended private key"
+
+
+def test_an_extended_private_key_run_into_other_text_is_a_secret():
+    """Found inside a word, not only as a word of its own (S1.6.3)."""
+    xprv = _with(ZPUB, "0488ade4")
+    assert bk.secret_kind(f"mykey{xprv}") == "extended private key"
+
+
+def test_64_characters_not_all_hex_digits_are_no_private_key():
+    assert bk.secret_kind("f" * 63 + "X") is None
+
+
 def test_a_wallets_text_holds_descriptors_keys_and_addresses_each_once():
     x = bk.b58check_encode(bytes.fromhex("0488b21e") + bk.b58check_decode(ZPUB)[4:])
     d = dsc.parse(f"wpkh({x}/<0;1>/*)").text()
-    got = bk.parse(f"{d}\n{d}\n{ZPUB}, {P2PKH} {P2PKH}")
+    got = bk.parse(f"{d}\n{d}\n{ZPUB}, {P2PKH} {P2PKH} {P2SH}")
     assert [(e.kind, e.value, e.script) for e in got] == [
         ("descriptor", d, "p2wpkh"),
         ("xpub", ZPUB, "p2wpkh"),
         ("address", P2PKH, "p2pkh"),
+        ("address", P2SH, "p2sh"),  # read on past a repeat
     ]
+
+
+@pytest.mark.parametrize(
+    ("length", "code", "words"),
+    [
+        (101, "key-invalid", "Not a valid extended public key: check it was copied whole."),
+        (100, "address-invalid", "Not a bitcoin address: check it was copied whole."),
+    ],
+)
+def test_text_with_pub_in_its_place_is_a_key_past_100_characters(length, code, words):
+    """A key is 111 characters and an address at most 90 (BIP 173): what has `pub` after its
+    first character is read as a key from 101 characters, and refused in a key's words."""
+    with pytest.raises(bk.Refused) as e:
+        bk.parse(ZPUB[:length])
+    assert (e.value.code, str(e.value)) == (code, words)
 
 
 P2WSH = "bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3"  # BIP 173's
@@ -219,13 +271,31 @@ def test_an_address_of_another_network_is_refused_saying_which(what):
     assert (e.value.code, str(e.value)) == (code, words)
 
 
-@pytest.mark.parametrize("address", [FIRST, P2PKH, P2SH, bk.segwit_encode(1, bytes(32))])
+# Each kind, and the highest segwit version with the shortest program: 4 bytes of script.
+@pytest.mark.parametrize(
+    "address", [FIRST, P2PKH, P2SH, bk.segwit_encode(1, bytes(32)), "bc1sw50qgdz25j"]
+)
 def test_an_addresss_script_reads_back_as_the_address(address):
     assert bk.address_of_script(bk.script_of(address)) == address
 
 
-def test_a_script_no_address_has_and_an_address_no_script_has():
-    assert bk.address_of_script(b"\x6a\x04abcd") is None  # an OP_RETURN
+@pytest.mark.parametrize(
+    "script",
+    [
+        b"\x6a\x04abcd",
+        b"\x6a\x17" + bytes(21) + b"\x88\xac",  # P2PKH's length and ending
+        b"\x6a\x15" + bytes(20) + b"\x87",  # P2SH's length and ending
+        b"\x61\x02\x75\x1e",  # a segwit version past 16
+    ],
+    ids=["OP_RETURN", "as long as P2PKH", "as long as P2SH", "version 17"],
+)
+def test_a_script_of_no_address_kind_has_none(script):
+    """Only a whole P2PKH, P2SH or segwit script has an address: an OP_RETURN of their length
+    and ending has none."""
+    assert bk.address_of_script(script) is None
+
+
+def test_an_address_no_script_has():
     with pytest.raises(bk.Refused) as e:
         bk.script_of("not an address")
     assert e.value.code == "address-invalid"
