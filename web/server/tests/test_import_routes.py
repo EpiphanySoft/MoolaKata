@@ -912,6 +912,24 @@ def test_a_statement_of_several_accounts_offers_each_part_to_the_accounts_it_cou
     assert held.decisions == {}
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a statement part is named by a page header near its top",
+)
+def test_a_part_of_a_statement_of_several_accounts_is_named_by_the_statements_institution(
+    server, jane, statement
+):
+    """S1.3.3.5, S1.3.3.4: each part is read as a statement of its own from the institution the
+    whole names, and what is learned of its layout is kept under that institution, to be found
+    for the next statement from it. A page's header repeating the bank's name (*UMB Bank, n.a.
+    Page 2 of 3*) near a part's top is no institution of its own: kept under it, a layout would
+    not be found again."""
+    checking = new_account(jane, name="Free Checking", institution=None, mask="4821")
+    job, _ = statement(checking["ownerId"], checking["id"], COMBINED)
+    assert job.state == "done"
+    assert [p["institution"] for p in job.result["parts"]] == ["UMB Bank, n.a."] * 2
+
+
 def test_a_statement_with_no_lines_is_held_to_be_kept_naming_its_period_or_none(
     server, jane, statement
 ):

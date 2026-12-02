@@ -362,3 +362,85 @@ def test_a_statement_read_without_its_period_takes_its_activitys_and_its_rows_ed
         "withdrawals": Decimal("-100.00"),
         "income": Decimal(0),
     }, "a fee is none of them"
+
+
+# ---------- what a statement's positions are matched to ----------
+
+
+def test_an_account_is_kept_by_snapshots_until_a_trade_of_its_own_names_an_instrument(server):
+    """S1.3.3.8.1, R3.2: an account kept by snapshots is one with no trades of its own. A
+    dividend of a fund is no trade, nor is a buy naming no instrument (it makes no lot), nor a
+    deleted buy; a buy in another account is that account's, not this one's."""
+    from conftest import make_user, sign_in
+    from edits import remove
+    from test_accounts import new_account
+
+    from moolakata.importers.parsed import ParsedFile, Row
+    from moolakata.store.entities.accounts import Account
+    from moolakata.store.repos import ledger as repo
+    from moolakata.ui import imports
+
+    jane = make_user(server, "jane")
+    c = sign_in(server, "jane")
+    plan = new_account(c, name="Acme 401(k)", type="401k", institution="Empower")
+    other = new_account(c, name="Individual Brokerage", type="brokerage", institution="Schwab")
+
+    def kept() -> tuple[bool, bool]:
+        with server.db.read(user=jane.id) as s:
+            return tuple(imports.snapshot_kept(s, s.get(Account, a["id"])) for a in (plan, other))
+
+    def txn(account, **fields):
+        r = make(c, "Txn", accountId=account["id"], date="2026-09-15", **fields)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    assert kept() == (True, True)
+    txn(plan, kind="dividend", symbol="VTI", amount="31.40")
+    # A file's buy naming no security is kept as a buy of no instrument, and makes no lot.
+    with server.db.tx(user=jane.id) as s:
+        row = Row(date=dt.date(2026, 9, 16), kind="buy", amount=Decimal("-100.00"), fitId="B1")
+        file = ParsedFile(format="csv", rows=[row])
+        repo.apply_import(s, s.get(Account, plan["id"]), jane.id, file, "plan.csv", "0" * 64)
+    gone = txn(plan, kind="buy", symbol="VTI", quantity="1", price="300.00", amount="-300.00")
+    assert remove(c, "Txn", gone, confirm=True).status_code == 200
+    assert kept() == (True, True)
+    txn(plan, kind="buy", symbol="VTI", quantity="2", price="300.00", amount="-600.00")
+    assert kept() == (False, True)
+
+
+def test_a_position_is_matched_by_its_cusip_then_its_symbol_then_its_name_never_a_coin(server):
+    """S1.3.3.8.2: a position is named by its symbol, or CUSIP, or a fund's name, and matched
+    to an instrument MoolaKata knows, never one made here; a broker's or plan's statement names
+    no coins (S2.1), so a coin sharing a ticker or a name is never matched."""
+    from conftest import make_user
+
+    from moolakata.store.repos import ledger as repo
+    from moolakata.ui import imports
+
+    jane = make_user(server, "jane")
+    with server.db.tx(unscoped="test") as s:
+        made = {
+            "VTI": repo.instrument(s, "VTI", "Vanguard Total Stock Market", "etf", "922908769"),
+            "SCHD": repo.instrument(s, "SCHD", "Schwab US Dividend Equity", "etf", "808524797"),
+            "Stable": repo.instrument(s, None, "Stable Value Fund", "mutual-fund"),
+            "SOL": repo.instrument(s, "SOL", "Solana", "crypto"),
+            # What a statement's position of no label saves for an account kept by snapshots
+            # (`save_brokerage`): an instrument named by nothing.
+            "XYZ": repo.instrument(s, "XYZ", "", "equity"),
+            "OLD": repo.instrument(s, "OLD", "Old Fund", "etf"),
+        }
+        made["OLD"].mark_deleted(jane.id)
+        ids = {k: v.id for k, v in made.items()}
+
+    def found(symbol, cusip, label):
+        with server.db.read(user=jane.id) as s:
+            inst = imports._find_instrument(s, symbol, cusip, label)
+            return inst and next(k for k, v in ids.items() if v == inst.id)
+
+    assert found(None, "922908769", "") == "VTI", "by its CUSIP alone"
+    assert found("SCHD", "922908769", "Schwab US Dividend Equity") == "VTI", "the CUSIP first"
+    assert found("schd", "000000000", "Solana") == "SCHD", "then its symbol, in any case"
+    assert found(None, None, "Stable Value Fund") == "Stable", "then a fund's name"
+    assert found("SOL", None, "Solana") is None, "never a coin"
+    assert found("ZZZZ", None, "") is None, "no name is no match by name"
+    assert found("OLD", None, "Old Fund") is None, "never a deleted one"
