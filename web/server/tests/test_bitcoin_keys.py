@@ -3,6 +3,7 @@ isn't one refused with its code and words, every secret recognised, the encoding
 the curve's edge cases."""
 
 import hashlib
+import hmac
 
 import pytest
 
@@ -40,8 +41,8 @@ def _groups(program: bytes) -> list[int]:
     return bk._convert(program, 8, 5, True)
 
 
-def _off_curve() -> bytes:
-    x = 1
+def _off_curve(x: int = 1) -> bytes:
+    """The first x from `x` on that has no point on the curve, as a compressed key."""
     while True:
         y2 = (x**3 + 7) % bk.P
         if pow(y2, (bk.P - 1) // 2, bk.P) != 1:
@@ -57,6 +58,10 @@ NOT_SEGWIT = {
     "version 0 in bech32m": _bech32(0, _groups(bytes(20)), bk.BECH32M),
     "version 1 in bech32": _bech32(1, _groups(bytes(32)), 1),
     "version 0 of 25 bytes": _bech32(0, _groups(bytes(25)), 1),
+    "a program of 1 byte": _bech32(1, _groups(bytes(1)), bk.BECH32M),
+    "a program of 41 bytes": _bech32(1, _groups(bytes(41)), bk.BECH32M),
+    "its case mixed": FIRST[:4] + FIRST[4:].upper(),
+    "another prefix over bc's checksum": "bx" + FIRST[2:],
     "its padding bits not zeros": _bech32(1, [*_groups(bytes(32))[:-1], 1], bk.BECH32M),
 }
 
@@ -90,6 +95,10 @@ KEYS = {
                              "Not a valid extended public key."),
     "a key off the curve": (bk.b58check_encode(bk.b58check_decode(ZPUB)[:45] + _off_curve()),
                             "key-invalid", "Not a valid extended public key."),
+    # A large x, whose cube a float would round to a multiple of the field's size.
+    "a key off the curve, x past 2^255": (
+        bk.b58check_encode(bk.b58check_decode(ZPUB)[:45] + _off_curve(2**255)),
+        "key-invalid", "Not a valid extended public key."),
 }  # fmt: skip
 
 
@@ -197,6 +206,11 @@ def test_a_public_key_never_derives_a_hardened_or_invalid_child(monkeypatch):
     monkeypatch.setattr(bk, "N", 1)
     with pytest.raises(ValueError, match="invalid child"):
         key.child(0)
+    # BIP 32: a tweak of n or more is no key, so one exactly on the order is none either.
+    h = hmac.new(key.chain, key.key + bytes(4), hashlib.sha512).digest()
+    monkeypatch.setattr(bk, "N", int.from_bytes(h[:32], "big"))
+    with pytest.raises(ValueError, match="invalid child"):
+        key.child(0)
     monkeypatch.undo()
     x, y = bk._point(key.key)
     monkeypatch.setattr(bk, "_mul", lambda k, pt=bk.G: (x, bk.P - y))
@@ -206,18 +220,31 @@ def test_a_public_key_never_derives_a_hardened_or_invalid_child(monkeypatch):
 
 @pytest.mark.parametrize(
     ("version", "program", "address"),
-    [  # BIP 350's vectors: a program whose bits don't fill its last character, and one that do
+    [  # BIP 350's vectors: a program whose bits don't fill its last character, and one that do;
+        # the highest version with the shortest program, in capitals; the longest program; and
+        # BIP 173's P2WSH, version 0's other length
         (2, "751e76e8199196d454941c45d1b3a323", "bc1zw508d6qejxtdg4y5r3zarvaryvaxxpcs"),
         (
             0,
             "751e76e8199196d454941c45d1b3a323f1433bd6",
             "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
         ),
+        (16, "751e", "BC1SW50QGDZ25J"),
+        (
+            1,
+            "751e76e8199196d454941c45d1b3a323f1433bd6751e76e8199196d454941c45d1b3a323f1433bd6",
+            "bc1pw508d6qejxtdg4y5r3zarvary0c5xw7kw508d6qejxtdg4y5r3zarvary0c5xw7kt5nd6y",
+        ),
+        (
+            0,
+            "1863143c14c5166804bd19203356da136c985678cd4d27a1b8c6329604903262",
+            "bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3",
+        ),
     ],
-    ids=["padded", "whole"],
+    ids=["padded", "whole", "version 16 in capitals", "40 bytes", "version 0 of 32 bytes"],
 )
 def test_a_segwit_program_is_written_and_read_as_bip_350s(version, program, address):
-    assert bk.segwit_encode(version, bytes.fromhex(program)) == address
+    assert bk.segwit_encode(version, bytes.fromhex(program)) == address.lower()
     assert bk.segwit_decode(address) == (version, bytes.fromhex(program))
 
 
@@ -226,3 +253,22 @@ def test_the_shortest_base58check_holds_one_byte_and_none_holds_nothing():
     checksum alone are no string."""
     assert bk.b58check_decode(bk.b58check_encode(b"\x05")) == b"\x05"
     assert bk.b58check_decode(bk.b58check_encode(b"")) is None
+
+
+def test_a_bech32_string_splits_at_its_last_1_and_holds_at_most_90_characters():
+    """BIP 173: a prefix may hold a 1, so the separator is the last one, and the whole string,
+    whatever its prefix, is at most 90 characters. Only a prefix other than bc's can show
+    either: no address of bc's reaches 90 characters with a program of 40 bytes at most."""
+    assert bk.segwit_decode(bk.segwit_encode(0, bytes(20), "a1"), "a1") == (0, bytes(20))
+    at_most, past = (bk.segwit_encode(0, bytes(20), "a" * n) for n in (50, 51))
+    assert (len(at_most), len(past)) == (90, 91)
+    assert bk.segwit_decode(at_most, "a" * 50) == (0, bytes(20))
+    assert bk.segwit_decode(past, "a" * 51) is None
+
+
+def test_a_child_key_is_one_deeper_and_writes_its_parents_script():
+    """BIP 32: a child's depth is its parent's and one; its addresses are its parent's kind."""
+    key = bk.extended(ZPUB)
+    child = key.child(0)
+    assert (child.script, child.depth) == ("p2wpkh", 4) == (key.script, key.depth + 1)
+    assert bk.address_of(child.child(0).key, child.script) == FIRST
