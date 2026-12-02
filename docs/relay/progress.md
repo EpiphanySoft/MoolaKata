@@ -65,3 +65,25 @@ Doubts:
 
 - The two tests call `files._read` directly with the reader faked (`parsing._call`), so they pin whose file a job is and which mapping it carries without starting the worker; the real reading of a posted CSV stays covered by `test_a_posted_csv_is_read_with_the_owners_saved_mapping`.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1); outcomes matched the proof.
+
+## Batch 4
+
+Files: `web/server/tests/test_connector.py` (tests `test_a_kept_statement_is_named_dated_and_covered_by_its_period`, `test_a_statement_is_kept_once_per_account_while_its_import_is_live`; helper `_text_layer`, which stands in for the reader's `parsing._call`, records each job's op and user, answers a text-layer job with `STATEMENT`'s lines and a thumbnail as one that can't be drawn; `import hashlib`).
+
+Counts (38): killed 33, standing 0, queued 5, bug 0, still left 0.
+
+Queued (all in `_keep`, moolakata/connector/files.py):
+
+- `x__keep__mutmut_4`: equivalent: `lines = ""` to start; `lines` is only read for truth (`if lines:` here, in `reading.kept_unread`), where `""` and None are alike.
+- `x__keep__mutmut_13`: equivalent: `lines = ""` for a PDF that won't open; same reason. The line also restates the value `lines` already holds when `text_layer` raises (a `remove:` the owner may prefer).
+- `x__keep__mutmut_25`: equivalent: unread text, the write's unscoped reason `"XXconnector.files: keepXX"`.
+- `x__keep__mutmut_26`: equivalent: unread text, the write's unscoped reason upper-cased.
+- `x__keep__mutmut_78`: equivalent: `kept_unread(..., None)`; `kept_unread` takes None as `"text"` (`method or "text"`), so the argument restates its default (a `remove:` the owner may prefer).
+
+Proof: `EpiphanySoft/MoolaKata:46830388142`, killed 33, survived 5 (exactly the 5 queued).
+
+Doubts:
+
+- The two tests call `files.post` directly (via batch 2's `_posting`) with the reader faked, so they pin the kept statement's receipt, import, activity and event without the worker; the real text layer through the route stays covered by `test_a_posted_statement_keeps_its_text_layer_read`.
+- mutmut_17 (`receipts.prepared(srv, None, ...)`) is killed only by the thumbnail job's user: with no owner, `prepared` misses the owner's copy but `record` still finds it, so the receipt comes out the same; the worker's per-user isolation (S9.8.4.2) is the rule pinned.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1, copy deleted after); outcomes matched the proof.
