@@ -270,7 +270,108 @@ def test_a_pairing_whose_keys_dont_sign_each_other_is_refused(server, admin, cli
     ):
         r = fake.call("/connector/v1/pair", {**body, **broken})
         assert r.status_code == 403 and r.json()["code"] == "keys-unsigned", broken
+        assert r.json()["message"] == (
+            "The status and action keys don't sign each other: update the connector."
+        )
     assert fake.call("/connector/v1/pair", body).status_code == 200
+
+
+def test_a_pairing_records_its_keys_and_when_for_admins_and_answers_with_this_server(
+    server, admin, client, frozen_clock
+):
+    """S18.4.2, protocol §4.1: a pairing keeps the connector's keys and the sealing key's
+    signature, which browsers check before they seal (S18.4.5); when it paired, which counts as
+    its first report (S18.5.2), and its version and protocol. It is recorded for admins, by the
+    admin who made the code, with the connector's fingerprint. The answer names this server's
+    fingerprint, the connector's and this server's name. Nothing was paired before, so nothing
+    is replaced."""
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "serverName", "Home books", None)
+    by = _admin_id(server)
+    fake = FakeConnector(server, client)
+    body = fake.pair_body(pair_code(admin))
+    r = fake.call("/connector/v1/pair", body)
+    assert r.status_code == 200, r.text
+    action = keys.raw_public(fake.key.public_key())
+    assert r.json() == {
+        "fingerprint": fake.fp,
+        "connectorFingerprint": keys.fingerprint(action),
+        "serverName": "Home books",
+    }
+    with server.db.read(unscoped="test") as s:
+        (row,) = s.query(Connector).all()
+        assert (row.state, row.pairedById) == ("paired", by)
+        assert (row.sealingKey, row.sealingSignature) == (
+            body["sealingKey"],
+            body["sealingSignature"],
+        )
+        assert (row.pairedAt, row.lastReportAt) == (clock.now(), clock.now())
+        assert (row.connectorVersion, row.protocol) == ("0.1.0-test", PROTOCOL)
+        assert (row.codeHash, row.codeExpiresAt, row.endedAt, row.endedById) == (None,) * 4
+    recorded = [
+        (a.kind, a.actorId, a.forAdmins, json.loads(a.detail))
+        for a in activity_rows(server)
+        if a.kind.startswith("connector.") and a.kind != "connector.pairing"
+    ]
+    fp = keys.short(keys.fingerprint(action))
+    assert recorded == [("connector.paired", by, True, {"fingerprint": fp})]
+
+
+def test_a_pairing_code_pairs_only_by_its_own_secret_while_its_pairing_is_live(
+    server, admin, client
+):
+    """Protocol §4.1: only the secret's hash is kept, so a code pairs only the pairing whose
+    hash its secret matches; a code naming another secret, or a deleted pairing's code
+    (schema.md §4: a deleted record is gone), is refused as one that can't be used. The lookup
+    is unscoped, so it leaves the deleted pairing out itself."""
+    fake = FakeConnector(server, client)
+    code = pair_code(admin)
+    c = manage.decode_code(code)
+    other = manage.encode_code(c["a"], c["f"], c["c"] + "x")
+    r = fake.call("/connector/v1/pair", fake.pair_body(other))
+    assert r.status_code == 403 and r.json()["code"] == "code-used"
+    assert r.json()["message"] == "The pairing code was used, expired or withdrawn."
+    with server.db.tx(unscoped="test") as s:
+        (waiting,) = s.query(Connector).filter_by(state="pairing").all()
+        waiting.deletedAt = clock.now()
+    r = fake.pair(code)
+    assert r.status_code == 403 and r.json()["code"] == "code-used"
+    with server.db.read(unscoped="test") as s:
+        assert s.query(Connector).filter_by(state="paired").count() == 0
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a connector pairing code still pairs at its expiry instant",
+)
+def test_a_pairing_code_is_refused_from_its_expiry_on(server, admin, client, frozen_clock):
+    """Protocol §4.1: a code is good for 24 hours; from the instant it expires it is refused,
+    as a link code, a sign-in link and an invitation are. Called directly, so the clock stands
+    still between the expiry set and the pairing."""
+    row, code = manage.pair_code(server, _admin_id(server))
+    with server.db.tx(unscoped="test") as s:
+        s.get(Connector, row.id).codeExpiresAt = clock.now()
+    fake = FakeConnector(server, client)
+    action = keys.raw_public(fake.key.public_key())
+    out = manage.answer_pair(server, action, fake.pair_body(code), None, PROTOCOL)
+    assert out == {"error": ("code-used", "The pairing code was used, expired or withdrawn.")}
+
+
+def test_a_replacement_ends_the_live_paired_connector_and_not_a_deleted_one(
+    server, admin, client, paired
+):
+    """S18.4.3: a new pairing replaces the connector paired before; a deleted one is gone
+    (schema.md §4), so it is left as it was. The lookup is unscoped, so it leaves the deleted
+    connector out itself."""
+    with server.db.tx(unscoped="test") as s:
+        gone = manage.paired(s)
+        gone.deletedAt = clock.now()
+        gone_id = gone.id
+    assert FakeConnector(server, client).pair(pair_code(admin)).status_code == 200
+    with server.db.read(unscoped="test") as s:
+        row = s.get(Connector, gone_id)
+        assert (row.state, row.endedAt, row.endedById) == ("paired", None, None)
+    assert not [a for a in activity_rows(server) if a.kind == "connector.replaced"]
 
 
 def test_the_status_key_says_only_that_the_connector_is_locked(server, paired, admin):
@@ -1232,6 +1333,9 @@ def test_a_sealing_key_its_identity_key_didnt_sign_is_refused(server, admin, cli
     fake = FakeConnector(server, client)
     r = fake.pair(pair_code(admin), signed=False)
     assert r.status_code == 403 and r.json()["code"] == "sealing-unsigned"
+    assert r.json()["message"] == (
+        "The sealing key isn't signed by the connector's action key: update it."
+    )
     assert admin.get("/ui/api/settings/connector").json()["state"] == "pairing"
 
 
