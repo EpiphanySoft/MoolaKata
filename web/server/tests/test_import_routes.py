@@ -651,3 +651,227 @@ def test_an_import_by_one_who_only_reads_the_account_fails_in_its_refusals_words
         "code": "import-failed",
         "message": "You can read this account but not change it.",
     }
+
+
+def test_a_mapping_saved_into_a_shared_account_is_its_owners_for_its_institution(server, run):
+    """S1.3.2: a mapping saved by whoever imports is the account owner's, for the account's
+    institution: it replaces neither the importer's own mapping for that institution nor the
+    owner's for another."""
+    import json
+
+    from test_statements import _shared
+
+    from moolakata.store.entities.accounts import ImportMapping
+
+    jane, john, acct, ids = _shared(server, institution="Credit Union")
+    his = new_account(john, institution="Credit Union")
+    mapping = _mapping(server, run, ids["john"], his["id"])
+    other = new_account(jane, name="Other", institution="Other Bank")
+    for user, account in ((ids["john"], his), (ids["jane"], other)):
+        job, _ = run(user, account["id"], CSV, mapping, save=True)
+        assert job.state == "done", job.error
+    job, _ = run(ids["john"], acct["id"], CSV, {**mapping, "memo": "Description"}, save=True)
+    assert job.state == "done", job.error
+    with server.db.read(unscoped="test") as s:
+        saved = {
+            (m.ownerId, m.institution): json.loads(m.columns).get("memo")
+            for m in s.query(ImportMapping).all()
+        }
+    assert saved == {
+        (ids["john"], "Credit Union"): None,
+        (ids["jane"], "Other Bank"): None,
+        (ids["jane"], "Credit Union"): "Description",
+    }
+
+
+# ---------- a statement's run (S1.3.3) ----------
+
+
+@pytest.fixture
+def statement(server, monkeypatch):
+    """A statement's import run here, to its end, as the pool runs it: its job, and what the
+    reader's worker was asked (the time it has, the pages it may scan, whose file it is). The
+    worker still reads it: this only watches its boundary."""
+    from moolakata.receipts import reading
+
+    asked = []
+
+    class Watched(reading.Worker):
+        def read(self, data, media, limit=reading.TIME_LIMIT, pages=None, *, user, check=False):
+            asked.append((limit, pages, user))
+            return super().read(data, media, limit, pages, user=user, check=check)
+
+    monkeypatch.setattr(reading, "Worker", Watched)
+
+    def statement(user_id: str, account_id: str, text: str):
+        job = server.jobs.create("import", user_id)
+        asked.clear()
+        data = text_pdf(text.splitlines())
+        imports._run_statement(server, job, account_id, user_id, data, "s.pdf", "application/pdf")
+        return job, list(asked)
+
+    return statement
+
+
+def test_a_card_statement_with_no_period_is_read_dated_by_today_and_on_the_cards_side(
+    server, jane, statement, monkeypatch
+):
+    """S1.3.3.2, S9.8.4.2: a statement is read in a worker told whose file it is, with a
+    statement's time and pages; a card's lines and balances are turned to the account's side; a
+    statement naming no period has the dates of its lines, which take today's year; each line
+    says how sure its sign is and whether the account already holds it, a transaction in
+    another account being none of its own (S1.3.3.3)."""
+    from decimal import Decimal
+
+    from test_accounts import add
+    from test_statements import CARD
+
+    from moolakata.receipts import ocr, reading
+
+    monkeypatch.setattr(clock, "_fixed", dt.datetime(2026, 10, 13, 12, tzinfo=dt.UTC))
+    card = new_account(jane, name="Card", type="credit-card", institution="Example Card Co")
+    checking = new_account(jane, name="Checking", mask="1111")
+    add(jane, card["id"], "-142.18", day="2026-08-31")
+    add(jane, checking["id"], "1203.11", day="2026-09-05")
+    text = "\n".join(x for x in CARD.splitlines() if not x.startswith("Opening/Closing"))
+    job, asked = statement(card["ownerId"], card["id"], text)
+    assert asked == [(reading.STATEMENT_TIME_LIMIT, ocr.STATEMENT_PAGES, card["ownerId"])]
+    assert (job.state, job.progress, job.error) == ("done", 1.0, None)
+    assert job.result == {
+        "needsReview": True,
+        "uploadId": job.result["uploadId"],
+        "fileName": "s.pdf",
+        "method": "text",
+        "learned": False,
+        "accountId": card["id"],
+        "loanStart": None,
+        "institution": "Example Card Co",
+        "periodStart": "2026-08-31",
+        "periodEnd": "2026-09-12",
+        "opening": Decimal("-1203.11"),
+        "closing": Decimal("-842.50"),
+        "rows": [
+            {
+                "date": "2026-08-31",
+                "description": "KROGER #412",
+                "amount": Decimal("-142.18"),
+                "confidence": 60,
+                "present": True,
+                "ignored": None,
+            },
+            {
+                "date": "2026-09-05",
+                "description": "PAYMENT THANK YOU",
+                "amount": Decimal("1203.11"),
+                "confidence": 92,
+                "present": False,
+                "ignored": None,
+            },
+            {
+                "date": "2026-09-12",
+                "description": "DELTA AIR",
+                "amount": Decimal("-700.32"),
+                "confidence": 60,
+                "present": False,
+                "ignored": None,
+            },
+        ],
+    }
+    assert job.result["uploadId"] in imports._held
+
+
+def test_a_part_of_no_lines_in_a_statement_naming_no_period_has_none(
+    server, jane, statement, monkeypatch
+):
+    """S1.3.3.5: each part of a statement of several accounts is dated by the whole's period,
+    else by its own lines; a part with no lines in a statement naming no period has none."""
+    monkeypatch.setattr(clock, "_fixed", dt.datetime(2026, 10, 13, 12, tzinfo=dt.UTC))
+    checking = new_account(jane, name="Free Checking", institution="UMB Bank")
+    lines = [
+        "UMB Bank, n.a.",
+        "Free Checking Account Number XXXXXX4821",
+        "Deposits and Other Credits",
+        "09/15 ACME CORP PAYROLL 2,000.00",
+        "Savings Account Number XXXXXX9030",
+        "Nothing happened.",
+    ]
+    job, _ = statement(checking["ownerId"], checking["id"], "\n".join(lines))
+    assert job.state == "done", job.error
+    got = [
+        (p["last4"], p["periodStart"], p["periodEnd"], len(p["rows"])) for p in job.result["parts"]
+    ]
+    assert got == [("4821", "2026-09-15", "2026-09-15", 1), ("9030", None, None, 0)]
+
+
+def test_a_statement_into_an_account_naming_no_institution_is_known_by_the_one_it_names(
+    server, jane
+):
+    """S1.3.3.4: an account that names no institution takes the one its statement names, and
+    what a checked statement teaches is kept under it: the next statement from it is read with
+    what was learned, into any of the owner's accounts naming none."""
+    nameless = new_account(jane, name="Nameless", institution=None)
+    pdf = text_pdf(UMB.splitlines())
+    review = _import(jane, nameless["id"], pdf)["result"]
+    assert (review["institution"], review["learned"]) == ("UMB Bank, n.a.", False)
+    body = _body(review, remember=["Online transfer"])
+    r = jane.post(f"/ui/api/imports/{review['uploadId']}/statement", json=body)
+    assert r.status_code == 200, r.text
+    for account in (nameless, new_account(jane, name="Another", institution=None, mask="1111")):
+        again = _import(jane, account["id"], pdf)["result"]
+        assert (again["institution"], again["learned"]) == ("UMB Bank, n.a.", True)
+        assert [x["ignored"] for x in again["rows"]] == [
+            None, None, None, "online transfer", None, None
+        ]  # fmt: skip
+
+
+def test_a_statement_is_read_with_its_accounts_owners_layout_for_its_institution(server):
+    """S1.3.3.4: a write sharer's import into the owner's account reads it with what the owner
+    learned of the account's institution: never the sharer's own layout for it, nor the owner's
+    for another institution."""
+    from test_statements import _shared
+
+    from moolakata import ids as idgen
+    from moolakata.importers import statements
+    from moolakata.store.entities.accounts import StatementLayout
+
+    _, john, acct, ids = _shared(server, institution="UMB Bank")
+    learned = statements.learn(None, [], ["Online transfer"], [])
+
+    def layout(owner: str, institution: str) -> None:
+        import json
+
+        with server.db.tx(unscoped="test") as s:
+            s.add(
+                StatementLayout(
+                    id=idgen.new_id("Lyout"),
+                    ownerId=ids[owner],
+                    institution=institution,
+                    layout=json.dumps(learned),
+                )
+            )
+
+    layout("john", "UMB Bank")
+    layout("jane", "Other Bank")
+    pdf = text_pdf(UMB.splitlines())
+    review = _import(john, acct["id"], pdf)["result"]
+    assert review["learned"] is False
+    assert all(x["ignored"] is None for x in review["rows"])
+    layout("jane", "UMB Bank")
+    review = _import(john, acct["id"], pdf)["result"]
+    assert review["learned"] is True
+    assert [x["ignored"] for x in review["rows"]].count("online transfer") == 1
+
+
+def test_each_transaction_there_answers_for_one_line_of_the_same_date_and_amount():
+    """S1.3.3.3: a statement's lines are marked as already in the account by date and amount,
+    each transaction there answering for one line only."""
+    from collections import Counter
+    from decimal import Decimal
+
+    from moolakata.importers.statements import StatementRow
+
+    day, amount = dt.date(2026, 9, 3), Decimal("-5.00")
+    rows = [StatementRow(day, "Coffee", amount) for _ in range(3)]
+    rows.insert(1, StatementRow(day, "Tea", Decimal("-4.00")))
+    assert imports._marked(rows, Counter({(day, amount): 2})) == [True, False, True, False]
+    assert imports._marked(rows, Counter()) == [False] * 4
