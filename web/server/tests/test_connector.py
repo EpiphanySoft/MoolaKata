@@ -539,6 +539,33 @@ def test_a_deleted_connector_is_neither_paired_nor_current_in_any_session(server
         assert manage.paired(s) is None and manage.current(s) is None
 
 
+def test_a_deleted_connector_is_neither_heard_nor_unpaired(server, admin, paired):
+    """schema.md §4: a deleted connector is gone. Its keys find no pairing, and Unpair finds
+    nothing to end; both look it up unscoped, where no access view leaves it out."""
+    with server.db.tx(unscoped="test") as s:
+        row = manage.paired(s)
+        row.deletedAt = clock.now()
+        gone = row.id
+    r = paired.call("/connector/v1/report", {"locked": False})
+    assert r.status_code == 403 and r.json()["code"] == "not-paired"
+    assert admin.post("/ui/api/settings/connector/unpair").status_code == 404
+    with server.db.read(unscoped="test") as s:
+        row = s.get(Connector, gone)
+        assert (row.state, row.endedAt, row.endedById) == ("paired", None, None)
+
+
+def test_a_paired_connectors_key_is_found_as_its_action_or_its_status_key(server, paired):
+    """S18.4.2: a call's key is the paired connector's action key or its status key, and which
+    one decides what the call may do; any other key finds no pairing."""
+    action = keys.raw_public(paired.key.public_key())
+    status = keys.raw_public(paired.status.public_key())
+    with server.db.read(unscoped="test") as s:
+        row = manage.paired(s)
+        assert manage.by_key(s, action) == (row, "action")
+        assert manage.by_key(s, status) == (row, "status")
+        assert manage.by_key(s, b"\x00" * 32) is None
+
+
 def _admin_id(server) -> str:
     from moolakata.store.entities.users import User
 
@@ -788,6 +815,24 @@ def test_a_report_updates_connections_and_answers_with_the_work_waiting(server, 
         paired.call("/connector/v1/report", {"locked": False, "connections": [rep]})
         with server.db.read(unscoped="test") as s:
             assert s.get(Connection, cid).signInAddress == kept, address
+
+
+def test_a_reports_answer_lists_each_connections_own_live_accounts(server, paired):
+    """S18.5, protocol §4.2: each Connection is answered with the accounts it keeps current
+    and no other: not another Connection's, not one kept by hand, not a deleted one. The
+    report is read unscoped, where no access view leaves a deleted account out."""
+    jane = make_user(server, "jane").id
+    first = connection(server, jane)
+    second = connection(server, jane, label="Jane's other Schwab login")
+    mine = account(server, jane, first)
+    theirs = account(server, jane, second, name="Brokerage")
+    account(server, jane, name="By hand")
+    deleted = account(server, jane, first, name="Old Checking")
+    with server.db.tx(unscoped="test") as s:
+        s.get(Account, deleted).deletedAt = clock.now()
+    out = paired.call("/connector/v1/report", {"locked": False}).json()
+    got = {c["id"]: [a["id"] for a in c["accounts"]] for c in out["connections"]}
+    assert got == {first: [mine], second: [theirs]}
 
 
 def _multipart(file: bytes, meta: dict, name="schwab.ofx") -> tuple[bytes, str]:
@@ -1349,6 +1394,31 @@ def test_unpair_ends_the_pairing_and_any_code_still_out(server, admin, client, p
     assert paired.call("/connector/v1/report", {"locked": False}).json()["code"] == "not-paired"
 
 
+def test_unpair_ends_every_live_pairing_and_drops_the_address_awaiting_accept(
+    server, admin, paired
+):
+    """S18.4.4, S18.5.4: Unpair ends the paired connector and the code still out; the new
+    address the paired one reported from, waiting on an admin's Accept, ends with it."""
+    with server.db.read(unscoped="test") as s:
+        first = manage.paired(s).id
+
+    def report(address):
+        with server.db.read(unscoped="test") as s:
+            row = manage.paired(s)
+        manage.apply_report(server, row, {"locked": False}, "0.1.0", 1, address=address)
+
+    report("192.0.2.10")
+    report("198.51.100.7")
+    pair_code(admin)
+    with server.db.read(unscoped="test") as s:
+        assert s.get(Connector, first).newAddress == "198.51.100.7"
+    assert admin.post("/ui/api/settings/connector/unpair").status_code == 200
+    with server.db.read(unscoped="test") as s:
+        rows = list(s.query(Connector))
+    assert [(r.state, r.newAddress) for r in rows] == [("ended", None)] * 2
+    assert [r.knownAddress for r in rows if r.id == first] == ["192.0.2.10"]
+
+
 def test_a_new_address_stays_alerted_until_an_admin_accepts_it(server, admin, paired):
     # The genuine connector reporting again from its own address doesn't clear a
     # thief's (S18.5.4).
@@ -1379,6 +1449,32 @@ def test_a_new_address_stays_alerted_until_an_admin_accepts_it(server, admin, pa
     view = admin.get("/ui/api/settings/connector").json()
     assert view["knownAddress"] == "198.51.100.7" and view["newAddress"] is None
     assert not moved()
+
+
+def test_confirm_and_accept_are_recorded_for_admins_by_the_admin_who_did_them(
+    server, admin, paired
+):
+    """S18.4.3, S18.2.4.4: Confirm and Accept are each recorded for admins, by the admin who
+    did it; Accept's record names the address it took as the connector's own."""
+    by = _admin_id(server)
+
+    def report(address):
+        with server.db.read(unscoped="test") as s:
+            row = manage.paired(s)
+        manage.apply_report(server, row, {"locked": False}, "0.1.0", 1, address=address)
+
+    report("192.0.2.10")
+    report("198.51.100.7")
+    assert admin.post("/ui/api/settings/connector/accept-address").status_code == 200
+    done = sorted(
+        (a.kind, a.actorId, a.forAdmins, json.loads(a.detail))
+        for a in activity_rows(server)
+        if a.kind in ("connector.confirmed", "connector.address-accepted")
+    )
+    assert done == [
+        ("connector.address-accepted", by, True, {"to": "198.51.100.7"}),
+        ("connector.confirmed", by, True, {}),
+    ]
 
 
 def test_the_pairing_code_carries_the_connectors_own_address_else_the_public_url(server, admin):
