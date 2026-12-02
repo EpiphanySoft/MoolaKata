@@ -62,3 +62,33 @@ Doubts:
 
 1. x_refresh__mutmut_149 (`fetchedAt=now` dropped) is killed here by a test source that moves the fixed clock while it answers, the alternative batch 31's doubt 1 named for its mutmut_67 (queued there as `equivalent:`). The two should go the same way: either this test stands and 67 gets the same treatment, or both are queued.
 2. x_refresh__mutmut_128 could be read as "unread text" too; I queued it `equivalent:` with its own reason since the change drops the scope, not just its words.
+
+## Batch 33
+
+36 survivors in `moolakata/prices/refresh.py` `refresh` (11) and `status` (5), `moolakata/prices/stub.py` `Stub.intraday` (17), `moolakata/ui/prices.py` `_kind` (3).
+
+Files: `web/server/tests/test_prices.py`: new tests `test_a_symbol_is_unknown_only_once_every_source_serving_it_was_asked_and_knew_no_close` (S4.2.2; the `keyed-test` source's window full from the start, set aside at the first ETF and not asked for the second, then `broken-test` failing, with `recorder-test` knowing no close: the ETFs stay unrecorded, the share only `recorder-test` serves is recorded), `test_the_header_judges_an_option_at_intrinsic_value_by_its_owners_price_of_the_underlying` (S12.5, S3.7, S4.10); `test_price_sources_in_settings` also asserts Tiingo's whole kind in `available` (S4.2.1). `web/server/tests/test_price_sources.py`: `test_the_stubs_quotes_through_a_day_are_the_same_every_time` (S17.7, S12.9; every minute of a day summed for a share, a fund and a coin, the clock half a second past each minute, beside the walk's own pin). `web/server/tests/test_watchlist_quotes.py`: `test_spys_word_is_as_of_its_runs_start_however_long_its_source_takes` (batch 31's follow-up, below). No stubs of the modules' internals; the sources are the tests' own.
+
+Counts: killed 22, standing 0, queued 14, bug 0, still left 0 (36).
+
+Killed: refresh x_refresh__mutmut_130, 186; x_status__mutmut_32; stub xǁStubǁintraday__mutmut_4, 5, 12, 16, 17, 20, 21, 22, 23, 24, 26, 27, 29, 37, 38, 39, 40; ui x__kind__mutmut_5, 7.
+
+Queued:
+
+- x_refresh__mutmut_4, 5, 218, 219: `equivalent:` unread text: the `unscoped=` reason of the run's read and write.
+- x_refresh__mutmut_129, 149: `equivalent:` `unknown = None` for `False` (a source set aside before asking, or at it): `unknown` is only tested for truth (`unknown and ...`, `misses if unknown else unsure`), and None is false as False is.
+- x_refresh__mutmut_243, 253: `equivalent:` `synchronize_session=None` for `False`: SQLAlchemy 2.1 accepts None and then synchronizes nothing, as with False; the session holds no Instrument to synchronize either way.
+- x_refresh__mutmut_256: `equivalent:` the clearing update without `priceMissedAt IS NOT NULL` also sets None where it is already None; a bulk update stamps no `updatedAt` or version (`mapping._touch` runs only on an ORM flush), so only the rows touched differ, not their values.
+- x_status__mutmut_10, 20, 24, 31: `equivalent:` `today` passed as None or left out: `valuation.prices` reads a None day as `clock.today()`, and `intrinsic` passes its day on to `prices` alone, so the day is the same (`remove:` too, if the owner prefers `status` not name the day it defaults to).
+- x__kind__mutmut_8: `remove:` `attribution=None`: no shipped source declares an attribution (only `TickerSource`'s default None) and no screen reads one (`settings.js` reads `keyUrl` and `termsChecked`, never `attribution`); the field could go from `TickerSource` and `SourceKind`.
+
+Batch 31 follow-up: x_reference__mutmut_67 (`fetchedAt=now` dropped from the Quote `shows_closed` reads), queued there as `equivalent:`, is now killed the way batch 32 killed `x_refresh__mutmut_149`: `test_spys_word_is_as_of_its_runs_start_however_long_its_source_takes` asks SPY of the `ticking-test` source (each answer moves the fixed clock forty seconds) at 11:59:40 PM Eastern on Thanksgiving, AAPL's quote taken that morning showing the market shut. Dated at the run's start, SPY's quote from the day before shuts the holiday; dated by the clock after the answer it would be taken past midnight, before the next day's open, and leave the holiday open. Proved in this batch's run (its names file plus `moolakata.prices.quotes.x_reference__mutmut_67`). Batch 31's counts become killed 9, queued 8.
+
+Proof: donclaudio777/MoolaKata:46924518228, killed 23 (this batch's 22 and batch 31's 67), survived 14 (the 14 queued above). The helper's first try exited with "the run didn't appear" though it had started (the listing lagged past its five minutes); it was read with the helper's own `--run`.
+
+Doubts:
+
+1. The stub's intraday survivors are killed by golden day sums, as the walk already is (`test_the_stubs_walk_is_the_same_every_time`): any change to the stub's formula changes them, which is the rule (S17.7, S12.9's mockup on a fixed clock) but means a deliberate retune updates three numbers.
+2. x_status__mutmut_10, 20, 24, 31 are queued `equivalent:`; strictly a clock crossing midnight between `status` reading today and `prices` reading it could differ, which no fixed-clock test can show.
+3. prove.py's five-minute wait for a run to appear was too short with other lanes' runs queued (this one sat queued about that long); a longer wait would spare the next agent the retry.
+
