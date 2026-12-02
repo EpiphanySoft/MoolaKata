@@ -4,6 +4,7 @@ cash activity, as Schwab, Fidelity and Empower lay them out; trades are not read
 import datetime as dt
 from decimal import Decimal
 
+import pytest
 from edits import make
 
 from moolakata.importers import brokerage
@@ -424,3 +425,54 @@ def test_a_heading_is_a_line_of_60_characters_at_most_with_no_figures():
     assert brokerage._heading("Holdings".ljust(61, ".")) is None
     # A summary's line of the same word is no heading.
     assert brokerage._heading("Investments $25,000.00") is None
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a row's whole-share quantity is dropped when it has fewer than three "
+    "numbers",
+)
+def test_a_rows_whole_shares_beside_its_value_alone_are_its_quantity():
+    """S1.3.3.8.2: a position's quantity. The whole numbers just before a row's first figure
+    written with a point or a comma are its whole shares, as they are on a row of three; a row of
+    quantity and value reads both, as `Bond Fund 12.000 1,200.00` does."""
+    b = brokerage.parse(["Holdings", "Bond Fund 12 1,200.00"], TODAY)
+    assert b.positions == [
+        brokerage.Position("Bond Fund", None, None, Decimal("12"), None, Decimal("1200.00"))
+    ]
+
+
+CROSSING = """Example Brokerage
+Statement Period: 12/15/2026 - 01/14/2027
+Activity
+12/20 *Dividend   Received FXAIX ..... 31.40
+01/05 Bank Interest SWVXX 6.18
+01/06 MISC ADJUSTMENT (5.00)
+01/07 MISC ADJUSTMENT 1.00
+01/08 MISC ADJUSTMENT 0.00
+01/09 sold shares 500.00
+01/10 sold {long} 10.00
+01/11 interest {long} 1.00
+""".format(long="x" * 250)
+
+
+def test_an_activity_line_is_its_words_before_its_figures_its_kind_its_sign_and_its_symbol():
+    """S1.3.3.8.3: a dated line of the cash activity. Its description is the words before its
+    first figure, trimmed of dots and stars, its spaces run together, 200 characters at most; its
+    amount the last figure. Its kind is by its words, else by its sign: more than 0 is a deposit,
+    else a withdrawal (as OFX and CSV lines read). A dividend names its symbol, no other kind
+    does. A line not read (a trade) of fewer than three figures has no quantity or price, and no
+    symbol where its words have none. A December line on a January statement is the year before
+    its period's end."""
+    b = brokerage.parse(CROSSING.splitlines(), TODAY)
+    A, D, day = brokerage.Activity, Decimal, dt.date
+    assert b.activity == [
+        A(day(2026, 12, 20), "Dividend Received FXAIX", D("31.40"), "dividend", False, "FXAIX"),
+        A(day(2027, 1, 5), "Bank Interest SWVXX", D("6.18"), "interest", False, None),
+        A(day(2027, 1, 6), "MISC ADJUSTMENT", D("-5.00"), "withdrawal", False, None),
+        A(day(2027, 1, 7), "MISC ADJUSTMENT", D("1.00"), "deposit", False, None),
+        A(day(2027, 1, 8), "MISC ADJUSTMENT", D("0.00"), "withdrawal", False, None),
+        A(day(2027, 1, 9), "sold shares", D("500.00"), "trade", True, None, None, None),
+        A(day(2027, 1, 10), "sold " + "x" * 195, D("10.00"), "trade", True, None, None, None),
+        A(day(2027, 1, 11), "interest " + "x" * 191, D("1.00"), "interest", False, None),
+    ]
