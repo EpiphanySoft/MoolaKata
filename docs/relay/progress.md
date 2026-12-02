@@ -65,3 +65,25 @@ Proof: EpiphanySoft/MoolaKata:46841171588, success: killed 38, survived 5 (the f
 Doubts:
 
 - mutmut_152: equivalent only while `CONFIRM_HOURS` is 24 and `LINK_LIFE` a day; the owner may prefer to keep it unmarked as an equivalent (as queued) rather than mark it, since a change to either constant would make it matter.
+
+## Batch 4
+
+Files: `web/server/tests/test_auth_edges.py` (after batch 3's sign-up tests: `_link` (a real `new_token` on a request built with batch 1's `_request`) and six tests calling `signup._username_taken`, `signup.confirm`, `signup.waiting` and `signup._waiting_request` directly in unscoped sessions, as the confirm route (`unscoped="a sign-up confirmed"`) and the navigation's badge count (`unscoped="app: badges"`) read; imports of `json`, `new_token` and `Activity`). Nothing stubbed.
+
+Counts (37): killed 36, standing 0, queued 1, bug 0, still left 0.
+
+Killed by the proof: every survivor of `_username_taken` (13: the request itself doesn't hold its username; 14: a deleted request doesn't; 15: an unconfirmed one doesn't), `confirm` but mutmut_11 (6: a deleted request's link refused; 13, 19: a link lapsed at its very end refused; 21, 22, 27-31: link-not-valid's code and words; 47, 55-57: username-taken's words; 62: confirmed now; 63: no token hash kept; 66, 71, 75: the activity is for admins; 67, 72, 76, 77: its detail names who asked), `waiting` (3: in the order confirmed, made last-confirmed first so neither insertion nor id order matches; 7: not a deleted one, the badge count reading unscoped) and `_waiting_request` (7: an unknown id is a 404, not an AttributeError, and a deleted one is refused; 13, 14, 19-23: not-found's code and words).
+
+Queued:
+
+- `moolakata.auth.signup.x_confirm__mutmut_11`: equivalent: `token or "XXXX"`; no request's hash is the digest of "" or "XXXX" (hashes come from `new_token`, and a used link's is None), so a blank token finds nothing either way. `SignupConfirmation.token` is a required str, so the `or ""` could also be removed.
+
+Also queued, not counted (killed above, by note 3):
+
+- `moolakata.auth.signup.x__username_taken__mutmut_13`: remove: `SignupRequest.id != req.id` restates the `status == "waiting"` filter for its one caller, `confirm`, which calls it only for a request still confirming; killed by a direct test of the docstring's rule ("another request").
+
+Proof: EpiphanySoft/MoolaKata:46843980069, success: killed 36, survived 1 (the one queued above).
+
+Doubts:
+
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed), all 36 killed there too; the scratch copy is deleted.
