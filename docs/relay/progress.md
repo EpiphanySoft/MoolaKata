@@ -230,3 +230,26 @@ Doubts:
 
 - `new_password` mutmut_1 is killed by pinning that the once-published password ("moolakata-setup") is a password like any other outside the welcome (S13.7.3's rule alone). S10.1.2 says no password is published; whether a user should be refused it everywhere is the owner's call, and the test changes with it.
 - auth.n-2's slowness is users.py's test map: `_name_problems`, `_email_problems` and `make_first_admin` are reached by nearly every test that builds the `server` fixture or makes a user, so text changes no catcher fails first run much of the suite.
+
+## Batch 11
+
+Files: `web/server/tests/test_users.py` (a new section at its end, "a mailed link's token, called directly": `_plant` (a link's token kept as its hash, as batch 9's invitation test plants one) and two tests in unscoped sessions, as the routes run (`OneTimeToken` is server-seen, schema.md §7, so no access view filters it): `test_a_new_link_ends_its_users_earlier_one_of_its_purpose_and_no_other` (calling `_issue`, with batch 9's `frozen` clock) and `test_a_link_is_good_for_its_own_purpose_until_its_very_end_refused_with_the_words_shown` (calling `_take` and `peek_invitation`, parametrized)). Nothing stubbed.
+
+Counts (17): killed 0, standing 0, queued 2, bug 0, still left 15 (all proof pending, below).
+
+Still left, proof pending (EpiphanySoft/MoolaKata:46926822506, its one job auth.n-1, started 10:58 AM, still running past 75 minutes at 12:14 PM). Every one was killed by the new tests on a scratch copy of the module (note 1; the unchanged copy passed, the two queued below survived there), so each is expected killed: every survivor of `_issue` (2, 3, 4, 7: a new link ends its user's earlier one of its purpose, not another user's nor the user's link of another purpose), `_take` but mutmut_8 (13: refused at its very end) and `peek_invitation` but mutmut_8 (9: a live link of another purpose refused; 15: refused at its very end; 17, 18, 22-27: link-not-valid's status, code and words).
+
+Queued:
+
+- `moolakata.auth.users.x__take__mutmut_8`: equivalent: `token or "XXXX"`; no token's hash is the digest of "" or "XXXX" (hashes come from `new_token`), so a blank token finds nothing either way. `Token.token` (ui/session.py) is a required str, so the `or ""` could also be removed.
+- `moolakata.auth.users.x_peek_invitation__mutmut_8`: equivalent: `token or "XXXX"`, the same reason.
+
+Batch 10, proved: its 35 pending changes (`batch-10.names` without `new_password` mutmut_2, _3, _4) ride in the same run and job (52 changes in all), so they are still proof pending; batch 10's run 46897651580 ended cancelled (auth.n-2 never finished).
+
+Proof: EpiphanySoft/MoolaKata:46926822506, not finished: one job, auth.n-1 (52 changes: batch 11's 17 and batch 10's 35), in progress past 75 minutes at 12:14 PM; left running for the coordinator (the helper, waiting on it, is stopped: `prove.py ... --run 46926822506` reads it when it ends). The names file is `/tmp/claude-1000/-home-dev-kata-MoolaKata/0b56cdc9-27c1-47be-b3ed-eb9c4ac1977f/scratchpad/lane4-batch-11-proof.names`.
+
+Doubts:
+
+- The helper's first wait gave up ("the run didn't appear" after 5 minutes: the dispatch queued behind other lanes' runs); the run it had started was found by `gh run list` and waited on with `--run`. Nothing was dispatched twice.
+- auth.n-1 is slow for the reason batch 10 gave: users.py's test map (most tests make users), so each change runs much of the suite unless a catcher fails first. All 52 go into one job, so nothing is read until it ends.
+- `_issue`'s rule (one live link per user and purpose) has no requirement id of its own beyond S10.1.3's invitations; the test cites S10.1.3.
