@@ -1,10 +1,10 @@
-import dataclasses
 import datetime as dt
 import email
 import re
 
 import pytest
 from conftest import make_user, new_client, sign_in
+from devmode import dev_services
 from edits import change, make, save_settings, saved
 from sqlalchemy import select
 
@@ -46,12 +46,6 @@ def kinds(server) -> list[str]:
 def set_public_url(server):
     with server.db.tx(unscoped="test") as s:
         settings.put(s, "publicUrl", "https://money.home.lan", None)
-
-
-def dev_services(server) -> accounts.Services:
-    """The services of a server in dev mode: sign-up opens without SMTP, its links are built
-    on localhost and its emails written to the mail folder."""
-    return accounts.Services(dataclasses.replace(server.config, dev=True), server.services.mailer)
 
 
 # ---------- signing in and sessions (S13.7.1) ----------
@@ -1148,3 +1142,118 @@ def test_an_invitation_resent_to_a_user_who_has_joined_is_refused_with_the_words
         (None, "already-joined", words)
     ]
     assert mails(server) == []
+
+
+# ---------- joining, and a reset, called directly ----------
+
+
+def _invited(server, username: str) -> User:
+    """A user invited who hasn't joined yet: no password."""
+    u = make_user(server, username)
+    with server.db.tx(unscoped="test") as s:
+        s.get(User, u.id).passwordHash = None
+    return u
+
+
+def test_a_resent_invitation_is_the_admins_doing_about_the_user_theirs_and_the_admins(server):
+    # S10.1.3, S10.8: the resend is logged like the invitation, about the invited user.
+    eve = _invited(server, "eve")
+    with server.db.tx(unscoped="test") as s:
+        by = accounts.by_login(s, "admin")
+        accounts.resend_invitation(s, dev_services(server), by, s.get(User, eve.id))
+        s.flush()
+        (a,) = s.scalars(select(Activity).where(Activity.kind == "user.invitation-resent")).all()
+        assert (a.actorId, a.subjectKind, a.subjectId, a.ownerId, a.forAdmins) == (
+            by.id,
+            "user",
+            eve.id,
+            eve.id,
+            True,
+        )
+    (msg,) = mails(server)
+    assert msg["To"] == "eve@home.lan"
+
+
+def test_joining_keeps_the_password_chosen_now_ends_the_link_and_is_the_users_own_doing(
+    server, frozen
+):
+    # S10.1.3: the invited user chooses their password through the link, which works once;
+    # S10.8: joining is logged as the user's own doing, theirs and the admins'.
+    from moolakata.store.entities.users import OneTimeToken
+
+    eve = _invited(server, "eve")
+    chosen = accounts.new_password(server.db, PW)
+    with server.db.tx(unscoped="test") as s:
+        token = _plant(s, eve, "invitation", frozen + dt.timedelta(days=1))
+    with server.db.tx(unscoped="test") as s:
+        assert accounts.accept_invitation(s, token, chosen).id == eve.id
+    with server.db.read(unscoped="test") as s:
+        u = s.get(User, eve.id)
+        assert (u.passwordHash, u.passwordChangedAt) == (chosen.hash, frozen)
+        assert s.scalars(select(OneTimeToken).where(OneTimeToken.userId == eve.id)).all() == []
+        (a,) = s.scalars(select(Activity).where(Activity.kind == "user.joined")).all()
+        assert (a.actorId, a.subjectKind, a.subjectId, a.ownerId, a.forAdmins) == (
+            eve.id,
+            "user",
+            eve.id,
+            eve.id,
+            True,
+        )
+
+
+def test_joining_with_a_password_the_rule_refuses_is_refused_at_its_field(server, frozen):
+    # S10.1.5, R3.7: the password rule's refusal shows at the password field; nothing is kept.
+    eve = _invited(server, "eve")
+    chosen = accounts.new_password(server.db, "short")
+    assert chosen.problem[0] == "password-too-short"
+    with server.db.tx(unscoped="test") as s:
+        token = _plant(s, eve, "invitation", frozen + dt.timedelta(days=1))
+    with pytest.raises(Problem) as e, server.db.tx(unscoped="test") as s:
+        accounts.accept_invitation(s, token, chosen)
+    assert [(f.field, f.code, f.message) for f in e.value.errors] == [("password", *chosen.problem)]
+    with server.db.read(unscoped="test") as s:
+        assert s.get(User, eve.id).passwordHash is None
+
+
+@pytest.mark.parametrize("purpose", ["invitation", "reset"])
+def test_a_link_of_a_user_removed_or_switched_off_opens_nothing(server, frozen, purpose):
+    # S10.1.7: a user switched off can't set a password through a link mailed earlier; nor can
+    # a removed one (a linked server's user, S10.3.3).
+    gone, off = make_user(server, "gon"), make_user(server, "off")
+    chosen = accounts.new_password(server.db, "a new long passphrase")
+    with server.db.tx(unscoped="test") as s:
+        s.get(User, gone.id).mark_deleted(None)
+        s.get(User, off.id).active = False
+        tokens = [_plant(s, u, purpose, frozen + dt.timedelta(hours=1)) for u in (gone, off)]
+    for u, token in zip((gone, off), tokens, strict=True):
+        with pytest.raises(Problem) as e, server.db.tx(unscoped="test") as s:
+            if purpose == "invitation":
+                accounts.accept_invitation(s, token, chosen)
+            else:
+                accounts.reset_password(s, dev_services(server), token, chosen)
+        assert (e.value.status, e.value.code, e.value.detail) == (
+            404,
+            "link-not-valid",
+            "This link has expired or was already used.",
+        ), u.username
+        with server.db.read(unscoped="test") as s:
+            assert s.get(User, u.id).passwordHash == u.passwordHash, u.username
+
+
+def test_a_reset_link_is_mailed_only_to_an_active_user_who_has_joined(server, frozen):
+    # S10.1.5: a reset is mailed to an active user with a password, to their address; one
+    # switched off or not yet joined gets nothing, and the asker is told the same either way.
+    # Dev mode, no public URL: the link is built on localhost (S17.7).
+    ann, bob = make_user(server, "ann"), make_user(server, "bob")
+    _invited(server, "cyd")
+    with server.db.tx(unscoped="test") as s:
+        s.get(User, bob.id).active = False
+    for login in ("bob", "cyd", "ann"):
+        with server.db.tx(unscoped="test") as s:
+            accounts.request_reset(s, dev_services(server), login)
+    (msg,) = mails(server)
+    assert (msg["To"], msg["Subject"]) == ("ann@home.lan", "Reset your MoolaKata password")
+    path, token = last_link(server)
+    assert path == f"https://localhost:{server.config.port}/ui/reset"
+    with server.db.read(unscoped="test") as s:
+        assert accounts._take(s, token, "reset").userId == ann.id
