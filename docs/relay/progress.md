@@ -173,4 +173,4 @@ Proof: MojoKata/MoolaKata:46951864320 (note 10), killed 7, survived 4 (the 4 que
 Doubts:
 
 1. x__source_create__mutmut_23, 27, 28 could be killed by counting `apply_egress` calls in a save that creates a keyed source (the rule `Ctx.after` states: once per key, S13.8.11.6), but that spies on the module's own function, so they're queued `equivalent:`; the same holds for the "egress" keys in `_source_update`, `_source_delete`, `ui/settings.py` and `ui/wallets.py` should their survivors come up.
-2. The 404 for a source no longer shipped pins "Not found" as the refusal's text: it is the save's refusal at the record (the dialog shows it), the same words every kind's `editable` uses.
+2. The 404 for a source no longer shipped pins "Not found" as the refusal's text: it is the save's refusal at the record (the dialog shows it), the words 70 of the 97 `not-found` refusals in `src/` use.
