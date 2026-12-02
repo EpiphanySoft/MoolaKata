@@ -43,3 +43,25 @@ Killed by the proof: every survivor of `signup.must_be_open` (mutmut_3: `dev` pa
 Proof: EpiphanySoft/MoolaKata:46838530200, success: killed 5, survived 0.
 
 Doubts: none.
+
+## Batch 3
+
+Files: `web/server/tests/test_auth_edges.py` (after batch 2's sign-up tests: `_dev` (the server's services with a dev-mode config, so sign-up opens without SMTP and links are built on localhost), `_sign_up` (calls `signup.request` directly with a `passwords.Chosen` holding a plain hash), and two tests, `test_a_sign_up_refuses_each_field_at_its_own_with_the_words_shown` and `test_a_sign_up_mails_its_link_once_while_its_request_waits`; imports of `dataclasses` and `re`). Nothing stubbed: the real mailer writes to the test server's mail folder.
+
+Counts (43): killed 38, standing 0, queued 5, bug 0, still left 0.
+
+Killed by the proof: `signup.request` mutmut_3 (dev mode's `svc.config.dev` passed on), 9 (a blank username refused, not read as "xxxx"), 22, 23, 29-33 (email-invalid's code and words), 45, 47, 51, 52, 57-62 (email-domain's field and words, two domains joined), 71-73, 77-83 (sex-invalid's field, code and words), 92, 93 (a second request for an address whose request waits sends nothing), 124 (the link built from the config, on localhost in dev mode), 133 (the household's name in the email), 153-158 (the email's subject and body).
+
+Queued:
+
+- `moolakata.auth.signup.x_request__mutmut_13`: equivalent: `email or "XXXX"`; a blank or None address becomes "xxxx", which `EMAIL` refuses with the same email-invalid as "" (and `SignupForm.email` is a required str, so None never comes; the `or ""` could be removed).
+- `moolakata.auth.signup.x_request__mutmut_38`: equivalent: `rsplit("@")` without its limit; `EMAIL` (`^[^@\s]+@[^@\s]+\.[^@\s]+$`) lets one "@" only, so every split gives the same domain at [1].
+- `moolakata.auth.signup.x_request__mutmut_39`: equivalent: `split` for `rsplit`, the same reason (one "@" only).
+- `moolakata.auth.signup.x_request__mutmut_41`: equivalent: `rsplit("@", 2)`, the same reason (one "@" only).
+- `moolakata.auth.signup.x_request__mutmut_152`: equivalent: drops `keep=timedelta(hours=CONFIRM_HOURS)`; the default `mail.LINK_LIFE` is a day, the same 24 hours, so the email's expiry is the same (the test asserts it, so a change to either constant is caught).
+
+Proof: EpiphanySoft/MoolaKata:46841171588, success: killed 38, survived 5 (the five queued above).
+
+Doubts:
+
+- mutmut_152: equivalent only while `CONFIRM_HOURS` is 24 and `LINK_LIFE` a day; the owner may prefer to keep it unmarked as an equivalent (as queued) rather than mark it, since a change to either constant would make it matter.
