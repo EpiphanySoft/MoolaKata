@@ -585,3 +585,250 @@ def test_the_welcomes_phrases_on_offer_are_bounded_and_last_an_hour(monkeypatch)
     assert all(offers.get(t) is not None for t in tokens[1:])
     now[0] += welcome.LIFE + 1
     assert all(offers.get(t) is None for t in tokens)
+
+
+def test_keys_reencrypt_answers_every_copy_as_its_switch_says_or_asks_each(
+    keyed_config, master_key, tmp_path, monkeypatch
+):
+    """`--reencrypt-all`, `--delete-old` and `--leave-all` (S15.7.2) each answer for every copy
+    unasked; with none given, each copy is asked. The run itself is stood in for: the real one
+    takes seconds, and its choices are all this rule needs."""
+    import io
+
+    from moolakata.store import reencrypt
+
+    copy = _a_copy(keyed_config)
+    run = []
+    monkeypatch.setattr(
+        reencrypt, "at_once", lambda config, key, choices, why: run.append(choices) or {}
+    )
+    _typed(monkeypatch, " ".join(phrase.to_words(master_key)))
+    flags = ("reencrypt_all", "delete_old", "leave_all")
+    for given, answer in zip(flags, ("reencrypt", "delete", "leave"), strict=True):
+        args = _args(keyed_config, tmp_path, **{f: f == given for f in flags})
+        assert cli._reencrypt_cmd(args) == 0
+        assert run.pop() == {copy.name: answer}, given
+    monkeypatch.setattr("sys.stdin", io.StringIO("d\n"))
+    args = _args(keyed_config, tmp_path, **dict.fromkeys(flags, False))
+    assert cli._reencrypt_cmd(args) == 0
+    assert run == [{copy.name: "delete"}]
+
+
+# ---------- the keys' ids and the keyring's file (S15.3) ----------
+
+
+def test_a_data_key_id_is_the_first_16_hex_digits_of_its_labelled_hash():
+    """S15.3.5: `SHA-256("moolakata data key id" ‖ data key)`, its first 16 hex digits, as a
+    keyring records it, so every copy's keyring names its data key the same way."""
+    import hashlib
+
+    key = bytes(range(32))
+    expected = hashlib.sha256(b"moolakata data key id" + key).hexdigest()[:16]
+    assert master.data_key_id(key) == expected and len(expected) == 16
+
+
+def test_a_keyrings_times_are_to_the_second(monkeypatch):
+    import datetime as dt
+
+    from moolakata import clock
+
+    at = dt.datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=dt.UTC)
+    monkeypatch.setattr(clock, "_fixed", at)
+    assert master.now() == at.replace(microsecond=0)
+
+
+def test_a_keyring_is_written_as_indented_json_and_reads_back():
+    """The keyring file (S15.3) is JSON a person can read, two spaces deep, ending in a
+    newline; read back it is the same keyring."""
+    import datetime as dt
+
+    at = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.UTC)
+    ring = master.Keyring(
+        "a1b2c3d4e5f60718",
+        at,
+        at.replace(day=3),
+        bytes(12),
+        b"\xff" * 3,
+        (master.Previous("0011223344556677", at.replace(day=4)),),
+        "8899aabbccddeeff",
+    )
+    assert ring.to_json() == (
+        "{\n"
+        f'  "format": "{master.KEYRING_FORMAT}",\n'
+        '  "masterKeyId": "a1b2c3d4e5f60718",\n'
+        '  "masterCreatedAt": "2026-01-02T03:04:05+00:00",\n'
+        '  "dataKeyCreatedAt": "2026-01-03T03:04:05+00:00",\n'
+        '  "nonce": "AAAAAAAAAAAAAAAA",\n'
+        '  "wrapped": "////",\n'
+        '  "dataKeyId": "8899aabbccddeeff",\n'
+        '  "previous": [\n'
+        "    {\n"
+        '      "masterKeyId": "0011223344556677",\n'
+        '      "rotatedAt": "2026-01-04T03:04:05+00:00"\n'
+        "    }\n"
+        "  ]\n"
+        "}\n"
+    )
+    assert master.Keyring.from_json(ring.to_json()) == ring
+
+
+def test_a_data_key_is_wrapped_under_a_96_bit_nonce():
+    """AES-GCM's standard nonce, 12 bytes, fresh for each wrapping."""
+    data_key = os.urandom(32)
+    ring = master.wrap(os.urandom(16), data_key, master.now(), master.now())
+    assert len(ring.nonce) == 12
+    assert ring.data_key_id == master.data_key_id(data_key)
+
+
+# ---------- encrypted files and the server's own files (S11.9.6, S14.2) ----------
+
+
+def _sealed(data: bytes, label: str | None = None):
+    """The key and the encrypted file's bytes, sealed in one piece for the name "f"."""
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    from moolakata.keys import files
+
+    key = X25519PrivateKey.generate()
+    extra = {} if label is None else {"label": label}
+    return key, b"".join(files.seal([data], key.public_key(), "f", **extra))
+
+
+def _opened(path, key, label: str | None = None) -> bytes:
+    from moolakata.keys import files
+
+    extra = {} if label is None else {"label": label}
+    return b"".join(files.open_stream(path, key, "f", **extra))
+
+
+def test_a_file_of_exactly_one_chunk_is_one_last_chunk(tmp_path):
+    """S11.9.6.3: a full chunk goes out as not-last only once more follows, so a file of exactly
+    64 KiB is its header and one chunk, flagged last."""
+    from moolakata.keys import files
+
+    data = os.urandom(files.CHUNK)
+    key, sealed = _sealed(data)
+    assert len(sealed) == files.HEADER + files.CHUNK + files.TAG
+    path = tmp_path / "f.mkr"
+    path.write_bytes(sealed)
+    assert _opened(path, key) == data
+
+
+def test_a_file_opens_only_under_its_own_salt_label_and_whole_last_chunk(tmp_path):
+    """S11.9.6.2-3: the file's key is derived with its header's salt and the label of what it
+    is, so a changed salt or another label does not open it; and a file cut back to a chunk's
+    end is caught by the last-chunk flag."""
+    from moolakata.keys import files
+
+    path = tmp_path / "f.mkr"
+    key, sealed = _sealed(b"a receipt")
+    salt_at = len(files.MAGIC) + 32
+    path.write_bytes(sealed[:salt_at] + bytes([sealed[salt_at] ^ 1]) + sealed[salt_at + 1 :])
+    with pytest.raises(files.FileError):
+        _opened(path, key)
+    key, sealed = _sealed(b"a receipt", label="moolakata link receipt")
+    path.write_bytes(sealed)
+    assert _opened(path, key, label="moolakata link receipt") == b"a receipt"
+    with pytest.raises(files.FileError):
+        _opened(path, key)
+    key, sealed = _sealed(os.urandom(files.CHUNK + 1))
+    path.write_bytes(sealed[: files.HEADER + files.CHUNK + files.TAG])
+    with pytest.raises(files.FileError):
+        _opened(path, key)
+
+
+def test_a_chunks_nonce_is_its_prefix_an_unsigned_4_byte_counter_and_the_last_flag():
+    """S11.9.6.3, the counter big-endian and unsigned to its top value."""
+    from moolakata.keys import files
+
+    prefix = bytes(range(7))
+    assert files._nonce(prefix, 1, False) == prefix + b"\x00\x00\x00\x01\x00"
+    assert files._nonce(prefix, 2**32 - 1, True) == prefix + b"\xff\xff\xff\xff\x01"
+
+
+def _looser(mode: int, allowed: int) -> bool:
+    return bool(mode & 0o777 & ~allowed)
+
+
+def test_a_private_folder_is_made_with_its_parents_and_never_looser_than_0700(
+    tmp_path, monkeypatch
+):
+    """S14.2: made 0700 from the start, not set back after, under the usual umask; one found
+    looser (made by an image or a restore) is set back."""
+    import stat
+
+    from moolakata.keys import files
+
+    seen = []
+    chmod = os.chmod
+
+    def watched(path, mode):
+        seen.append(stat.S_IMODE(os.stat(path).st_mode))
+        chmod(path, mode)
+
+    monkeypatch.setattr(os, "chmod", watched)
+    umask = os.umask(0o022)
+    try:
+        made = files.private_folder(tmp_path / "a" / "b")
+    finally:
+        os.umask(umask)
+    assert made == tmp_path / "a" / "b" and stat.S_IMODE(made.stat().st_mode) == 0o700
+    assert not [m for m in seen if _looser(m, 0o700)], "never looser than 0700 on the way"
+    chmod(made, 0o755)
+    files.private_folder(made)
+    assert stat.S_IMODE(made.stat().st_mode) == 0o700
+
+
+def test_a_private_file_is_emptied_and_never_looser_than_0600(tmp_path, monkeypatch):
+    """S14.2: opened to be written it is emptied unless asked not to, made 0600 from the start
+    under the usual umask, and one left looser is set back."""
+    import stat
+
+    from moolakata.keys import files
+
+    seen = []
+    fchmod = os.fchmod
+
+    def watched(fd, mode):
+        seen.append(stat.S_IMODE(os.fstat(fd).st_mode))
+        fchmod(fd, mode)
+
+    monkeypatch.setattr(os, "fchmod", watched)
+    umask = os.umask(0o022)
+    try:
+        os.close(files.open_private(tmp_path / "new"))
+    finally:
+        os.umask(umask)
+    assert stat.S_IMODE((tmp_path / "new").stat().st_mode) == 0o600
+    assert not [m for m in seen if _looser(m, 0o600)], "never looser than 0600 on the way"
+    old = tmp_path / "old"
+    old.write_bytes(b"old")
+    old.chmod(0o644)
+    os.close(files.open_private(old))
+    assert old.read_bytes() == b"" and stat.S_IMODE(old.stat().st_mode) == 0o600
+    old.write_bytes(b"old")
+    fd = files.open_private(old, truncate=False)
+    os.write(fd, b"n")
+    os.close(fd)
+    assert old.read_bytes() == b"nld"
+
+
+def test_a_write_whose_source_fails_raises_the_sources_error_with_nothing_left(tmp_path):
+    """S11.9.6.6: no half-written file is left, and the source's own error comes through, even
+    when its temporary file is already gone."""
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+    from moolakata.keys import files
+
+    folder = tmp_path / "receipts"
+
+    def failing():
+        yield b"part"
+        for f in folder.iterdir():
+            f.unlink()
+        raise RuntimeError("the source failed")
+
+    public = X25519PrivateKey.generate().public_key()
+    with pytest.raises(RuntimeError, match="the source failed"):
+        files.write(folder / "r.mkr", failing(), public, "r")
+    assert list(folder.iterdir()) == []
