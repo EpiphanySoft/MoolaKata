@@ -223,3 +223,21 @@ Doubts:
 
 1. `..._holds_nothing` wraps the run in `contextlib.suppress(Problem)`, since today the refusal escapes `_run_statement`; once the bug above is fixed the suppress does nothing and the test still holds.
 2. A brokerage statement's held lines are the reader's (runs of spaces made one), so its test compares with `SCHWAB`'s lines with their spaces run together rather than as written.
+
+## Batch 37
+
+Files: `web/server/tests/test_import_routes.py`.
+
+Counts (37): killed 37, standing 0, queued 0, bug 0, still left 0.
+
+New test: `test_a_statement_of_several_accounts_offers_each_part_to_the_accounts_it_could_fill`, the whole result of `_hold_parts` for `COMBINED` uploaded to an account naming no institution: the 4821 part goes to the UMB checking ending in 4821 (its one candidate), its payroll line marked as already there; the 9030 part, matching no account, is offered every account that keeps statements and may be written, by name, never a cash account ending in 9030 (kills `_8`); it takes the whole's institution, as neither it nor the uploading account names one (`_32`); the job is done at 1.0; the whole is held under the uploading account and its person, by name, as read, with each part's parse, the first as its statement (`_88`), and no decisions yet. Batch 36's `test_a_part_of_no_lines_in_a_statement_naming_no_period_has_none` also asserts the held fields, file name and method.
+
+Tried locally first against a scratch copy (note 1): the same 37 killed.
+
+Stubbed at a boundary (note 6): as in batches 35 and 36, the `statement` fixture's `reading.Worker` subclass only records what it is asked; the real worker reads.
+
+Proof: `MojoKata/MoolaKata:46985880780` (notes item 10), killed 37, survived 0.
+
+Doubts:
+
+1. A part's institution is the first line in its own top eight naming a bank (`statements._institution`), so `COMBINED`'s 4821 part, read into an account naming no institution, is named `UMB Bank, n.a. Page 2 of 3` (its page header), not the whole's `UMB Bank, n.a.`; `_hold_parts` takes the whole's only when the part names none. Its layout would then be learned under that page-header key (S1.3.3.4) and not found again for the next statement. The test steers around it (the 4821 part goes to an account naming UMB Bank); whether a part should take the whole's institution first, or the page header be read as no institution, is the owner's (not a survivor's, so not queued as a bug).
