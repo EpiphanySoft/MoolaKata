@@ -95,6 +95,79 @@ def test_a_bad_key_or_address_is_refused_at_the_field_in_its_own_words():
     )
 
 
+def _many_addresses(n: int) -> str:
+    """`n` distinct, valid addresses, one a line, made by encoding rather than derived: deriving
+    a thousand from a key takes seconds, and the cap counts entries whatever made them."""
+    return "\n".join(keys.segwit_encode(0, i.to_bytes(20, "big")) for i in range(n))
+
+
+@pytest.mark.parametrize(
+    ("text", "gap", "field", "code", "message"),
+    [
+        (
+            lambda: "x" * 200_001,
+            20,
+            "walletKeys",
+            "too-long",
+            "At most 200,000 characters of keys and addresses.",
+        ),
+        (
+            lambda: SEED,
+            20,
+            "walletKeys",
+            "secret-refused",
+            "That looks like a seed phrase. MoolaKata never accepts one, and nothing was saved: "
+            "enter an extended public key (xpub, ypub or zpub), a public descriptor or addresses "
+            "instead.",
+        ),
+        (
+            lambda: _many_addresses(1001),
+            20,
+            "walletKeys",
+            "too-many",
+            "At most 1,000 keys and addresses a wallet.",
+        ),
+        (
+            lambda: ZPUB,
+            0,
+            "gapLimit",
+            "gap-invalid",
+            "From 1 to 200 unused addresses: 20 is usual.",
+        ),
+        (
+            lambda: ZPUB,
+            201,
+            "gapLimit",
+            "gap-invalid",
+            "From 1 to 200 unused addresses: 20 is usual.",
+        ),
+    ],
+    ids=["too-long", "secret", "too-many", "gap-0", "gap-201"],
+)
+def test_a_wallets_form_is_refused_at_its_field_in_its_own_words(text, gap, field, code, message):
+    """S1.6.1, S1.6.3: each refusal is shown at the field that holds the problem (R3.7), in
+    words the user reads; a secret's names what it looked like, never the text itself."""
+    from moolakata.errors import Problem
+    from moolakata.ui import wallets
+
+    with pytest.raises(Problem) as e:
+        wallets.checked(text(), gap)
+    err = e.value.errors[0]
+    assert (err.field, err.code, err.message) == (field, code, message)
+
+
+def test_a_wallets_form_takes_each_bound_itself():
+    """S1.6.1: 200,000 characters, 1,000 keys and addresses, and a gap limit of 1 or 200 are
+    all taken; only past them is refused."""
+    from moolakata.ui import wallets
+
+    padded = ZPUB + " " * (wallets.MAX_TEXT - len(ZPUB))
+    assert len(padded) == wallets.MAX_TEXT
+    assert [e.value for e in wallets.checked(padded, 20)] == [ZPUB]
+    assert len(wallets.checked(_many_addresses(wallets.MAX_ENTRIES), 20)) == wallets.MAX_ENTRIES
+    assert len(wallets.checked(ZPUB, 1)) == len(wallets.checked(ZPUB, 200)) == 1
+
+
 def test_public_data_is_not_mistaken_for_a_secret():
     assert keys.secret_kind(ZPUB) is None
     assert (
