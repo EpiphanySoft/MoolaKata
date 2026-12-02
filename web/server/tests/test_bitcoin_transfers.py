@@ -123,3 +123,64 @@ def test_a_new_date_never_changes_a_pair_proposed_or_confirmed(server):
         assert btcmatch.propose(s, me) == 0
         matches = s.scalars(select(TransferMatch).where(TransferMatch.ownerId == me)).all()
         assert [(m.id, m.state) for m in matches] == [(pair["id"], "confirmed")]
+
+
+def test_a_pair_turned_down_frees_both_sides_to_pair_with_another(server):
+    """Turned down, a pair is never proposed again, but its sides may still pair otherwise
+    (S1.7.1): coins sent to an exchange pair with its next line of the same amount."""
+    _, me, hot, cold = _two_wallets(server)
+    with server.db.tx(unscoped="test: a wallet read, an exchange's lines") as s:
+        sync.record(s, hot, [SENT])
+        sync.record(s, cold, [GOT, sources.Tx("b" * 64, T1 + dt.timedelta(days=1), 10_000_000, 0)])
+        _side(s, hot, "btc:" + "a" * 64).fitId = None  # the exchange's side: none on the chain
+        assert btcmatch.propose(s, me) == 1
+        [first] = s.scalars(select(TransferMatch).where(TransferMatch.ownerId == me)).all()
+        assert first.inId == _side(s, cold, "btc:" + "a" * 64).id, "the nearer day first"
+        btcmatch.reject(s, first)
+        assert btcmatch.propose(s, me) == 1
+        [then] = btcmatch.pending(s, me)
+        assert (then.outId, then.inId) == (first.outId, _side(s, cold, "btc:" + "b" * 64).id)
+
+
+def test_an_owners_sides_taken_are_those_of_their_own_live_pairs_not_turned_down(server):
+    """A side in a pair proposed or confirmed is taken; one in a pair turned down or deleted, or
+    in another owner's pair, isn't."""
+    _, me, hot, cold = _two_wallets(server)
+    _, bob, bobs_hot, bobs_cold = _two_wallets(server, "bob")
+    sent = {c: sources.Tx(c * 64, T1, -(10_000_000 + 1_000), 1_000) for c in "abcd"}
+    got = {c: sources.Tx(c * 64, T1, 10_000_000, 0) for c in "abcd"}
+    with server.db.tx(unscoped="test: each wallet read") as s:
+        sync.record(s, hot, [sent[c] for c in "abcd"])
+        sync.record(s, cold, [got[c] for c in "abcd"])
+        sync.record(s, bobs_hot, [sent["a"]])
+        sync.record(s, bobs_cold, [got["a"]])
+        assert btcmatch.propose(s, me) == 4 and btcmatch.propose(s, bob) == 1
+        pairs = {
+            s.get(Transaction, m.outId).fitId[4:5]: m
+            for m in s.scalars(select(TransferMatch).where(TransferMatch.ownerId == me))
+        }
+        btcmatch.confirm(s, me, pairs["b"])
+        btcmatch.reject(s, pairs["c"])
+        pairs["d"].mark_deleted(me)
+        s.flush()
+        assert btcmatch._taken(s, me) == {pairs[c].outId for c in "ab"} | {
+            pairs[c].inId for c in "ab"
+        }
+
+
+def test_a_rows_transaction_on_the_chain_is_its_txid_and_none_for_any_other_line(server):
+    """A wallet's row records its transaction as `btc:<txid>`; a fee's rows (`btcfee:`), an
+    import's line and a typed one have none."""
+    _, _, hot, _ = _two_wallets(server)
+    with server.db.tx(unscoped="test: a wallet read") as s:
+        sync.record(s, hot, [SENT])
+        rows = s.scalars(select(Transaction).where(Transaction.accountId == hot)).all()
+        assert {t.fitId: btcmatch._chain(t) for t in rows} == {
+            "btc:" + "a" * 64: "a" * 64,
+            "btcfee:" + "a" * 64: None,
+            "btcfeecash:" + "a" * 64: None,
+        }
+        side = _side(s, hot, "btc:" + "a" * 64)
+        for fit in ("FIT-20260302-1", None):
+            side.fitId = fit
+            assert btcmatch._chain(side) is None, fit

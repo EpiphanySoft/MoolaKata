@@ -9,11 +9,11 @@ from decimal import Decimal as D
 
 import pytest
 from conftest import make_user, sign_in
-from edits import remove, saved, wallet
+from edits import edit, remove, saved, wallet
 from sqlalchemy import select
 from test_accounts import new_account
 
-from moolakata import settings
+from moolakata import clock, settings
 from moolakata.bitcoin import sources, sync
 from moolakata.prices import refresh
 from moolakata.store.entities.accounts import Account, Instrument, Transaction
@@ -199,6 +199,69 @@ def test_a_changed_node_certificate_is_kept_for_an_admin_and_reported(server, ja
         sync.sync_all(server)
     with server.db.read(unscoped="test") as s:
         assert settings.get(s, "bitcoinNodeCertOffered") == sha
+
+
+class Asked:
+    """An explorer that finds nothing, keeping the addresses each read asked for; `fails`
+    raises for a read that asks for one of its addresses, or, as `None`, for every read."""
+
+    def __init__(
+        self, fails: frozenset[str] | set[str] | None = frozenset(), error=None, then=None
+    ):
+        self.asked: list[list[str]] = []
+        self.fails, self.error, self.then = fails, error, then
+
+    def history(self, addresses):
+        self.asked.append(sorted(addresses))
+        if self.fails is None or self.fails & set(addresses):
+            if self.then is not None:
+                self.then()
+            raise self.error
+        return []
+
+
+def test_the_hourly_read_reads_each_live_open_wallet_and_nothing_else(server, jane, monkeypatch):
+    """Every wallet is read hourly (S1.6.2), but not one deleted or closed, and no account of
+    another type."""
+    _wallet(jane, LONE)
+    gone = _wallet(jane, FIRST)
+    record = jane.get(f"/ui/api/accounts/{gone}").json()
+    assert remove(jane, "Acct", record, confirm=True).status_code == 200
+    closed = _wallet(jane, gap=1)
+    path = f"/ui/api/accounts/{closed}"
+    assert edit(jane, "Acct", path, closedOn=clock.today().isoformat()).status_code == 200
+    new_account(jane)  # a checking account
+    src = Asked()
+    monkeypatch.setattr(sync, "source", lambda srv, s: src)
+    assert sync.sync_all(server) is None
+    assert src.asked == [[LONE]]
+
+
+def test_one_wallets_failure_is_reported_once_the_others_are_read(server, jane, monkeypatch):
+    """One wallet's failure is its own: the others are still read, and the hourly task then
+    fails in words that send an admin to the server's log (S1.6.2.5)."""
+    _wallet(jane, LONE)
+    _wallet(jane, FIRST)
+    src = Asked({LONE}, RuntimeError("the explorer answered nonsense"))
+    monkeypatch.setattr(sync, "source", lambda srv, s: src)
+    with pytest.raises(sources.SourceError) as e:
+        sync.sync_all(server)
+    assert str(e.value) == "a wallet couldn't be read; the server's log says why"
+    assert sorted(src.asked) == [[LONE], [FIRST]]
+
+
+def test_a_failure_before_the_server_stops_is_still_reported(server, jane, monkeypatch):
+    """The server stopping ends the hourly read, but a wallet that failed before it is still
+    reported."""
+    _wallet(jane, LONE)
+    _wallet(jane, FIRST)
+    stop = threading.Event()
+    src = Asked(None, sources.SourceError("the explorer couldn't be reached"), stop.set)
+    monkeypatch.setattr(sync, "source", lambda srv, s: src)
+    with pytest.raises(sources.SourceError) as e:
+        sync.sync_all(server, types.SimpleNamespace(stop=stop))
+    assert str(e.value) == "the explorer couldn't be reached"
+    assert len(src.asked) == 1, "the second wallet isn't read once the server stops"
 
 
 def test_a_fee_valued_later_moves_its_own_wallets_cash_only(server, jane):
