@@ -1519,3 +1519,39 @@ def test_only_an_admin_changes_or_removes_a_source(server):
     for r in (change(bob, "Src", src, enabled=True), remove(bob, "Src", src)):
         assert r.status_code == 403
         assert _refusals(r) == only
+
+
+def test_a_source_added_that_needs_no_key_is_reached_once_saved(server):
+    """S13.5, S4.2.3: a source that needs no key is on as soon as it is added, so the guard
+    lets the server reach its hosts from that save on."""
+    admin = sign_in(server, "admin", ADMIN_PW)
+    with pytest.raises(Exception, match="not a host"):
+        server.guard.check("api.exchange.coinbase.com", 443)
+    assert make(admin, "Src", name="coinbase").json()["enabled"] is True
+    server.guard.check("api.exchange.coinbase.com", 443)
+
+
+def test_a_source_moolakata_no_longer_ships_or_one_removed_is_not_found_to_change(server):
+    """S4.2.3: only a live source MoolaKata ships can be changed; a row left by a source no
+    longer shipped, or one removed, is not found."""
+    with server.db.tx(unscoped="test") as s:
+        r = Rows(s)
+        gone = r.source("retired-test", {"equity": 1})
+        removed = r.source("coinbase", {"crypto": 1}, deleted=True)
+        ids_ = [gone.id, removed.id]
+    admin = sign_in(server, "admin", ADMIN_PW)
+    for src_id in ids_:
+        r = change(admin, "Src", {"id": src_id, "version": 1}, enabled=False)
+        assert r.status_code == 404
+        assert _refusals(r) == [(None, "not-found", "Not found")]
+
+
+def test_turning_a_source_off_keeps_its_places(server):
+    """S4.2.3: a change names only what it changes; a source turned off keeps its place in
+    each class's order of preference."""
+    with server.db.tx(unscoped="test") as s:
+        src = Rows(s).source("coinbase", {"crypto": 3})
+    admin = sign_in(server, "admin", ADMIN_PW)
+    row = [x for x in admin.get("/ui/api/price-sources").json()["sources"] if x["id"] == src.id]
+    off = saved(change(admin, "Src", row[0], enabled=False))
+    assert (off["enabled"], off["preference"]) == (False, {"crypto": 3})
