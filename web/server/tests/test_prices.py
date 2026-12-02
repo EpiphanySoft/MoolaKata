@@ -1,3 +1,4 @@
+import dataclasses
 import datetime as dt
 import json
 from decimal import Decimal as D
@@ -1244,6 +1245,104 @@ def test_settings_prices_names_only_the_unknown_symbols_in_accounts_the_admin_se
         1,
     ), "SOLDX, held nowhere, still counted"
     assert seen("ann") == (["SPY"], 8)
+
+
+def test_settings_prices_neither_names_nor_counts_a_deleted_instrument(server, monday):
+    """S4.2.2, S4.2.3: a deleted instrument is priced for no one, so it is no symbol no source
+    knows, its miss recorded or not."""
+    with server.db.tx(unscoped="test") as s:
+        r = Rows(s)
+        acct = r.account()
+        for i in (r.inst("LIVEX"), r.inst("GONEX", deleted=True)):
+            r.txn(acct, i, _d(10, 1))
+            i.priceMissedAt = MONDAY
+    view = sign_in(server, "admin", ADMIN_PW).get("/ui/api/price-sources").json()
+    assert ([u["symbol"] for u in view["unknown"]], view["unknownElsewhere"]) == (["LIVEX"], 0)
+
+
+def test_settings_prices_lists_each_source_in_the_order_it_was_added_with_its_key_and_last_run(
+    server, monday
+):
+    """S4.2.3: each source with its order of preference, its key (set, with when and by whom;
+    one no one is recorded as setting names no one), its last run and its last error, in the
+    order the sources were added, whatever order their rows were written in."""
+    from moolakata.store.repos import secrets as secret_repo
+
+    def at(t):
+        return t.isoformat().replace("+00:00", "Z")
+
+    day = dt.timedelta(days=1)
+    with server.db.tx(unscoped="test") as s:
+        r = Rows(s)
+        idle = r.source("idle-test", enabled=False, createdAt=MONDAY)
+        recorder = r.source("recorder-test", {"equity": 2, "etf": 1}, createdAt=MONDAY - 3 * day,
+                            lastRunAt=MONDAY, lastOkAt=MONDAY - day,
+                            lastError="Recorder answered HTTP 500")  # fmt: skip
+        keyed = r.source("keyed-test", createdAt=MONDAY - 2 * day)
+        tiingo = r.source("tiingo", createdAt=MONDAY - 4 * day)
+        for src, by in ((keyed, r.owner), (tiingo, None)):
+            secret_repo.put(s, server.keys.secrets, "PriceSource", src.id, "apiKey", "k", by)
+    view = sign_in(server, "admin", ADMIN_PW).get("/ui/api/price-sources").json()
+    fields = ("id", "enabled", "preference", "key", "lastRunAt", "lastOkAt", "lastError")
+    shown = [{k: row[k] for k in fields} for row in view["sources"]]
+    never = {"lastRunAt": None, "lastOkAt": None, "lastError": None}
+    assert shown == [
+        {"id": tiingo.id, "enabled": True, "preference": {},
+         "key": {"setAt": at(MONDAY), "setBy": None}, **never},
+        {"id": recorder.id, "enabled": True, "preference": {"equity": 2, "etf": 1}, "key": None,
+         "lastRunAt": at(MONDAY), "lastOkAt": at(MONDAY - day),
+         "lastError": "Recorder answered HTTP 500"},
+        {"id": keyed.id, "enabled": True, "preference": {},
+         "key": {"setAt": at(MONDAY), "setBy": "Ada Admin"}, **never},
+        {"id": idle.id, "enabled": False, "preference": {}, "key": None, **never},
+    ]  # fmt: skip
+
+
+def test_a_dev_server_offers_its_dev_only_sources_to_add(server, monkeypatch):
+    """S4.2.3, S17.7: Add a source picks from every source MoolaKata ships; the dev stub and
+    any other dev-only source are offered on a dev server alone."""
+    admin = sign_in(server, "admin", ADMIN_PW)
+
+    def offered():
+        return {k["name"] for k in admin.get("/ui/api/price-sources").json()["available"]}
+
+    assert not {"stub", "dev-hosted-test"} & offered()
+    monkeypatch.setattr(server, "config", dataclasses.replace(server.config, dev=True))
+    assert {"stub", "dev-hosted-test"} <= offered()
+
+
+def test_the_guard_reaches_what_the_server_uses_and_exempts_a_named_host_for_its_client_alone(
+    server, monkeypatch
+):
+    """S13.5, S11.2: the enabled sources' hosts (a dev-only one's on a dev server alone), the
+    SMTP server, linked servers and this server's own link and connector addresses may be
+    reached. The SMTP host, named by an admin, is exempt for the mail client; a linked server's
+    address came from the other server, so it is exempt only between dev servers."""
+    from moolakata import settings
+    from moolakata.store.entities.links import Link
+    from moolakata.ui.prices import apply_egress
+
+    with server.db.tx(unscoped="test") as s:
+        r = Rows(s)
+        for name in ("keyed-test", "dev-hosted-test", "idle-test"):
+            r.source(name)
+        r.add(Link(id=ids.new_id("Link"), state="active", role="inviter",
+                   address="https://peer.test:37375"))  # fmt: skip
+        settings.put(s, "smtpHost", "smtp.home.lan", None)
+        settings.put(s, "linkAddress", "https://link.test", None)
+        settings.put(s, "connectorAddress", "https://money.lan:37373", None)
+    reached = {"keyed.test", "smtp.home.lan", "peer.test", "link.test", "money.lan"}
+    apply_egress(server)
+    assert server.guard.snapshot() == (
+        reached,
+        {"smtp": {"smtp.home.lan"}, "bitcoin": set(), "link": set()},
+    )
+    monkeypatch.setattr(server, "config", dataclasses.replace(server.config, dev=True))
+    apply_egress(server)
+    assert server.guard.snapshot() == (
+        reached | {"dev.test"},
+        {"smtp": {"smtp.home.lan"}, "bitcoin": set(), "link": {"peer.test"}},
+    )
 
 
 def test_a_source_whose_limits_would_hold_the_refresh_long_is_set_aside_till_a_later_run(
