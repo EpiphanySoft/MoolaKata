@@ -895,3 +895,82 @@ Doubts:
   deletions' moments are told apart. Local tries used a scratch copy of the package (with
   `web/VERSION`, `web/ui` and `docs` linked), deleted after: 33 killed, the 7 others survived.
 - Merged main's 53667d31 first (notes item 8), a signed merge commit.
+
+## Batch 18
+
+Files: `web/server/tests/test_wallets.py`, `web/server/tests/test_bitcoin_transfers.py` (the
+batch 17 follow-up's test only).
+
+Counts (34): killed 23, standing 0, queued 11, bug 0, still left 0.
+
+Killed: `x_replace__mutmut_1`, `_19`, `_21` (keys taken out in one save are deleted at that
+save's one moment: with a moment per key, two keys taken out together differ), `_18` (deleted
+by the one who saved); `x_extend__mutmut_17` (an address typed in a later save, which the
+wallet's key already watches, adds no second row); `_51` (S1.6.1: a ypub's and an xpub's
+addresses are wrapped segwit and legacy, the published BIP49 and BIP44 ones); `_72`, `_75` (a
+zpub, a ypub and an xpub in one wallet each watch their own 40 addresses: a key never reads
+another key's rows as its own); `_61` (an address used in another of the owner's wallets never
+moves this wallet's gap); `_37`, `_38`, `_113`–`_115` (`extend` returns how many it added: 0
+with nothing new, 2 past a used receive 1, a typed address 1 then 0);
+`x__wallet_account__mutmut_5`, `_9` (S10.4: one who reads a wallet shared at Read sees it but
+can't sync it: 403 `share-read-only`, "You can read this account but not change it.");
+`_13`, `_14`, `_18`–`_22` (a non-wallet's wallet read or sync is refused, 422 `not-a-wallet`,
+"Only a self-custody wallet holds keys and addresses.", at no field).
+
+Queued:
+
+- `moolakata.bitcoin.wallet.x_addresses_of__mutmut_3`: equivalent: no caller reads the rows'
+  order: the wallet view regroups them by key and chain (each still in index order), the scan
+  asks the source about the set of addresses, and `link_keys` makes a dict by address. remove:
+  the `order_by` could go, or be marked.
+- `moolakata.bitcoin.wallet.x_addresses_of__mutmut_4`: equivalent: as `_3` (by key then index:
+  each chain still in index order).
+- `moolakata.bitcoin.wallet.x_addresses_of__mutmut_6`: equivalent: as `_3`.
+- `moolakata.bitcoin.wallet.x_addresses_of__mutmut_7`: equivalent: as `_4`.
+- `moolakata.bitcoin.wallet.x_extend__mutmut_11`: remove: a typed address's `have` count
+  restates `k.value not in taken`: its one row holds its own value in its own account, so any
+  row it has is in `taken`. The count query could go.
+- `moolakata.bitcoin.wallet.x_extend__mutmut_13`: remove: as `_11` (`WHERE NULL` counts 0).
+- `moolakata.bitcoin.wallet.x_extend__mutmut_15`: remove: as `_11`.
+- `moolakata.bitcoin.wallet.x_extend__mutmut_70`: equivalent: `mine` only spares deriving again
+  (a key's row at an index always holds the address derived there); `WHERE NULL AND …` makes it
+  empty, so every address is derived, the same ones.
+- `moolakata.bitcoin.wallet.x_extend__mutmut_71`: equivalent: as `_70`.
+- `moolakata.bitcoin.wallet.x_extend__mutmut_85`: equivalent: as `_70` (`mine.get(None)` is
+  never there, so each address is derived).
+- `moolakata.bitcoin.wallet.x_extend__mutmut_93`: equivalent: within one call a key never
+  derives one address twice (distinct chains and indexes), and the next call reads `taken`
+  again from the rows, so the `taken.add` changes nothing. remove: it could go.
+
+Batch 17 follow-up (`confirm` and `acquiredMissing`): a bug. `transfers.confirm` builds the
+receiving account's lots without `acquiredMissing`, so a lot whose day bought was missing
+(shares moved in with no lots, then moved on in a pair) is stored with its stand-in day (the
+day it first arrived) as if known; `_lots_of` then gives it as a typed lot, where it should give
+none (S2.2: what is known of a lot goes with it wherever it goes; S1.7.1: a pair confirmed
+arrives with the lots it left with). The replayed figures are right (`_carried_in` replays the
+source, whose `moved` lots keep the mark); the stored rows, and what reads them (the transfer's
+lots as an edit reads them, a date edit's "a lot whose day bought is missing follows the day",
+the source deleted), are not. Test:
+`test_bitcoin_transfers.py::test_a_lot_moved_on_whose_day_bought_is_missing_arrives_still_missing_it`,
+`xfail(strict=True)`. bug: `confirm` drops `acquiredMissing` from the lots it stores
+(`acquiredMissing=lot.acquiredMissing` would carry it).
+
+Proof: `dongryphon/MoolaKata:46914999589`, killed 23, survived 11 (the eleven queued). The run took
+about an hour: one mutate job (9 changes) ran some 40 minutes.
+
+Doubts:
+
+- `x_replace__mutmut_1`, `_19`, `_21` are killed by "every key one save takes out shares the
+  save's one moment", asserted with the real clock (the moment per key differs by microseconds;
+  three local tries all killed). Under a fixed clock they would be equivalent. The owner may
+  prefer the one-moment rule not be pinned; then they are `equivalent:`.
+- `test_extend_returns_how_many_addresses_it_added` calls `wallet.extend` directly, with a typed
+  key's `WalletKey` row made in the session as `replace` makes it and a receive address's `used`
+  set as a sync's read sets it (no stand-ins). Its caller `sync_account` reads the count only as
+  nonzero; remove: the count could be a yes/no (notes item 3).
+- A possible issue beyond this batch, not tried: `_txn_current`'s `transferLots` for a confirmed
+  pair's receipt (known days) is the stored lots, while the transaction as read shows
+  `transferLots: null`; if an edit's `sent` compares a body carrying null against that, an edit
+  of such a receipt might rewrite its carried lots. Worth a look by whoever takes the bug.
+- Local tries used a scratch copy of the package (with `web/VERSION`, `docs` and `web/ui`
+  linked), deleted after: 23 killed, the 11 queued survived.
