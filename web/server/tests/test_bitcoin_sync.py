@@ -16,7 +16,7 @@ from test_accounts import new_account
 from moolakata import settings
 from moolakata.bitcoin import sources, sync
 from moolakata.prices import refresh
-from moolakata.store.entities.accounts import Account, Transaction
+from moolakata.store.entities.accounts import Account, Instrument, Transaction
 from moolakata.store.entities.prices import Price, TypedPrice
 from moolakata.store.repos import ledger as repo
 from moolakata.store.repos import secrets as secret_repo
@@ -428,3 +428,77 @@ def test_a_waiting_fee_deleted_is_left_as_it_is(server, jane):
         s.flush()
         assert sync.revalue_fees(s, w) == 0
     assert _fees(server, w) == {T1.date(): (D(0), None, D(0))}
+
+
+def test_a_read_records_each_transfer_whole(server, jane):
+    """S1.6.2.6: coins received are a transfer in, coins sent a transfer out taken from the lots
+    by the wallet's own lot method; each at 0, its sats the quantity of bitcoin, named for the
+    register, its txid in the memo with the fee its wallet paid. In a coinjoin the fee is the
+    wallet's share, and a send of nothing but that share is the network fee alone."""
+    w = new_account(jane, name="Hot wallet", type="crypto-wallet", lotMethod="hifo")["id"]
+    got, sent, mixed = "a" * 64, "b" * 64, "c" * 64
+    with server.db.tx(unscoped="test: the first read, before bitcoin is known") as s:
+        sync.record(
+            s,
+            w,
+            [
+                sources.Tx(got, T1, 50_000_000, 300),  # the sender paid the fee
+                sources.Tx(sent, T1, -(10_000_000 + 12_000), 12_000),
+                # Others' inputs paid most of the coinjoin's fee; this wallet put in 1,500 net.
+                sources.Tx(mixed, T1, -1_500, 12_000),
+            ],
+        )
+    with server.db.read(unscoped="test") as s:
+        rows = s.scalars(
+            select(Transaction).where(Transaction.accountId == w, Transaction.fitId.like("btc:%"))
+        ).all()
+        (btc,) = {t.instrumentId for t in rows}
+        coin = s.get(Instrument, btc)
+        assert (coin.symbol, coin.name, coin.instrumentClass) == ("BTC", "Bitcoin", "crypto")
+        fields = ("date", "kind", "amount", "payee", "memo", "instrumentId", "quantity",
+                  "lotMethod", "confirmedAt")  # fmt: skip
+        recorded = {t.fitId: tuple(getattr(t, f) for f in fields) for t in rows}
+    day = T1.date()
+    assert recorded == {
+        f"btc:{got}": (day, "transfer-in", D(0), "Received bitcoin", f"txid {got}",
+                       btc, D("0.5"), None, T1),
+        f"btc:{sent}": (day, "transfer-out", D(0), "Sent bitcoin",
+                        f"txid {sent} · network fee 12,000 sats", btc, D("0.1"), "hifo", T1),
+        f"btc:{mixed}": (day, "transfer-out", D(0), "Network fee",
+                         f"txid {mixed} · network fee 1,500 sats (this wallet's share)",
+                         btc, D(0), "hifo", T1),
+    }  # fmt: skip
+
+
+def test_a_transaction_is_recorded_six_deep_whatever_the_others_depth(server, jane):
+    """S1.6.2.6: a transaction is recorded once 6 blocks deep (one of unknown depth taken as
+    deep enough); one not yet deep enough waits without holding back the others, and as block
+    times aren't in order, one dated earlier may be the shallower."""
+    w = new_account(jane, name="Hot wallet", type="crypto-wallet")["id"]
+
+    def tx(c: str, hours: int, depth: int | None) -> sources.Tx:
+        t = sources.Tx(c * 64, T1 + dt.timedelta(hours=hours), 10_000, 0)
+        t.confirmations = depth
+        return t
+
+    with server.db.tx(unscoped="test: a read") as s:
+        assert sync.record(s, w, [tx("a", 0, 5), tx("b", 1, 6), tx("c", 2, None)]) == 2
+        fits = set(s.scalars(select(Transaction.fitId).where(Transaction.accountId == w)))
+    assert fits == {"btc:" + "b" * 64, "btc:" + "c" * 64}
+
+
+def test_each_read_values_the_fees_that_waited(server, jane):
+    """A fee recorded before bitcoin had a price is valued by the first read once it has one
+    (S8.19), the same transaction read again."""
+    refresh.install()  # stored closes value the fee, as the running server reads them
+    w = new_account(jane, name="Hot wallet", type="crypto-wallet")["id"]
+    paid = sources.Tx("f" * 64, T1, -11_000, 1_000)
+    with server.db.tx(unscoped="test: a read, before a price") as s:
+        sync.record(s, w, [paid])
+    assert _fees(server, w) == {T1.date(): (D(0), None, D(0))}
+    with server.db.tx(unscoped="test: a price, and the next read") as s:
+        btc = repo.instrument(s, "BTC", "Bitcoin", "crypto")
+        s.add(Price(instrumentId=btc.id, date=T1.date(), close=D("100000"), source="test"))
+        s.flush()
+        assert sync.record(s, w, [paid]) == 0
+    assert _fees(server, w) == {T1.date(): (D("1.00"), D("100000"), D("-1.00"))}
