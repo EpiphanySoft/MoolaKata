@@ -646,6 +646,74 @@ def test_a_file_posts_parts_are_read_through_their_transfer_encoding():
     assert got == (OFX, meta)
 
 
+def _posting(server, owner: str):
+    """A Connection as `files.post` reads it (its owner and label) and the owner's account the
+    file is for: the route has already matched the two, so no pairing is needed here."""
+    c = Connection(id=ids.new_id("Conn"), ownerId=owner, connectorId="Cntr_x", driver="schwab",
+                   label="Jane's Schwab login", state="new")  # fmt: skip
+    with server.db.read(unscoped="test") as s:
+        a = s.get(Account, account(server, owner))
+    return c, a
+
+
+def test_a_file_posts_refusals_say_the_size_the_hash_and_the_readers_words(server):
+    """Protocol §7, S18.8: a file is held to Settings › Imports' size (S16.8), a file of exactly
+    that size taken, and the refusal names the size in whole MB; a meta's hash that isn't the
+    file's, and a file the reader can't make out, are refused in words the connector shows."""
+    from moolakata.connector import files
+
+    jane = make_user(server, "jane").id
+    c, a = _posting(server, jane)
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "importMaxMb", 1, None)
+    limit = 1024 * 1024
+    exact = OFX + b" " * (limit - len(OFX))
+    assert files.post(server, c, a, exact, {})["imported"]["added"] == 2
+    broken = OFX.replace(b"<TRNAMT>-42.37", b"<TRNAMT>lots")
+    for data, meta, code, words in (
+        (exact + b" ", {}, "too-large", "Files are up to 1 MB."),
+        (OFX, {"sha256": "0" * 64}, "file-refused",
+         "The file's hash isn't the one its meta names."),
+        (broken, {}, "file-refused",
+         "This is not an OFX or QFX file MoolaKata can read (InvalidOperation)."),
+    ):  # fmt: skip
+        with pytest.raises(files.Refused) as e:
+            files.post(server, c, a, data, meta)
+        assert (e.value.code, e.value.message) == (code, words)
+
+
+def test_a_posted_files_import_is_named_recorded_and_told_to_its_owner(server, monkeypatch):
+    """S18.8, S12.6: a posted file keeps its name to 200 characters, imported or kept as a
+    statement (S1.3.3.6); Activity records an import with what it added and matched, by the
+    Connection, and only the owner's streams are told the account changed."""
+    from moolakata.connector import files
+
+    jane = make_user(server, "jane").id
+    c, a = _posting(server, jane)
+    told = []
+    monkeypatch.setattr(server.events, "publish", lambda *args, **kw: told.append((args, kw)))
+    files.post(server, c, a, OFX, {"fileName": "n" * 201})
+    assert told == [(("import", {"accountId": a.id}), {"users": [jane]})]
+    with server.db.read(unscoped="test") as s:
+        (imp,) = s.query(Import).filter_by(accountId=a.id).all()
+    assert imp.fileName == "n" * 200
+    pdf = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+    assert files.post(server, c, a, pdf, {"fileName": "s" * 201})["kept"] is True
+    with server.db.read(unscoped="test") as s:
+        (kept,) = s.query(Import).filter_by(accountId=a.id, format="kept").all()
+    assert kept.fileName == "s" * 200
+    acts = {r.kind: r for r in activity_rows(server) if r.via}
+    assert sorted(acts) == ["import.import", "import.kept"]
+    act = acts["import.import"]
+    detail = json.loads(act.detail)
+    assert (act.ownerId, act.via) == (jane, "MoolaKata Connector, Jane's Schwab login")
+    assert {k: detail[k] for k in ("added", "matched", "connection")} == {
+        "added": 2,
+        "matched": 0,
+        "connection": "Jane's Schwab login",
+    }
+
+
 def test_a_posted_loan_file_leaves_out_and_keeps_rows_before_the_loan_starts(server, paired):
     """S18.8, S1.9.3: the connector's file goes through the same import, so a loan's row dated
     before the loan starts is left out, kept on the import with why, and alerted to its owner."""
