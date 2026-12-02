@@ -87,3 +87,39 @@ Doubts:
 1. `x_parse__mutmut_104` (`if first or True`) is killed by `test_a_line_whose_only_amount_runs_into_its_date_is_still_read`: the only way the line's amount isn't found after its date is an amount whose digits start inside a hyphenated date (`09-03.50` reads as Sep 3, 3.50, description `.50`). The test pins only that such a line is read and how; whether reading the date's own digits as the amount is right (or a bug, or a `shape:` to make impossible) is the owner's call.
 2. Out of this batch, seen while writing the card test: `AMOUNT` is case-sensitive for its `CR`/`DR` suffix, so `10.00 dr` or `2.00 cr` on a line is read as an unsigned amount (signed by its section or words), though `parse_amount` and `_explicit` take either case. No test pins it either way; for the coordinator to raise if it matters.
 3. Rows' `section` before any heading is pinned as `None` and `owedSide` as `False` (not `None`): `learn` treats `""` and `None` alike (`if r.section:`), so the section's value matters only as the record's field.
+
+## Batch 33
+
+Files: `web/server/tests/test_statements.py`, `web/server/tests/test_import_routes.py`.
+
+Counts (21): killed 13, standing 0, queued 7, bug 1, still left 0.
+
+Queued:
+
+- `moolakata.ui.imports.x_accepted__mutmut_13`: equivalent: a response header's name goes out in lower case whatever its case (Starlette's `init_headers` lowers every key), so `location` sends the same header; no output can differ.
+- `moolakata.ui.imports.x_accepted__mutmut_14`: equivalent: same (`LOCATION`).
+- `moolakata.ui.imports.x__hold__mutmut_3`: equivalent: unread text: an upload's key is opaque; every route finds it whole in `_held`, nothing reads its `Upl_` prefix, and it is no table's id (schema.md §3).
+- `moolakata.ui.imports.x__hold__mutmut_4`: equivalent: unread text: same prefix (`upl_`).
+- `moolakata.ui.imports.x__hold__mutmut_5`: equivalent: unread text: same prefix (`UPL_`).
+- `moolakata.ui.imports.x__hold__mutmut_6`: equivalent: unread text: the length of the key's random part (`token_urlsafe(None)` takes 32 bytes); nothing reads it, and a longer key is no easier to guess.
+- `moolakata.ui.imports.x__hold__mutmut_7`: equivalent: unread text: same (19 bytes).
+
+Bug:
+
+- `moolakata.importers.statements.x_learn__mutmut_36`: bug ([#718](https://github.com/MojoKata/MoolaKata/issues/718)): a kept line of 0.00 teaches its section money out (-1), turning a section learned or kept as money in (a deposits section with a 0.00 adjustment after its payroll is learned as money out); a line of nothing has no sign and teaches none. Test `test_a_kept_line_of_nothing_teaches_its_section_no_sign`, xfail(strict); it fails under the change too (`>= 0` makes the zero line +1, turning a fees section), so the change survives.
+
+Walk rule: `_hold`'s sweep keeps an upload at its exact expiry (`until < now`), as do `_held_for` and `apply_mapping`; the walk's rule is that every expiry counts from its instant on (`<=`), uploads too. `test_an_upload_is_swept_from_the_instant_it_expires` states it, xfail(strict, "walk: an expiry counts from its instant on"); the fix (the sweep and both lookups together) is the area PR's. `x__hold__mutmut_9` (`<=` in the sweep) makes that test pass, so the strict xfail catches it: counted killed. Once the area PR makes the sweep `<=`, the test passes and its mark goes.
+
+Tried locally first against a scratch copy (note 1): the same 13 killed, 8 survived.
+
+Proof: `MojoKata/MoolaKata:46933911612` (notes item 10), killed 13, survived 8 (the seven queued and the bug). The first proof, `EpiphanySoft/MoolaKata:46925840833`, failed in three stats jobs' setup (a runner's network reset); its rerun sat queued and was left.
+
+### Batch 32 follow-up
+
+Doubt 2 of batch 32 is a bug ([#717](https://github.com/MojoKata/MoolaKata/issues/717)): `AMOUNT` matches `CR`/`DR` only in capitals, while `parse_amount` and `_explicit` take either case on purpose (they upper-case the text), and S1.3.3.1 puts a line's own sign before its section's. So `10.00 dr` under a Deposits heading reads as +10.00 (section, 88) instead of -10.00 (its own sign, 92), and `2.00 cr` under Withdrawals as -2.00. Test `test_a_lines_cr_or_dr_signs_it_in_either_case` (`test_statements.py`), xfail(strict).
+
+Doubts:
+
+1. Reading CR/DR in either case (#717) also reads `10.00 Dr. Smith` as a debit; rare, since a line's amounts end it, but the fix may want the suffix at a line's end or before another amount only.
+2. The cap of fifty lines to ignore (`ignoring`) is not in S1.3.3.4; `test_at_most_the_fifty_newest_lines_to_ignore_are_kept` pins it as the code has it.
+3. The `_hold` tests call the helper directly with plain ids and a monkeypatched `IN_FLIGHT` (10 bytes) and `_held` (an empty dict), through `clock._fixed`; no route or world, as the rule is the helper's own.
