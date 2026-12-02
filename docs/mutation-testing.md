@@ -140,7 +140,8 @@ A round here:
    of their own, the records and the survivors and nothing else, merged before any lane
    starts.
 2. **The lanes**: each batch is proven by `web/dev.sh mutate run <its modules> --only-file
-   <the batch's names>`, a fresh map, and queues its questions in the relay's progress file.
+   <the batch's names>`, a fresh map, or on CI by the workflow's `changes` input (*The CI
+   baseline*), and queues its questions in the relay's progress file.
 3. **The walk**: one, once every lane is done.
 4. **The final round's pull requests**: groups of the coverage site's areas, a large area
    alone, each with its areas' lane tests and answers. Each lists the modules it makes stale
@@ -236,8 +237,9 @@ job (1000), whether to run modules whose settled run is current too (no), the jo
 (14 of the account's 20, leaving room for pull requests' checks), and the jobs to run, by name
 (every one; a name only runs an earlier run's job again, which the same tree's plan names the
 same, and a split job's part runs its whole job again), or instead the earlier runs whose unrun
-changes to run (`rest`). Such a run starts only on tooling whose latest trial on `main` passed
-(*The tools' own trial*, below).
+changes to run (`rest`), the commit whose lines written since to run (`changed`), or the
+changes to run, by mutmut's names (`changes`). A full, `rest` or `jobs` run starts only on
+tooling whose latest trial on `main` passed (*The tools' own trial*, below).
 
 1. **The test map** (6 jobs): the fast tests run once under coverage, each test's setup, call
    and teardown measured in a context named by its file (the skill's `mutation_testmap`
@@ -274,7 +276,12 @@ web/dev.sh mutate gather <run id>...    # gh run download; one record per area (
 outcomes, records its first run as `docs/hardening/mutation/baseline-<area>.json` (as `record
 --first` does) and its survivors as `docs/hardening/mutation/survivors/<area>.json`: one
 change a line, with its module, function, line and the lines it removed and added, in the
-module's order (`--no-record` writes them to `web/.dev/mutate-results/baseline/` instead). A
+module's order (`--no-record` writes them to `web/.dev/mutate-results/baseline/` instead).
+With or without it, the jobs' catchers (each caught change's first failing test) go into
+`docs/hardening/mutation/catchers/<area>.json`, which a later run reads to put first, in each
+change's session, the tests that caught other changes of its function (the skill's *The
+order*); a change whose tests run past the skill's cap (its default of 20 minutes; `mutation.toml` sets none of its own) counts
+not run, and a `rest` round gives it a job of its own, uncapped. A
 job stopped by its time limit exports its survivors' diffs from its mutants, since it never
 reached its summary; for runs exported before that, `gather` makes the missing diffs again
 from mutmut's own mutants of the checkout (no test runs: the same code and the same mutmut
@@ -299,7 +306,12 @@ first change (the memory limit, or a test failing on the tree too) is run again 
 the earlier one's, and records no area with a job that ran nothing. A fix's run between rounds takes the `changed` input instead: a
 commit, and `mutate plan --changed` makes the changed modules' mutants and keeps those on the
 lines written since it (every line a change takes away among them), in jobs of about 100
-changes by area (`ledger.c-1`, …) that run only those. A module no test file
+changes by area (`ledger.c-1`, …) that run only those. A lane's batch on CI takes the
+`changes` input: mutmut's names of the changes (`moolakata.taxes.books.x_expected__mutmut_278`,
+a function's as a glob, separated by spaces or commas), and the plan
+(`python -m moolakata.dev.mutate changes`) puts each module's in jobs of about 100 changes
+(`taxes.n-1`, …) that run only those, with that module's tests; a name of no module refuses the
+run. A module no test file
 reaches (one run only as a subprocess, where coverage doesn't follow) has nothing to run: its
 job says so, and `gather` names it for the round.
 
@@ -324,7 +336,8 @@ after merge, not on pull requests:
 
 1. **On a push to `main` that changes the tooling**: the workflow, `mutation.toml`, MoolaKata's
    entry (`dev/mutate.py`), or the skill's folder (`skills/mutation`) between the `agents`
-   submodule's old pin and its new one. A repin that changes only other skills runs none.
+   submodule's old pin and its new one. A repin that changes only other skills runs none, and
+   a fork's `main`, synced, runs none: the gate reads MojoKata/MoolaKata's trials alone.
 2. **By hand**: Run workflow with **trial** ticked, or `gh workflow run mutate.yml -R
    MojoKata/MoolaKata --ref main -f trial=true`. A trial takes no other input.
 
@@ -338,7 +351,9 @@ finished trial of its tooling (the newest run on `main` holding that artifact, a
 passed over) passed. Otherwise the `tooling` job fails before any other job starts, saying
 which trial to run, or that one is under way. The run's ref doesn't matter, only its tooling: a
 run on a fork's branch goes ahead when main's latest trial of the same tooling passed. A trial,
-and a `changed` run (a fix's few changes), are not gated.
+a `changed` run (a fix's few changes) and a `changes` run (a lane's batch) are not gated: a job
+or two, which broken tooling costs little, and the only way a branch that changes the tooling
+can try it on CI before it reaches `main`.
 Pull requests keep the **mutation preflight** (below) and the tools' own tests.
 
 ## Tests a run can't use
