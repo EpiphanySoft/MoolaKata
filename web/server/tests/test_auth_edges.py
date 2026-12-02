@@ -15,6 +15,7 @@ from moolakata import clock, ids, settings
 from moolakata.auth import passwords, sessions, signup
 from moolakata.auth import users as accounts
 from moolakata.auth.tokens import digest
+from moolakata.errors import Problem
 from moolakata.store.entities.users import SignupRequest, User, UserGroup
 
 PW = "a long user passphrase"
@@ -670,6 +671,22 @@ def test_sign_up_is_open_only_on_and_ready_and_names_its_domains_only_then(serve
         assert signup.open_to(s, dev=False) == (False, []), "no public URL"
         settings.put(s, "publicUrl", "https://mk.home.lan", None)
         assert signup.open_to(s, dev=False) == (True, ["shaw.family"])
+
+
+def test_a_sign_up_while_it_is_closed_is_refused_and_dev_mode_needs_no_mail(server):
+    """S10.1.4: a request while sign-up is closed is refused with the words the person sees;
+    in dev mode it is open without SMTP, so the request gets its domains."""
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "signupDomains", ["shaw.family"], None)
+        with pytest.raises(Problem) as closed:
+            signup.must_be_open(s, dev=True)
+        assert (closed.value.status, closed.value.code, closed.value.detail) == (
+            403,
+            "signup-off",
+            "Sign-up is not open on this server.",
+        )
+        settings.put(s, "signupEnabled", True, None)
+        assert signup.must_be_open(s, dev=True) == ["shaw.family"]
 
 
 def _request(s, email: str, status: str, confirm_by: dt.datetime, deleted=False):
