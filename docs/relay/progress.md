@@ -135,3 +135,18 @@ Doubts:
 - `qr_image`'s medium correction is pinned through the symbol's size (version 7 for a 107-character link, 212 pixels); a longer issuer or account would change the version, so the test builds its own link and asserts its length.
 - The qr_image equivalents restate segno's defaults (`border=4`, `dark="#000"`); the owner may prefer them kept as written (the docstring's "dark on white") rather than removed.
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 25 killed, the 9 queued survived, as the proof showed; the scratch copy is deleted.
+
+## Batch 7
+
+Files: `web/server/tests/test_twostep.py` (after batch 6's tests: `_entry` (the one activity entry of a kind, as actor, subject kind, subject id, owner, admins' flag) and four tests through the profile and sign-in routes: `test_a_wrong_code_while_turning_it_on_is_refused_at_the_code_with_the_words_shown`, `test_turning_it_on_keeps_the_seed_as_set_by_its_user_and_tells_the_admins_and_the_user`, `test_the_code_that_turned_it_on_is_not_taken_again_to_sign_in`, `test_new_recovery_codes_are_logged_about_their_user_as_their_own_doing`; an import of `Activity`). Nothing stubbed: the real mailer writes to the test server's mail folder.
+
+Counts (36): killed 36, standing 0, queued 0, bug 0, still left 0.
+
+Killed by the proof: every survivor of `confirm` (37, 38, 44-48: code-wrong's code and words, at the code; 55: the seed set by its user; 78: the step that turned it on is spent, so its code can't sign in in the same step; 86-90, 94-97, 100-102: the activity's actor, subject, owner and admins' flag; 107, 115-117: the email's words) and of `new_recovery_codes` (23-26, 30-36: the activity's kind, actor, subject and owner).
+
+Proof: EpiphanySoft/MoolaKata:46860995686, success: killed 36, survived 0. One job over all 36 changes, about an hour.
+
+Doubts:
+
+- The recovery-codes test pins the entry's actor, subject and owner only, not its admins' flag (left False by the code): no requirement says whether admins see new recovery codes, and no survivor asked.
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed), all 36 killed there too; the scratch copy is deleted.
