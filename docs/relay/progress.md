@@ -92,3 +92,34 @@ Doubts:
 2. x_status__mutmut_10, 20, 24, 31 are queued `equivalent:`; strictly a clock crossing midnight between `status` reading today and `prices` reading it could differ, which no fixed-clock test can show.
 3. prove.py's five-minute wait for a run to appear was too short with other lanes' runs queued (this one sat queued about that long); a longer wait would spare the next agent the retry.
 
+
+## Batch 34
+
+19 survivors in `moolakata/ui/prices.py` `_row` (6), `_view` (3) and `apply_egress` (10).
+
+Files: `web/server/tests/test_prices.py`: new tests `test_settings_prices_neither_names_nor_counts_a_deleted_instrument` (S4.2.2, S4.2.3), `test_settings_prices_lists_each_source_in_the_order_it_was_added_with_its_key_and_last_run` (S4.2.3; four sources written out of their `createdAt` order and out of name order, each row's id, enabled, preference, key, last run, last ok and last error; a key put with no setter shows `setBy` None), `test_a_dev_server_offers_its_dev_only_sources_to_add` (S4.2.3, S17.7; `server.config` replaced through monkeypatch with `dataclasses.replace`), `test_the_guard_reaches_what_the_server_uses_and_exempts_a_named_host_for_its_client_alone` (S13.5, S11.2; the guard's whole snapshot on a server and a dev server: enabled sources' hosts, a dev-only one's on dev alone, SMTP, a Link row's address, the own link and connector addresses; `smtp` exempt for mail, `link` only on dev); `import dataclasses`. Rows written straight through the file's `Rows` and `secret_repo.put`; no stubs.
+
+Counts: killed 13, standing 0, queued 6, bug 0, still left 0 (19).
+
+Killed: x__row__mutmut_31, 36, 37, 38; x__view__mutmut_3, 13, 34; x_apply_egress__mutmut_34, 37, 38, 41, 42, 43.
+
+Also queued for killed ones (note 3):
+
+- x__row__mutmut_31: `shape:` a PriceSource key's `setById` is always the saving admin (`ui/prices.py` puts `c.id`) and users are never deleted (S10), so `by` is never None through the API; killed by a key put with no setter (`secret_repo.put` takes None). The `if info.setById` and `if by` guards could go with the owner's say.
+- x__view__mutmut_13: `shape:` nothing in `src/` deletes an Instrument (as batch 32's x_priced_seen__mutmut_49), so the `Instrument.deleted` filter matters only for rows no path makes; killed by a direct test of the rule.
+
+Queued:
+
+- x__row__mutmut_20: `equivalent:` `s.get(User, None)` returns None (SQLAlchemy only warns of a fully NULL key), the same as the guard's None; `remove:` too with the guard (above).
+- x__row__mutmut_52: `remove:` `src.preference or "{}"`: the column is NOT NULL with default `'{}'` and every save writes `exactjson.dumps` of a dict, so it is never empty (R3.11, note 7); the same fallback sits at lines 234, 285 and 315.
+- x_apply_egress__mutmut_2, 3: `equivalent:` unread text: the `unscoped=` reason.
+- x_apply_egress__mutmut_19: `equivalent:` `h.upper()`: `urlsplit(...).hostname` is already lower case and `guard.allow` lowers every host it keeps; `remove:` the `.lower()` too.
+- x_apply_egress__mutmut_24: `equivalent:` `urlsplit("XXXX").hostname` is None, as `urlsplit("")`'s is (and `urlsplit(None)`'s); `remove:` the `or ""` too.
+
+Proof: MojoKata/MoolaKata:46933167935 (note 10), killed 13, survived 6 (the 6 queued above). The helper's first try exited with "the run didn't appear" though the run had started: `gh run list --branch h1-29-lane-6` doesn't list it on MojoKata (the unfiltered listing does); it was read with the helper's own `--run`.
+
+Doubts:
+
+1. x__row__mutmut_31 is killed by a key with no recorded setter, a shape the API never makes for a PriceSource; if the owner takes the `shape:` line and drops the guards, the test's `None` setter case goes with them.
+2. The source order (`order_by(PriceSource.createdAt)`) isn't written in S4.2.3; the test pins "in the order added", which `for_class`'s "oldest first" tie-break also follows. Worth a line in S4.2.3 if the owner agrees.
+3. prove.py finds a new run with `gh run list --branch`, which misses runs on MojoKata; listing without `--branch` and matching `headBranch` would spare the retry.
