@@ -331,3 +331,22 @@ Doubts:
 - `_mine`'s owner check (batch 13) was an access check in Python, killed in an unscoped session; here the owner and `deleted` terms are filters in a query run in the caller's session, so I took the brief's standing filter kind and wrote no unscoped direct test of `_make` (one would kill both; the owner may prefer that). The new route test still states the rule: another user's name and a deleted Connection's name are free to take.
 - `_make`'s "1 to 60 letters" counts characters after trimming (`" J "` is `J`, one letter), as the code has it.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched what I expected: the 5 above survived, the rest killed.
+
+## Batch 15
+
+Files: `web/server/tests/test_connections.py` (test `test_a_connections_change_keeps_its_driver_and_settings_and_records_the_fields_it_changed`, through the save routes; a stale session (`conftest.stale`) for the password-again part). No stubs.
+
+Counts (35): killed 33, standing 0, queued 2, bug 0, still left 0.
+
+Queued (both in moolakata/ui/connections.py):
+
+- `x__connection_current__mutmut_9`: remove: `row.settings or "{}"` in `_connection_current`; settings is NOT NULL with default `'{}'` and only written as `json.dumps(...)`, so it is never empty (as batch 10's `x_apply_report__mutmut_160`).
+- `x__connection_update__mutmut_60`: remove: the same `row.settings or "{}"` in `_connection_update`'s address comparison; same reason.
+
+Proof: `EpiphanySoft/MoolaKata:46914654932`, killed 33, survived 2 (exactly the 2 queued).
+
+Doubts:
+
+- `x__connection_current__mutmut_8` and `x__connection_update__mutmut_59` (`row.settings and "{}"`) are real differences, killed: a change that leaves its settings out would merge onto none and be refused, and an OFX change with its address unchanged would ask for the password again.
+- The Activity entries are compared as a sorted list (each with actor, subject kind, owner and fields), since four changes in one test may share a millisecond and their ids' order isn't the order they were made; the subject id is the query's filter.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
