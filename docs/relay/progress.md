@@ -87,3 +87,28 @@ Doubts:
 - The two tests call `files.post` directly (via batch 2's `_posting`) with the reader faked, so they pin the kept statement's receipt, import, activity and event without the worker; the real text layer through the route stays covered by `test_a_posted_statement_keeps_its_text_layer_read`.
 - mutmut_17 (`receipts.prepared(srv, None, ...)`) is killed only by the thumbnail job's user: with no owner, `prepared` misses the owner's copy but `record` still finds it, so the receipt comes out the same; the worker's per-user isolation (S9.8.4.2) is the rule pinned.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1, copy deleted after); outcomes matched the proof.
+
+## Batch 5
+
+Files: `web/server/tests/test_connector.py` (tests `test_a_pairing_code_is_compact_json_carrying_t_only_for_its_own_certificate`, `test_a_replacement_code_shows_as_out_until_its_connector_pairs`, `test_an_expired_replacement_code_leaves_the_paired_connector_shown` (xfail, the bug below), `test_a_deleted_connector_is_neither_paired_nor_current_in_any_session`; batch 2's `test_a_posted_files_import_is_named_recorded_and_told_to_its_owner` now runs on `frozen_clock` and asserts both connector activity rows whole: actor, subject kind and id, owner, via, detail with `at`).
+
+Counts (35): killed 20, standing 0, queued 15, bug 0, still left 0. One bug found beside the batch (not counted; see below).
+
+Queued:
+
+- `xǁConnectorErrorǁ__init____mutmut_1`: equivalent: unread text, the exception's own text (`str(e)`); the routes answer `e.code` and `e.message`, and `answer_pair` catches it, so it shows only in a traceback.
+- `x_decode_code__mutmut_8`, `_12`, `_13`, `_25`, `_29`, `_30`: remove: the server's `decode_code` refusal code; its one caller, `answer_pair`, answers every `ConnectorError` from it as `code-used` with its own words, so `code-invalid` reaches no one (protocol §7: `code-invalid` is the connector's refusal on its own side). `code-invalid` in `ConnectorError.CODES` is also listed in the OpenAPI document though no route answers it.
+- `x_decode_code__mutmut_9`, `_14`, `_15`, `_16`, `_26`, `_31`, `_32`, `_33`: equivalent: unread text, `decode_code`'s refusal words, dropped by `answer_pair` as above (the connector's own `decode_code` says the same words to the admin, and its tests pin them).
+
+Bug (found while settling `x_current__mutmut_2`, which is counted killed):
+
+- bug: `manage.current` returns the newest live connector row, and a pairing row stays `pairing` after its code expires, so an expired replacement code (Pair a Replacement…, never used) hides the paired connector in Settings › Connector for good: its lock, reports, Connections, Confirm and Accept (S16.18), until another Pair or Unpair. Test `test_an_expired_replacement_code_leaves_the_paired_connector_shown` (xfail strict).
+
+Proof: `EpiphanySoft/MoolaKata:46833839699`, killed 20, survived 15 (exactly the 15 queued).
+
+Doubts:
+
+- `x_current__mutmut_2` is killed by `test_a_replacement_code_shows_as_out_until_its_connector_pairs`, which pins what the code does: while a fresh replacement code is out, Settings shows the pairing ("code out") over the paired connector. That also hides the paired connector's state for up to 24 hours (S16.18); the owner may want the paired connector shown whatever code is out, which would flip this test and settle the bug too.
+- `x_current__mutmut_5` and `x_paired__mutmut_4` (`Connector.deleted == false()`) are the brief's "standing: filter" kind, but I counted them killed: `confirm`, the connector routes and the alerts read these lookups unscoped, where no access view applies, and an unscoped test tells them apart. No code deletes a Connector (pairings end by state), so the test sets `deletedAt` itself.
+- `x_encode_code__mutmut_14`/`_16` (JSON with spaces) are killed by pinning the exact code; the protocol says "as a link code is" without naming compact JSON. A code with spaces still decodes on both sides, so the owner may read these as `equivalent:` instead.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; `web/ui` also linked, which the app reads at start; copy deleted after); outcomes matched the proof.
