@@ -154,3 +154,43 @@ Doubts:
 1. The write check in `_run` (`x__run__mutmut_90`, `_94`) is killed by a run whose person only reads the account; through the routes that happens only if the share is cut to Read between the upload (or the mapping's check, which doesn't check write again) and the run. The test calls `_run` directly for it; I read it as a rule (write access as the import runs), not a guard restating the upload's.
 2. `_run`'s result has `leftOut` as a list (the rows left out), while `ImportRow.leftOut` is a count; the test pins the list as the code has it (`[]` for the bank's file).
 3. The OFX of no rows and no dates (`_ofx(rows=False)`) is `bank.ofx` with its `STMTTRN` lines and `BANKTRANLIST` stripped; it imports as done with nothing added and no dates covered, which is what kills `x__run__mutmut_151` and `_156`.
+
+## Batch 35
+
+Files: `web/server/tests/test_import_routes.py`.
+
+Counts (39): killed 25, standing 3, queued 11, bug 0, still left 0.
+
+Standing:
+
+- `moolakata.ui.imports.x__save_mapping__mutmut_11`: standing: filter: `ImportMapping.deleted == false()` in the lookup of the owner's mapping to replace; the `ImportMapping` view (`_learned`) keeps only rows `NOT effectiveDeleted`, and `_run` saves in the importer's session.
+- `moolakata.ui.imports.x__layout__mutmut_7`: standing: filter: `StatementLayout.deleted == false()`; the `StatementLayout` view (`_learned`) keeps only live rows, and every caller of `_layout` runs in the person's session.
+- `moolakata.ui.imports.x__present__mutmut_7`: standing: filter: `Transaction.deleted == false()`; Transaction's generated child view reads only live rows (access_views: "Only live records have rows"), and every caller of `_present` runs in the person's session.
+
+Queued:
+
+- `moolakata.ui.imports.x__save_mapping__mutmut_18`: equivalent: the saved mapping's text with its keys in the client's order (`sort_keys=None`); its only readers (`_run`, `connector/files.py`) `json.loads` it, so no output can differ.
+- `moolakata.ui.imports.x__save_mapping__mutmut_20`: equivalent: same (no `sort_keys`).
+- `moolakata.ui.imports.x__save_mapping__mutmut_21`: equivalent: same (`sort_keys=False`).
+- `moolakata.ui.imports.x__parse__mutmut_8`: equivalent: the first parse is read only for its institution, which `card` doesn't touch.
+- `moolakata.ui.imports.x__parse__mutmut_9`: equivalent: the first parse's institution is read only where the account names none (`_institution_key`, the second parse), and then `account.institution` is None anyway; `parse` reads it from the lines either way.
+- `moolakata.ui.imports.x__parse__mutmut_10`: equivalent: the first parse is read only for its institution, which the period doesn't touch.
+- `moolakata.ui.imports.x__parse__mutmut_16`: equivalent: same (period left out).
+- `moolakata.ui.imports.x__parse__mutmut_44`: equivalent: `account.institution and first.institution` gives the account's when it names one (the first parse was given it) and None when it doesn't, where `parse` reads the same institution from the lines itself (`if st.institution is None`). Also `remove:` the `or first.institution`, which restates that fallback.
+- `moolakata.ui.imports.x__figures__mutmut_33`: equivalent: `zip(..., strict=None)`; `_marked` returns one flag per row, so the lengths always match.
+- `moolakata.ui.imports.x__figures__mutmut_36`: equivalent: same (no `strict`).
+- `moolakata.ui.imports.x__figures__mutmut_41`: equivalent: same (`strict=False`).
+
+Also queued, for killed ones (note 3): `remove:` the first `statements.parse` in `_parse` takes `card`, `account.institution` and `period` though only its `institution` is read (8, 9, 10, 16 above); passing `lines` alone would do (or `_institution(lines)` directly).
+
+Tried locally first against a scratch copy (note 1): the same 25 killed, 14 survived.
+
+Stubbed at a boundary (note 6): the `statement` fixture subclasses `reading.Worker` (the reader's worker process) to record what `read` is asked (time limit, pages, user), then calls the real worker. The tests call `imports._run_statement` directly in the test's thread with a job from `server.jobs.create`, as the pool would, so a crash fails the test rather than leaving the job running. The layouts test adds `StatementLayout` rows in an unscoped transaction, each holding what `statements.learn` makes of one line to ignore, rather than saving two more statements through the routes.
+
+Proof: `MojoKata/MoolaKata:46960103585` (notes item 10), killed 25, survived 14 (the three standing and the eleven queued).
+
+Doubts:
+
+1. `_figures`' `periodStart`/`periodEnd` can be None only for a part with no lines of a statement whose whole names no period (a single statement with no lines fails as `statement-empty` before it, and one with lines takes their dates). `test_a_part_of_no_lines_in_a_statement_naming_no_period_has_none` reaches it that way.
+2. A statement naming no period is dated by its lines, which take today's year (`_year_for` with no period end): an August line read in January would be dated in the coming August. Pinned as the code has it (with today in October); the owner's if doubted.
+3. The card statement's line confidences come out as 60, 92 (the payment, written with its own minus) and 60; pinned as the parser gives them, as part of the whole result.
