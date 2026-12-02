@@ -503,3 +503,33 @@ Doubts:
 - `check_mapping` accepts a debit or a credit column alone, though its message reads "or the debit and credit columns"; pinned as the code has it.
 - Not a survivor of this batch, but seen: `amount("4,50")` reads 450, a European decimal comma without a thousands group (only `1.234,56` is read that way). A semicolon-split European file would read its small amounts 100 times too big. Possibly a bug for the coordinator to weigh.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly `_35` survived, the rest killed, as the proof shows.
+
+## Batch 22
+
+Files: `web/server/tests/test_importers.py` (`test_csv_option_rows_are_contracts` now asserts the option refusal's whole text; `test_a_csv_that_cant_be_read_says_why` pins "The file has no rows below its header." whole; tests `test_a_csvs_rows_are_read_oldest_first_by_their_first_and_last_dates_then_their_balances`, `test_a_bank_csvs_rows_are_read_whole`, `test_a_trade_historys_rows_are_read_whole`, each asserting `read`'s `Row`s whole (and the trade history's `Security`s); `test_an_action_column_names_a_rows_kind_without_a_symbol_column` and `test_a_comma_that_cant_group_thousands_is_the_decimal_point`, both `xfail(strict=True)`). No stubs.
+
+Counts (88): killed 84, standing 0, queued 3, bug 1, still left 0.
+
+Queued (in moolakata/importers/csvfile.py, `read`):
+
+- `x_read__mutmut_175`: equivalent: `symbol = ""` for the account's own currency; after it `symbol` is only tested for truth and looked up in `out.securities` (which never holds `""`), and `occ_symbol("")` is None, so `""` and None read the same.
+- `x_read__mutmut_178`: remove: the `if mapping.get("symbol")` on `option`; without a symbol column `cell` gives None, and `occ_symbol(None)` is None.
+- `x_read__mutmut_336`: equivalent: `len(out.rows) >= 1`; a single row is its own first and last (equal dates) and `_newest_first` finds no pairs, so it is never reversed. The guard is still needed against an empty file.
+
+Bug:
+
+- `x_read__mutmut_187`: bug: a mapped action column is ignored unless a symbol column is mapped too; an account that holds instruments, its file mapped with an action (Type) and no symbol column, reads `Interest` as a deposit and `Foreign Tax Paid` 3.10 as a deposit of +3.10, where the same rows in a file with a symbol column (its cells blank) read as interest and as foreign tax of -3.10 (`test_a_cash_foreign_tax_row_is_money_out`). S1.3.2 asks the owner for the action column for such an account; a column they named shouldn't be dropped by whether another was. Test: `test_an_action_column_names_a_rows_kind_without_a_symbol_column` (the mutant is killed by it: the strict xfail passes on the mutant). The UI offers the action only for an account that holds instruments, so a bank account's mapping never carries one.
+
+Proof: `EpiphanySoft/MoolaKata:46966003034`, killed 85, survived 3 (exactly the 3 queued; the 85 include `_187`, counted as the bug).
+
+Doubts:
+
+- `x_read__mutmut_16` (`or "XX,XX"`) is killed by reading with a mapping whose delimiter is None or missing (it reads by commas). The UI always sends the proposal's delimiter back, but the mapping route takes any dict (`MappingIn.mapping: Loose`) and saved mappings are read as stored, so the default is reachable through the API; pinned. The owner may rather refuse a mapping without one (R3.11), then it's a `remove:`.
+- A blank amount cell (and a short row's missing one) reads as a $0 row, kind `withdrawal`, as a 0.00 line does (notes item 11); the option test's `Assigned` row relies on it. A row's memo is `""` for a blank cell and None past a short row's end; pinned as the code has it.
+- `x_read__mutmut_12` to `_15` were already killed by batch 21's semicolon test; counted killed here.
+- The order test's fourth file (dates 09-02, 09-01, 09-02) is out of date order; it is the only shape that tells `rows[0]` from `rows[1]`/`rows[-2]` (`_346`, `_347`). A file sorted by posting date while showing the transaction date can be so.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly `_175`, `_178` and `_336` survived, as the proof shows.
+
+## Batch 21 follow-up
+
+`amount("4,50")` reading 450 is a **bug**: `bug:` a comma that can't group thousands (not followed by exactly three digits) is dropped, so `4,50` reads 450 and `-1234,5` reads -12345, where each can only be a decimal comma: 4.50 and -1234.5. Against the importer's own rule: `amount` reads a decimal comma (`1.234,56` is 1234.56, its docstring and `test_amounts_as_banks_write_them`), and `_table` reads semicolon-split files, the form a decimal-comma locale writes; such a file's amounts under 1,000 then read 100 times too big (or 10 times, for one decimal), while its larger ones read right. Against S12.18.2 (amounts as typed): commas are dropped only "where they group thousands", and anything else refuses the whole value, never a part; so even read as a US amount, `4,50` is not 450. Either 4.50 or a refusal is right; the test states 4.50, the reading `1.234,56` already implies. `1,234` (a comma before exactly three digits) stays 1234. Test: `test_a_comma_that_cant_group_thousands_is_the_decimal_point` in `web/server/tests/test_importers.py`, `xfail(strict=True, reason="mutation bug: ...")`, failing today on 450.
