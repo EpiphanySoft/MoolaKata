@@ -979,3 +979,78 @@ def test_a_username_a_user_holds_is_taken_at_its_field_with_the_words_shown(serv
             FieldError("username", "username-taken", "This username is taken.")
         ]
         assert accounts._username_problems(s, "bob") == []
+
+
+# ---------- a mailed link's token, called directly ----------
+
+
+def _plant(s, user: User, purpose: str, ends: dt.datetime) -> str:
+    """A link's token for `user`, kept as its hash as `_issue` keeps one: the token itself."""
+    from moolakata.auth.tokens import digest
+    from moolakata.store.entities.users import OneTimeToken
+
+    token = f"{user.username} {purpose}"
+    s.add(
+        OneTimeToken(
+            tokenHash=digest(token),
+            purpose=purpose,
+            userId=user.id,
+            createdAt=ends - dt.timedelta(hours=1),
+            expiresAt=ends,
+        )
+    )
+    s.flush()
+    return token
+
+
+def test_a_new_link_ends_its_users_earlier_one_of_its_purpose_and_no_other(server, frozen):
+    # S10.1.3: a user has one live link of a purpose; a new one ends the earlier, and leaves
+    # the user's links of other purposes and other users' links as they were.
+    from moolakata.auth.tokens import digest
+    from moolakata.store.entities.users import OneTimeToken
+
+    ann, eve = make_user(server, "ann"), make_user(server, "eve")
+    later = frozen + dt.timedelta(days=1)
+    with server.db.tx(unscoped="test") as s:
+        kept = [_plant(s, u, p, later) for u in (ann, eve) for p in ("invitation", "reset")][1:]
+        new = accounts._issue(s, s.get(User, ann.id), "invitation", dt.timedelta(hours=2), "x")
+    with server.db.read(unscoped="test") as s:
+        rows = s.scalars(select(OneTimeToken).where(OneTimeToken.userId.in_([ann.id, eve.id])))
+        assert sorted(r.tokenHash for r in rows) == sorted(map(digest, [*kept, new]))
+        [row] = s.scalars(select(OneTimeToken).where(OneTimeToken.tokenHash == digest(new)))
+        assert (row.purpose, row.userId, row.data, row.createdAt, row.expiresAt) == (
+            "invitation",
+            ann.id,
+            "x",
+            frozen,
+            frozen + dt.timedelta(hours=2),
+        )
+
+
+@pytest.mark.parametrize(
+    "look",
+    [
+        lambda s, token: accounts._take(s, token, "invitation").userId,
+        lambda s, token: accounts.peek_invitation(s, token).id,
+    ],
+    ids=["take", "peek"],
+)
+def test_a_link_is_good_for_its_own_purpose_until_its_very_end_refused_with_the_words_shown(
+    server, frozen, look
+):
+    # S10.1.3: a link opens only what it was mailed for, and not at or after its end.
+    ann, eve = make_user(server, "ann"), make_user(server, "eve")
+    with server.db.tx(unscoped="test") as s:
+        live = _plant(s, ann, "invitation", frozen + dt.timedelta(seconds=1))
+        ended = _plant(s, eve, "invitation", frozen)
+        other = _plant(s, ann, "reset", frozen + dt.timedelta(hours=1))
+    with server.db.read(unscoped="test") as s:
+        assert look(s, live) == ann.id
+        for token in (ended, other, "nobody's token"):
+            with pytest.raises(Problem) as e:
+                look(s, token)
+            assert (e.value.status, e.value.code, e.value.detail) == (
+                404,
+                "link-not-valid",
+                "This link has expired or was already used.",
+            ), token
