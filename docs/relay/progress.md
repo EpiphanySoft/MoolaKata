@@ -128,3 +128,74 @@ Doubts:
   words reach the user; no test there needs a server.
 - The three byte-order equivalents (`_16`, encode `_9`) match batch 1's; `_polymod`'s `_19`
   rests on every caller feeding 5-bit values (hrp fixed at "bc"), not on the function itself.
+
+## Batch 4
+
+Files: `web/server/tests/test_bitcoin_keys.py`.
+
+Counts (38): killed 19, standing 0, queued 19, bug 0, still left 0.
+
+Killed: `x_segwit_decode__mutmut_6`, `_7` (BIP 350's `BC1SW50QGDZ25J` reads in capitals; a
+mixed-case address is a row in `NOT_SEGWIT`); `_53`, `_56`, `_57` (that vector is version 16 with
+a 2-byte program); `_58` (BIP 350's 40-byte program); `_59` (a 41-byte program, a row);
+`_70` (BIP 173's P2WSH, version 0 of 32 bytes); `_15` (bc's checksum under another prefix,
+`bx1…`, a row); `_12`, `_14`, `_20`, `_21` (BIP 173: the separator is the last 1, and a string
+is at most 90 characters: 90 read, 91 refused, through a long prefix); `x__point__mutmut_38` (a
+key off the curve with x past 2^255, a row in `KEYS`: a float cube rounds to a multiple of the
+field there and passed the check); `xǁExtendedKeyǁchild__mutmut_31` (BIP 32: a tweak exactly on
+the order makes no child, N set to child 0's tweak); `_46`, `_47`, `_54`, `_55` (a child is one
+deeper, in its parent's script, and its child's address is BIP 84's first).
+
+Queued:
+
+- `moolakata.bitcoin.keys.x_segwit_decode__mutmut_17`: equivalent: for prefix bc a data part
+  under 6 characters fails the checksum (empty: polymod 36798531) or holds no program, so it is
+  None either way; only a prefix whose own expansion checks to 1 could reach `data[0]` empty.
+- `moolakata.bitcoin.keys.x_segwit_decode__mutmut_18`: equivalent: a data part of exactly 6
+  characters holds an empty program, refused at its length, so refusing it earlier changes
+  nothing.
+- `moolakata.bitcoin.keys.x_segwit_decode__mutmut_19`: equivalent: the same as `_18`.
+- `moolakata.bitcoin.keys.x_segwit_decode__mutmut_24`: equivalent: `BECH32` holds each character
+  once, so `rindex` finds what `index` does.
+- `moolakata.bitcoin.keys.x_segwit_decode__mutmut_39`: equivalent: `_convert` reads `pad` only
+  for its truth, and None is false as False is.
+- `moolakata.bitcoin.keys.x__point__mutmut_8`: equivalent: unread text: `extended()` replaces
+  the error with its own refusal, and taproot's key is always a derived one, on the curve.
+- `moolakata.bitcoin.keys.x__point__mutmut_9`: equivalent: unread text, as `_8`.
+- `moolakata.bitcoin.keys.x__point__mutmut_10`: equivalent: unread text, as `_8`.
+- `moolakata.bitcoin.keys.x__point__mutmut_42`: equivalent: unread text, as `_8`.
+- `moolakata.bitcoin.keys.x__point__mutmut_43`: equivalent: unread text, as `_8`.
+- `moolakata.bitcoin.keys.x__point__mutmut_44`: equivalent: unread text, as `_8`.
+- `moolakata.bitcoin.keys.x__point__mutmut_15`: equivalent: `int.from_bytes` takes `"big"` by
+  default on Python 3.11 and later.
+- `moolakata.bitcoin.keys.x__point__mutmut_33`: equivalent: P is 3 mod 4, so `(P + 2) // 4` is
+  `(P + 1) // 4`.
+- `moolakata.bitcoin.keys.x__sec__mutmut_11`: equivalent: `int.to_bytes` takes `"big"` by
+  default on Python 3.11 and later.
+- `moolakata.bitcoin.keys.xǁExtendedKeyǁchild__mutmut_19`: equivalent: `int.to_bytes`'s
+  default `"big"`, as `_sec`'s.
+- `moolakata.bitcoin.keys.xǁExtendedKeyǁchild__mutmut_27`: equivalent: `int.from_bytes`'s
+  default `"big"`, as `_point`'s.
+- `moolakata.bitcoin.keys.xǁExtendedKeyǁchild__mutmut_6`: equivalent: unread text: no caller
+  derives a hardened child (chains 0 and 1, indexes from 0), and a child's error reaches only
+  the server's log (`sync`'s `log.exception`).
+- `moolakata.bitcoin.keys.xǁExtendedKeyǁchild__mutmut_33`: equivalent: unread text, log only,
+  as `_6`.
+- `moolakata.bitcoin.keys.xǁExtendedKeyǁchild__mutmut_44`: equivalent: unread text, log only,
+  as `_6`.
+
+Proof: `dongryphon/MoolaKata:46835557801`, killed 19, survived 19 (the nineteen queued).
+
+Doubts:
+
+- `_12`, `_14`, `_20`, `_21` are killed through `segwit_decode`'s `hrp` parameter, which every
+  caller leaves at "bc": with bc no address reaches 90 characters (a 40-byte program makes 74)
+  and no prefix holds a 1. For the owner: shape: the prefix is only ever bc, so the parameter
+  (and with it the last-1 and 90-character rules) could go, or be kept as BIP 173 writes it.
+- `_46`, `_47`, `_54`, `_55` are killed by a direct test of the child's fields, but nothing reads
+  a child's `script` or `depth` (addresses take the parent's script; `depth` is read nowhere).
+  For the owner: remove: `ExtendedKey.depth` is never read, and a child's script never is.
+- `child`'s `N`-on-the-bound test sets the module's constant `N` (as the existing test already
+  did with `N = 1`): a real tweak meets it with a chance of about 2^-128.
+- Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
+  linked: `test_wallets.py` needs `web/ui`), deleted after.
