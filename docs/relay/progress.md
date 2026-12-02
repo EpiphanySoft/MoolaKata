@@ -552,3 +552,35 @@ Doubts:
 - Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
   linked), deleted after: all 55 killed locally. No stubs; the clock is fixed through
   `clock._fixed` (monkeypatch).
+
+## Batch 12
+
+Files: `web/server/tests/test_bitcoin_sync.py`.
+
+Counts (9): killed 9, standing 0, queued 0, bug 0, still left 0.
+
+Killed: `x_config__mutmut_20`, `_28` (a node is asked with every Bitcoin setting: the whole
+`Config` read, its RPC user among them); `x_source__mutmut_3` (the node's password is unsealed
+with the server's key and sent: the Basic auth header the made node carries is `user:password`);
+`x_config__mutmut_9` (the egress guard's hosts are read without the secrets key, so a sealed
+password is never opened for them: with one saved, `hosts` still answers); `x_hosts__mutmut_5`,
+`_6` (the node's host is opened only once a wallet exists: not for no account, nor for an account
+of another type, nor once the wallet is deleted); `x_source__mutmut_10`, `_11` (the stub source's
+refusal outside dev mode, its words whole: the existing test now asserts them exactly);
+`x__scan__mutmut_35` (each round reads the history of the wallet the node was given: the
+existing stand-in node now records the name each read asks).
+
+Proof: `dongryphon/MoolaKata:46864179164`, killed 9, survived 0.
+
+Doubts:
+
+- `hosts`' `Account.deleted == false()` (`_6`) is killed rather than listed as "standing:
+  filter": its one caller, `ui/prices.apply_egress`, reads unscoped, so the filter is the only
+  one and a deleted wallet would otherwise keep the node's host open.
+- The stub refusal's words (`_10`, `_11`) are pinned as a read's failure the wallet shows
+  (S1.6.2.5). Saving the stub is refused outside dev mode (422), so it is reached only by a
+  server that saved it in dev mode and runs without stubs now.
+- No new stubs: settings and the sealed password are written through `settings.put` and the
+  secrets repository, the wallet and its deletion through the API; the stand-in node is the
+  existing one (the RPC boundary). Local tries used a scratch copy of the package (with
+  `web/VERSION`, `web/ui` and `docs` linked), deleted after: all 9 killed locally.
