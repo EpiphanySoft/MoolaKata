@@ -78,9 +78,15 @@ def test_what_isnt_a_segwit_address_is_refused_as_no_address(what):
     )
 
 
-def test_a_segwit_version_not_read_is_refused_saying_so():
+@pytest.mark.parametrize(
+    ("version", "length"),
+    [(2, 20), (2, 32), (1, 20)],
+    ids=["version 2", "version 2 of 32 bytes", "version 1 of 20 bytes"],
+)
+def test_a_segwit_version_not_read_is_refused_saying_so(version, length):
+    """Taproot is version 1 of 32 bytes: neither the version nor the length alone makes one."""
     with pytest.raises(bk.Refused) as e:
-        bk.address_script(bk.segwit_encode(2, bytes(20)))
+        bk.address_script(bk.segwit_encode(version, bytes(length)))
     assert (e.value.code, str(e.value)) == (
         "address-invalid",
         "A segwit version MoolaKata doesn't read.",
@@ -88,6 +94,8 @@ def test_a_segwit_version_not_read_is_refused_saying_so():
 
 
 KEYS = {
+    "a key not copied whole": (ZPUB[:-1], "key-invalid",
+                               "Not a valid extended public key: check it was copied whole."),
     "a testnet key": (_with(ZPUB, "043587cf"), "testnet",
                       "A testnet key: MoolaKata follows mainnet bitcoin only."),
     "a multisig Zpub": (_with(ZPUB, "02aa7ed3"), "key-invalid", "Not an xpub, ypub or zpub."),
@@ -115,8 +123,11 @@ def test_an_extended_private_key_is_refused_even_past_the_secret_check():
     xprv = _with(ZPUB, "0488ade4")
     with pytest.raises(bk.Refused) as e:
         bk.extended(xprv)
-    assert e.value.code == "private-key"
-    assert xprv not in str(e.value)
+    assert (e.value.code, str(e.value)) == (
+        "private-key",
+        "That is an extended private key. MoolaKata never accepts one: export the extended "
+        "public key (xpub, ypub or zpub) instead. Nothing was saved.",
+    )
 
 
 def test_a_secret_in_a_wallets_text_is_refused_naming_its_kind():
@@ -131,11 +142,30 @@ def test_a_secret_in_a_wallets_text_is_refused_naming_its_kind():
         (" ".join(["abandon"] * 5 + ["abandonn"] + ["abandon"] * 6), "seed phrase"),
         ("xprv1234", "extended private key"),
         ("5" * 51, None),  # a WIF's length and first character, but no WIF
+        (" ".join(["abandon"] * 11), None),
+        (" ".join(["abandon"] * 5 + ["abandonn"] + ["abandon"] * 5), None),
+        # A word not on the list before the twelve doesn't use up their one mistyped word.
+        (" ".join(["xyzzy"] + ["abandon"] * 5 + ["abandonn"] + ["abandon"] * 6), "seed phrase"),
     ],
-    ids=["one word mistyped", "a short xprv", "WIF-shaped"],
+    ids=[
+        "one word mistyped",
+        "a short xprv",
+        "WIF-shaped",
+        "eleven words",
+        "eleven with one mistyped",
+        "twelve after a word not on the list",
+    ],
 )
 def test_secrets_are_recognised_at_their_edges(text, kind):
     assert bk.secret_kind(text) == kind
+
+
+@pytest.mark.xfail(
+    strict=True, reason="mutation bug: a seed phrase whose first word is mistyped isn't seen"
+)
+def test_a_seed_phrase_whose_first_word_is_mistyped_is_one():
+    """Twelve words in a row, one of them perhaps mistyped (S1.6.3): the first as any other."""
+    assert bk.secret_kind(" ".join(["abandonn"] + ["abandon"] * 10 + ["about"])) == "seed phrase"
 
 
 def test_a_wallets_text_holds_descriptors_keys_and_addresses_each_once():
@@ -147,6 +177,46 @@ def test_a_wallets_text_holds_descriptors_keys_and_addresses_each_once():
         ("xpub", ZPUB, "p2wpkh"),
         ("address", P2PKH, "p2pkh"),
     ]
+
+
+P2WSH = "bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3"  # BIP 173's
+
+
+@pytest.mark.parametrize(
+    ("address", "script"),
+    [
+        (P2PKH, "p2pkh"),
+        (P2SH, "p2sh"),
+        (FIRST, "p2wpkh"),
+        (P2WSH, "p2wsh"),
+        (bk.segwit_encode(1, bytes(32)), "p2tr"),
+    ],
+)
+def test_each_kind_of_mainnet_address_reads_as_its_script(address, script):
+    assert bk.address_script(address) == script
+
+
+TESTNET_WORDS = "A testnet address: MoolaKata follows mainnet bitcoin only."
+OTHER_NETWORKS = {
+    "testnet P2PKH, m": (bk.b58check_encode(b"\x6f" + bytes(20)), "testnet", TESTNET_WORDS),
+    "testnet P2PKH, n": (bk.b58check_encode(b"\x6f" + b"\xff" * 20), "testnet", TESTNET_WORDS),
+    "testnet P2SH, 2": (bk.b58check_encode(b"\xc4" + bytes(20)), "testnet", TESTNET_WORDS),
+    "testnet segwit, tb1": (bk.segwit_encode(0, bytes(20), "tb"), "testnet", TESTNET_WORDS),
+    "regtest segwit, bcrt1": (bk.segwit_encode(0, bytes(20), "bcrt"), "testnet", TESTNET_WORDS),
+    "regtest in capitals": (bk.segwit_encode(0, bytes(20), "bcrt").upper(), "testnet",
+                            TESTNET_WORDS),
+    # Another coin's Base58Check: a Dash address starts with X.
+    "another coin's": (bk.b58check_encode(b"\x4c" + bytes(20)), "address-invalid",
+                       "Not a bitcoin address: check it was copied whole."),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("what", OTHER_NETWORKS)
+def test_an_address_of_another_network_is_refused_saying_which(what):
+    text, code, words = OTHER_NETWORKS[what]
+    with pytest.raises(bk.Refused) as e:
+        bk.parse(text)
+    assert (e.value.code, str(e.value)) == (code, words)
 
 
 @pytest.mark.parametrize("address", [FIRST, P2PKH, P2SH, bk.segwit_encode(1, bytes(32))])
