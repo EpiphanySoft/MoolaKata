@@ -233,3 +233,28 @@ Doubts:
 - `x_apply_report__mutmut_55`, `_56`, `_134`, `_135` (`state == "removed"`) are killed with a Connection the test sets to `removed` without deleting it. No code makes that shape under a live pairing: Remove (`ui/connections.py` `_connection_remove`) also deletes, and `_end` removes without deleting but ends the connector too. shape: the `state == "removed"` checks restate `c.deleted` for every row code makes; the rule pinned (S18.6.4: a removed Connection is unchanged by a report and named removed) holds either way.
 - The first test calls `manage.apply_report` and `manage.apply_locked` directly (as batch 9's tests did) to set the version, protocol and address, including a report from no address (`call.address` is None when the request has no client); the routes stay covered by the existing report tests.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
+
+## Batch 11
+
+Files: `web/server/tests/test_connector.py` (tests `test_credentials_taken_drop_the_box_and_a_connection_waiting_on_them_is_ok`, `test_a_connector_reaches_only_its_own_live_connections`, `test_only_a_paired_connector_heard_from_is_silent_and_only_past_15_minutes`, `test_a_runs_time_is_kept_in_utc_whatever_the_hosts_time_zone`; fixture `host_in_chicago` (TZ set and `time.tzset()`, as `test_price_sources.py`'s `chicago`); `import time`; `test_a_report_names_its_page_and_the_answer_says_whether_confirmed` now refuses a user name without a password and a 301-character page, and reads a root path and a 300-character page; `test_a_report_keeps_only_what_each_field_can_hold` now asserts last four digits from `"12"`, `"abcd"`, `" 51234 "`). No stubs.
+
+Counts (34): killed 29, standing 0, queued 5, bug 0, still left 0.
+
+Queued (all in moolakata/connector/manage.py):
+
+- `x__last4__mutmut_4`: equivalent: default `"XXXX"` for a missing number; like `""` it isn't digits, so both give None.
+- `x_credential_taken__mutmut_2`: equivalent: unread text, the transaction's unscoped reason `"XXconnector.manage: credential takenXX"`.
+- `x_credential_taken__mutmut_3`: equivalent: unread text, the transaction's unscoped reason upper-cased.
+- `x_sign_in_address__mutmut_2`: equivalent: unread text, the transaction's unscoped reason `"XXconnector.manage: sign in addressXX"`.
+- `x_sign_in_address__mutmut_3`: equivalent: unread text, the transaction's unscoped reason upper-cased.
+
+Proof: `EpiphanySoft/MoolaKata:46885232496`, killed 29, survived 5 (exactly the 5 queued).
+
+Doubts:
+
+- `x_silent_for__mutmut_11` (`gap >= 15 minutes`) is killed by pinning the code's own rule, "past the 15 minutes allowed": at exactly 15:00 a connector is not yet silent. S18.5.2 and protocol §4.2 say "hasn't been heard from for 15 minutes", which could be read as silent from 15:00 on (`>=`); a one-instant difference, so I didn't call it a bug as batch 8 did for the pairing code's expiry (there every like check used `<=`; here `ui/deps.py`'s reauth uses `>` too). The owner may flip it.
+- `x_silent_for__mutmut_1` (`!= "paired" and lastReportAt is None`) is killed by a direct test (notes item 3), but no caller can tell: the alert reads only `manage.paired`, Settings › Connector only `current` (paired, or a pairing row never heard from), and pairing sets `lastReportAt`, so a paired row always has one. shape: the `lastReportAt is None` check restates that for every row code makes.
+- `x__when__mutmut_5` (`astimezone(None)`) is killed only by a direct test of `_when` under a non-UTC host time zone (its docstring: "A run's time in UTC"); through the report it stores the same moment. `_when__mutmut_7`/`_8` (a time without an offset read in the host's time zone) are a real difference on a host not on UTC; CI and this machine run on UTC, which is why they survived.
+- `x_connection_of__mutmut_6` (another connector's Connection) is killed by calling `connection_of` with a transient Connector: no code leaves a live Connection under another connector (`_end` removes them all), so through the routes it can't differ. `_7` (deleted, not removed) and `_12`/`_13` (removed, not deleted) are killed through the routes with rows the test sets (`mark_deleted`, `state = "removed"`), as batches 9 and 10 did; Remove does both, so for rows code makes either check restates the other (shape).
+- `_page`'s 300-character limit is in no document (S18.11.1 names only an https host and port); pinned as the code has it.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
