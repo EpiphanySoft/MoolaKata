@@ -1061,3 +1061,48 @@ Doubts:
   wrong (the API refuses first), but the two bounds differ; the owner may want them the same.
 - Local tries used a scratch copy of the package (with `web/VERSION`, `docs` and `web/ui`
   linked), deleted after: 38 killed, `_16` survived.
+
+## Batch 21
+
+Files: `web/server/tests/test_wallets.py`.
+
+Counts (25): killed 22, standing 0, queued 3, bug 0, still left 0.
+
+Killed: `x_replace__mutmut_4`, `_6`, `_10`–`_12`, `_15`–`_17` (S1.6.1, R3.7: keys sent for a
+brokerage are refused at `walletKeys`, `not-a-wallet`, "Only a self-custody wallet holds keys and
+addresses."; `test_only_a_wallet_holds_keys` now asserts the field and words, not only the code:
+`_view`'s refusal has the same code and words at no field, so the field is what tells them apart);
+`_24` (a wallet's keys' field emptied leaves no keys and nothing watched, never "XXXX" read as
+keys); `_29` (batch 18's `test_keys_taken_out_in_one_save_are_deleted_at_its_one_moment_by_its_saver`,
+already on the branch); `_37`–`_40`, `_44`–`_50` (S10.8: one `wallet.changed` entry a save, its
+actor the saver, about the `account` with the wallet's id, its owner the wallet's, not for admins);
+`_59` (S13.5: the save that gives a wallet its keys lets the explorer's host, mempool.space,
+through the egress guard).
+
+Queued:
+
+- `moolakata.ui.wallets.x_replace__mutmut_53`: equivalent: `ctx.after(None, …)` in place of
+  `"egress"`: the key only merges this refresh with other ops' egress refresh in one save, and
+  `apply_egress` sets the whole allow list from what is saved, so running it twice ends the same.
+- `moolakata.ui.wallets.x_replace__mutmut_57`: equivalent: `"XXegressXX"`, as `_53`.
+- `moolakata.ui.wallets.x_replace__mutmut_58`: equivalent: `"EGRESS"`, as `_53`.
+
+Proof: `dongryphon/MoolaKata:46956120453`, killed 22, survived 3 (the three queued). The run took
+about 95 minutes end to end: stats 6 of 12 alone ran about 26 minutes, then the one mutate job
+(25 changes) about 65.
+
+Doubts:
+
+- `_53`, `_57`, `_58` could be killed by counting the guard's `allow` calls in one save holding
+  both a wallet's keys and a Settings › Bitcoin change (S13.8.11.6: the work after a commit runs
+  once however many ops ask for it). That pins how often idempotent work runs, not an outcome,
+  so I queued them as equivalent; the owner may want the once-a-save rule pinned instead.
+- The egress test's first check (the explorer's host not yet allowed while the wallet has no
+  keys) holds because making a wallet without keys doesn't refresh the guard: `sync.hosts`
+  counts any wallet account, keys or none, so a keyless wallet made in the same save as some
+  other egress refresh would open it too. Harmless (nothing is read without keys), noted only
+  because the rule is "once a wallet exists" in code and "once it has keys" in effect.
+- No stand-ins: the tests save through `/ui/api/save` and read the `Activity` row and
+  `server.guard.snapshot()` directly.
+- Local tries used a scratch copy of the package (with `web/VERSION`, `docs` and `web/ui`
+  linked), deleted after: 22 killed, `_53`, `_57`, `_58` survived.
