@@ -1290,3 +1290,33 @@ def test_a_changed_password_is_the_users_own_doing_and_mailed_with_the_tokens_it
         "Hello Gus,\n\nThe password for gus was just changed, and every session was signed out"
         f"{said}. If you didn't do this, ask an admin to reset your account.\n"
     )
+
+
+# ---------- an email change, called directly ----------
+
+
+def test_an_email_change_mails_the_new_address_a_link_to_confirm_it_for_a_day(server, frozen):
+    # S10.1.5: the new address takes effect only when a link sent to it is opened, a link that
+    # works once, for 24 hours; S10.1.9: the email goes to the new address, built from the
+    # config (dev mode: localhost, no public URL, S17.7), and says the old one stays in use.
+    from moolakata.mail import EXPIRES
+
+    hal = make_user(server, "hal")
+    with server.db.tx(user=hal.id) as s:
+        accounts.request_email_change(s, dev_services(server), s.get(User, hal.id), " Hal@New.LAN ")
+    (msg,) = mails(server)
+    assert (msg["To"], msg["Subject"]) == (
+        "hal@new.lan",
+        "Confirm your new email address for MoolaKata",
+    )
+    assert msg[EXPIRES] == (frozen + dt.timedelta(hours=24)).isoformat()
+    path, token = last_link(server)
+    assert path == f"https://localhost:{server.config.port}/ui/confirm-email"
+    assert msg.get_content() == (
+        "Hello Hal,\n\nTo use this address for hal on MoolaKata, open this link:\n\n"
+        f"{path}#{token}\n\nIt works once, for a day. Until then your old address stays in use.\n"
+    )
+    with server.db.read(unscoped="test") as s:
+        row = accounts._take(s, token, "email-change")
+        assert (row.userId, row.data) == (hal.id, "hal@new.lan")
+        assert s.get(User, hal.id).email == "hal@home.lan"
