@@ -150,3 +150,23 @@ Doubts:
 
 - The recovery-codes test pins the entry's actor, subject and owner only, not its admins' flag (left False by the code): no requirement says whether admins see new recovery codes, and no survivor asked.
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed), all 36 killed there too; the scratch copy is deleted.
+
+## Batch 8
+
+Files: `web/server/tests/test_twostep.py` (after batch 7's tests: three tests through the profile and users routes, `test_turning_it_off_while_it_is_off_is_refused_with_the_words_shown`, `test_turning_it_off_keeps_nothing_of_it_and_tells_the_admins_and_the_user`, `test_an_admins_reset_is_logged_as_the_admins_doing_and_tells_the_user_how_to_turn_it_on`; imports of `User` and `store.repos.secrets`). Nothing stubbed: the real mailer writes to the test server's mail folder. One record planted: a pending seed put with `secret_repo.put` beside the confirmed one before turning off (see the remove: line below).
+
+Counts (37): killed 37, standing 0, queued 0, bug 0, still left 0.
+
+Killed by the proof: every survivor of `turn_off` (4, 12-14: two-step-off's words, at no field, 409; 17: no step kept; 30-32, 37-39: no pending seed kept; 61, 64, 65: the kind `user.two-step-off` when the user turns it off; 48-52, 56-59, 66-68: the activity's actor (the user, or the admin for a reset), subject, owner and admins' flag; 86-92: the email's words for each) and of `_tell` (6: sent to the user's address; 19-21: "If you didn't do this, tell an admin.").
+
+Also queued, not counted (killed above, by note 3):
+
+- `moolakata.auth.twostep.x_turn_off__mutmut_30`, `_31`, `_32`, `_37`, `_38`, `_39`: remove: `secret_repo.remove(..., PENDING_SEED)` in `turn_off` never finds a row through the routes: `begin` refuses while two-step is on and `confirm` removes the pending seed as it turns it on, so none waits when `turn_off` runs; killed by a direct test of the rule (turning it off leaves no seed of either kind) with a pending seed planted.
+- `moolakata.auth.twostep.x_turn_off__mutmut_17`: remove: `user.totpLastStep = None` changes no output: the step is read only while two-step is on, and `confirm` sets it before it is on again; killed by asserting the record keeps no step of the old seed.
+
+Proof: EpiphanySoft/MoolaKata:46873563853, success: killed 37, survived 0. One job over all 37 changes, about 50 minutes.
+
+Doubts:
+
+- The self-turn-off entry is pinned with the admins' flag True, as the code has it (S10.1's activity list names two-step turned on or off); no requirement says otherwise.
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed), all 37 killed there too; the scratch copy is deleted.
