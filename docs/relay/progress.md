@@ -199,3 +199,47 @@ Doubts:
   did with `N = 1`): a real tweak meets it with a chance of about 2^-128.
 - Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
   linked: `test_wallets.py` needs `web/ui`), deleted after.
+
+## Batch 5
+
+Files: `web/server/tests/test_bitcoin_keys.py`.
+
+Counts (29): killed 28, standing 0, queued 1, bug 0, still left 0.
+
+Killed: `x_extended__mutmut_8`, `_13`–`_15` (a key not copied whole is refused in its words: a
+row in `KEYS`); `_20`, `_25`–`_30` (`extended()`'s own private-key refusal, code and words);
+`_71` (an account zpub is at depth 3, already pinned by batch 4's child test);
+`x_address_script__mutmut_8`, `_13`, `_14` (each kind of mainnet address reads as its script,
+BIP 173's P2WSH among them); `_15` (taproot is version 1 of 32 bytes: version 1 of 20 and
+version 2 of 32 are refused, rows of the unread-version test); `_52`, `_55`, `_60`, `_61`, `_63`,
+`_68`–`_70` (a testnet address starting m, n or 2, and tb1, bcrt1 and BCRT1, refused as testnet
+in its words, through `parse`); `_54` (another coin's Base58Check, a Dash `X…`, is no address);
+`x__seed_phrase__mutmut_22`, `_27`, `_30` (eleven words, or eleven with one mistyped, are no seed
+phrase; a word not on the list before twelve doesn't use up their one mistyped word).
+
+Queued:
+
+- `moolakata.bitcoin.keys.x__seed_phrase__mutmut_28`: equivalent: `misses` is read only for its
+  truth (`not misses`), and 2 is true as 1 is.
+
+Proof: `dongryphon/MoolaKata:46840085459`, killed 28, survived 1 (the one queued).
+
+Doubts:
+
+- Bug beside the batch (no survivor's outcome, so not counted): a seed phrase whose first word is
+  mistyped isn't seen, though `_seed_phrase`'s rule says one of the twelve may be: a miss with
+  no run yet resets rather than starting one, so `abandonn abandon×10 about` passes the secret
+  check (it is then refused as no address, so nothing is saved, but not as a seed phrase). The
+  same holds for a window of twelve that starts right after a run's second miss. Test:
+  `test_a_seed_phrase_whose_first_word_is_mistyped_is_one`, xfail strict. For the coordinator to
+  file, or drop if the owner reads the rule otherwise. `_30` (`run = misses = 1`) happens to fix
+  the first-word case and so also fails that xfail test; it is killed by a test of its own too
+  (tried without the xfail test).
+- `extended()`'s private-key words (`_20`, `_25`–`_30`) are killed by a direct test, but no
+  caller reaches them: `parse`'s secret check refuses every private prefix first, a descriptor's
+  `_key` refuses xprv/tprv/yprv/zprv by prefix and any other non-xpub as not an xpub, and a
+  stored key was parsed before it was stored. For the owner: shape: the branch is a second guard
+  that no input reaches; kept, its words pinned as a refusal's.
+- `_71` (depth) is killed, but `depth` is still never read (batch 4's `remove:` doubt).
+- Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
+  linked), deleted after.
