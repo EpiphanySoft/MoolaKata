@@ -20,6 +20,7 @@ from moolakata.auth import users as accounts
 from moolakata.auth.tokens import digest, new_token
 from moolakata.errors import Problem
 from moolakata.store.entities.core import Activity
+from moolakata.store.entities.education import Person
 from moolakata.store.entities.users import SignupRequest, User, UserGroup
 
 PW = "a long user passphrase"
@@ -974,3 +975,82 @@ def test_a_request_not_waiting_for_a_decision_is_not_found_with_the_words_shown(
             "not-found",
             "That request is not waiting for a decision.",
         )
+
+
+def _deciding(s) -> User:
+    """The first admin, who decides the requests."""
+    return accounts.by_login(s, "admin")
+
+
+def test_an_approved_request_becomes_a_user_who_is_told_where_to_sign_in(server, frozen):
+    """S10.1.4.2: the request becomes a user whose password is set now, with a person the
+    approving admin added (S10.10.2); the activity is about the new user, theirs and the
+    admins'; the email names who approved and links to sign-in, built from the config (dev
+    mode: localhost, no public URL)."""
+    with server.db.tx(unscoped="test") as s:
+        by = _deciding(s)
+        req = _request(s, "erin@shaw.family", "waiting", T0)
+        u = signup.approve(s, _dev(server), by, req.id, [])
+        s.flush()
+        assert u.passwordChangedAt == T0
+        assert s.get(Person, u.personId).ownerId == by.id
+        (a,) = s.scalars(select(Activity).where(Activity.kind == "signup.approved")).all()
+        assert (a.actorId, a.subjectKind, a.subjectId, a.ownerId, a.forAdmins) == (
+            by.id,
+            "user",
+            u.id,
+            u.id,
+            True,
+        )
+    (msg,) = mails(server)
+    assert (msg["To"], msg["Subject"]) == ("erin@shaw.family", "Your MoolaKata account is ready")
+    assert msg.get_content() == (
+        "Hello Erin Shaw,\n\nAda Admin approved your request. Sign in as erin with the password "
+        f"you chose:\n\nhttps://localhost:{server.config.port}/ui/signin\n"
+    )
+
+
+def test_a_username_taken_since_the_request_is_refused_with_the_words_shown(server, frozen):
+    """S10.1.4.2: the admin is told to reject it, and nothing is made."""
+    make_user(server, "erin")
+    with server.db.tx(unscoped="test") as s:
+        req = _request(s, "erin@shaw.family", "waiting", T0)
+        with pytest.raises(Problem) as taken:
+            signup.approve(s, _dev(server), _deciding(s), req.id, [])
+        words = (
+            "The username erin was taken since the request was made: reject it, and ask them "
+            "to choose another."
+        )
+        assert (taken.value.status, taken.value.code, taken.value.detail) == (
+            409,
+            "username-taken",
+            words,
+        )
+        assert [(e.field, e.code, e.message) for e in taken.value.errors] == [
+            (None, "username-taken", words)
+        ]
+        assert req.status == "waiting"
+    assert mails(server) == []
+
+
+def test_a_rejected_request_tells_the_admins_and_the_person_in_the_households_name(server, frozen):
+    """S10.1.4.2: the request is decided now by the admin; the activity, the admins' alone,
+    names who asked; the email says the household's MoolaKata did not approve it."""
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "householdName", "Shaw", None)
+        by = _deciding(s)
+        req = _request(s, "erin@shaw.family", "waiting", T0)
+        signup.reject(s, _dev(server), by, req.id)
+        assert (req.status, req.decidedAt, req.decidedById) == ("rejected", T0, by.id)
+        s.flush()
+        (a,) = s.scalars(select(Activity).where(Activity.kind == "signup.rejected")).all()
+        assert (a.actorId, a.forAdmins, json.loads(a.detail)) == (
+            by.id,
+            True,
+            {"name": "Erin Shaw"},
+        )
+    (msg,) = mails(server)
+    assert (msg["To"], msg["Subject"]) == ("erin@shaw.family", "Your MoolaKata request")
+    assert msg.get_content() == (
+        "Hello Erin Shaw,\n\nYour request for an account on Shaw's MoolaKata was not approved.\n"
+    )
