@@ -545,6 +545,69 @@ def test_a_period_written_with_months_names_and_one_that_isnt_a_period():
     assert statements._period(["Billing period: Foo 1 - Bar 9, 2026"]) == (None, None)
 
 
+def test_a_period_across_new_year_starts_in_the_year_before_and_needs_both_months():
+    """`Dec 1 - Jan 5, 2026` starts in 2025; a range with one month's name that isn't a month
+    is no period."""
+    assert statements._period(["Statement Period: Dec 1 - Jan 5, 2026"]) == (
+        dt.date(2025, 12, 1),
+        dt.date(2026, 1, 5),
+    )
+    assert statements._period(["Billing period: Sep 1 - Foo 30, 2026"]) == (None, None)
+    assert statements._period(["Billing period: Foo 1 - Sep 30, 2026"]) == (None, None)
+
+
+def test_a_period_is_read_from_the_first_forty_lines_only():
+    """The period is near the top: a label past the fortieth line is some other date."""
+    lines = ["x"] * 39 + ["Statement Period: 09/01/26 - 09/30/26"]
+    assert statements._period(lines) == (dt.date(2026, 9, 1), dt.date(2026, 9, 30))
+    assert statements._period(["x", *lines]) == (None, None)
+
+
+def test_dates_in_a_line_are_read_from_its_first_character_and_past_one_that_isnt_a_day():
+    assert statements._dates_in("12/01/25 through 01/05/26") == [
+        dt.date(2025, 12, 1),
+        dt.date(2026, 1, 5),
+    ]
+    assert statements._dates_in("13/45/26 - 09/30/26") == [dt.date(2026, 9, 30)]
+
+
+def test_a_lines_year_is_its_periods_up_to_a_month_past_its_end_else_the_year_before():
+    """A December line on a January statement is the year before; a line a month past the
+    period's end (a statement printed late) is still the period's year; with no period, the
+    year is the fallback's."""
+    end = dt.date(2026, 9, 30)
+    assert statements._year_for(9, end, 1999) == 2026
+    assert statements._year_for(10, end, 1999) == 2026
+    assert statements._year_for(11, end, 1999) == 2025
+    assert statements._year_for(11, None, 1999) == 1999
+
+
+def test_a_lines_date_takes_its_year_from_the_period_the_text_or_today():
+    """S1.3.3.1: a line's month's name or `mm/dd` takes the period's year (the year before
+    for December on a January statement); a two-digit year is the 2000s, a four-digit one as
+    written; with no period, today's year. A month's name may end in its dot."""
+    st = parse(
+        "Statement Period: Jan. 1 - Jan. 31, 2026\n"
+        "Deposits\n"
+        "Dec 30 PAYROLL 50.00\n"
+        "12/31 BONUS 1.00\n"
+        "Jan. 2 REFUND 5.00\n"
+        "01/03/26 REBATE 2.00\n"
+        "01/04/2026 INTEREST PAID 3.00"
+    )
+    assert (st.periodStart, st.periodEnd) == (dt.date(2026, 1, 1), dt.date(2026, 1, 31))
+    assert [r.date for r in st.rows] == [
+        dt.date(2025, 12, 30),
+        dt.date(2025, 12, 31),
+        dt.date(2026, 1, 2),
+        dt.date(2026, 1, 3),
+        dt.date(2026, 1, 4),
+    ]
+    assert [r.date for r in parse("Deposits\nSep 3 PAYROLL 50.00").rows] == [dt.date(2026, 9, 3)]
+    # The patterns leave a month's dot out, but the helper reads one written with it too.
+    assert statements._date_of((None, None, None, "Sep.", "3"), None, 2026) == dt.date(2026, 9, 3)
+
+
 def test_a_card_statements_running_balance_is_turned_to_the_accounts_side():
     st = parse(
         "Previous Balance $100.00\n09/03 GROCER 40.00 140.00\nNew Balance $140.00", card=True
