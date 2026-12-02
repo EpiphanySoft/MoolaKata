@@ -133,3 +133,23 @@ Doubts:
 - `x_pair_code__mutmut_45`/`_48` (the `deleted` filter on withdrawn codes) counted killed, as batch 5 did: the transaction is unscoped, so no access view applies; the test sets `deletedAt` itself, since no code deletes a Connector.
 - The test calls `manage.pair_code` directly (not the route) to run on `frozen_clock`; the route stays covered by `pair_code(admin)` everywhere else. No stubs.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
+
+## Batch 7
+
+Files: `web/server/tests/test_connector.py` (test `test_an_ended_pairing_ends_its_own_connections_when_and_by_whom_it_ended`, on `frozen_clock`: a Connection removed through jane's own Remove, a replacement paired by `FakeConnector` from `manage.pair_code`, then `manage.unpair` by the admin; no stubs).
+
+Counts (13): killed 11, standing 0, queued 2, bug 0, still left 0.
+
+Queued (both in `_key_field`, moolakata/connector/manage.py):
+
+- `x__key_field__mutmut_6`: equivalent: default `"XXXX"` for a missing key field; it decodes to 3 bytes and `""` to none, and both callers want 32, so either is refused as `keys-invalid` the same way.
+- `x__key_field__mutmut_8`: equivalent: unread text, `ValueError(None)` for the field's name; `answer_pair` catches every `ValueError` from it and answers `keys-invalid` in its own words.
+
+Proof: `EpiphanySoft/MoolaKata:46847564991`, killed 11, survived 2 (exactly the 2 queued).
+
+Doubts:
+
+- `x__end__mutmut_18` (`sealedCredential = ""`) is counted killed by asserting the credential is None after the end, as Remove leaves it (`ui/connections.py` `_connection_remove`). Every reader takes it for truth (`credentialWaiting`, the report's `credential`), so only the stored value differs; the owner may read it as `equivalent:` instead. `x__end__mutmut_25` (`syncAccount = ""`) differs on screen: the accounts API answers `syncAccount` as stored.
+- `x__end__mutmut_10` (the `deleted` filter) is killed through the real Remove, which marks the Connection deleted: unfiltered, an end would move its `removedAt`. The transaction is unscoped, so no access view applies (not the standing filter kind).
+- Beside the batch: `_end` ends every not-deleted Connection of the connector whatever its state, so a Connection already `removed` but not deleted would get a new `removedAt`. No code makes one today (Remove deletes; only `_end` removes without deleting, and it ends the connector too), so nothing is queued.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
