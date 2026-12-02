@@ -362,3 +362,50 @@ Doubts:
 - Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
   linked), deleted after. No stubs beyond the existing ones (HTTP client and socket, outside
   boundaries).
+
+## Batch 8
+
+Files: `web/server/tests/test_bitcoin_sources.py`.
+
+Counts (32): killed 28, standing 0, queued 4, bug 0, still left 0.
+
+Killed: `xǁElectrumǁ_connect__mutmut_3` (the guard is asked of the host and port an admin named:
+the test's stand-in guard asserts both); `_12`, `_15` (a connection is given 20 seconds: the
+stand-in connection asserts its timeout); `_22`, `_24` (over TLS the host's name goes in the
+handshake, while the connection is to the guard's address); `_43`, `_44`, `_45`, `_47`–`_54`
+(S1.6.2.4: a server with no certificate confirmed, or another one, is refused in its own words,
+with the fingerprint it showed, and never read); `_57`, `_58`, `_60`, `_61`, `_64`–`_67` (the
+handshake names MoolaKata and protocol 1.4); `xǁElectrumǁ_line__mutmut_13` (an answer exactly
+the size allowed is read, one byte more refused); `_23`, `_24`, `_26` (notices and an answer
+that arrive in one read are taken a line at a time).
+
+Queued:
+
+- `moolakata.bitcoin.sources.xǁElectrumǁ_connect__mutmut_17`: equivalent: `SSLContext`'s
+  `check_hostname` setter takes None as False (checked: it reads back False, and `CERT_NONE` is
+  then accepted).
+- `moolakata.bitcoin.sources.xǁElectrumǁ_connect__mutmut_30`: shape: a TLS server presenting no
+  certificate never happens under the default context (no anonymous ciphers), so `or b""` only
+  picks which arbitrary fingerprint such a server would show.
+- `moolakata.bitcoin.sources.xǁElectrumǁ_connect__mutmut_37`: equivalent: `seen` is a SHA-256
+  hex digest, 64 characters, never `""` nor `"xxxx"`, so with none confirmed it differs either
+  way.
+- `moolakata.bitcoin.sources.xǁElectrumǁ_line__mutmut_5`: equivalent: `recv`'s size only bounds
+  each read; the buffer and the lines taken from it are the same.
+
+Proof: `dongryphon/MoolaKata:46851539834`, killed 28, survived 4 (the four queued).
+
+Doubts:
+
+- `_3` is killed by the test's stand-in guard asserting the port it is asked of; through
+  `net.Guard` the port reaches only the resolver (`getaddrinfo(host, port)`), whose addresses
+  don't depend on it, and the guard judges by host alone. For the owner: the port is kept as the
+  guard's signature asks.
+- `_15` (21 seconds) is killed by pinning the 20-second timeout, a value no requirement names;
+  `_12` (no timeout, a read that could wait forever) is the one that matters.
+- The TLS tests stand in for the handshake only: a real `ssl.SSLContext` subclass whose
+  `wrap_socket` records how it was called and gives the server's certificate as DER bytes; the
+  real-socket check stays in `test_mocks.py`. `_connected` now takes `tls` (and any field) from
+  its caller.
+- Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
+  linked), deleted after.
