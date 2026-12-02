@@ -432,3 +432,25 @@ Doubts:
 - `_figures`' rule drops a bare whole quantity on a row of fewer than three numbers (a `12 1,200` row reads as value 1,200 and no quantity), as its docstring says; the test pins that with a value-only row, not with a dropped quantity.
 - The first proof helper call again printed "the run didn't appear" though the run had started (46938355003, on aecab295); I waited on it with `prove.py ... --run 46938355003`.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly the 5 above survived, the rest killed.
+
+## Batch 19
+
+Files: `web/server/tests/test_brokerage.py` (test `test_an_activity_line_is_its_words_before_its_figures_its_kind_its_sign_and_its_symbol`, through `parse` with a statement `CROSSING` whose period runs from December into January, asserting each `Activity` whole: a dividend's starred, dotted, wide-spaced description and its symbol, an interest line's none, lines of no known words read by their sign (negative, exactly 1.00, 0.00), a trade of one figure and no symbol, and a trade's and a read line's descriptions past 200 characters). No stubs.
+
+Counts (31): killed 30, standing 0, queued 1, bug 0, still left 0.
+
+Queued (in moolakata/importers/brokerage.py, `_activity`):
+
+- `x__activity__mutmut_17`: remove: `description`'s `if first else rest`; `figures` is `_numbers(rest)`, the same `NUMBER` over the same text, and the line before returns None when it is empty, so `NUMBER.search(rest)` always finds a figure and the `else rest` is never taken.
+
+Proof: `EpiphanySoft/MoolaKata:46944563140`, killed 30, survived 1 (exactly the 1 queued).
+
+Doubts:
+
+- `x__activity__mutmut_86` (`amount >= 0`) is killed by a 0.00 line of no known words, which reads as a `withdrawal` of `-0.00` (equal to 0, so the totals don't move). I pinned it as the importers' shared rule: OFX (`ofx.py` `BANK_KINDS.get(..., "deposit" if t.trnamt > 0 else "withdrawal")`) and CSV (`csvfile.py`) read a 0 the same way. The owner may rather a 0.00 line be no line (as "a row of 0.00 is no payment" for loans, S1.9, and the walk's zero-amount transfer that counts nowhere); then the test's 0.00 row changes, and it's a `bug:` across all three importers.
+- The year rule (mutmut_3: a December line on a January statement is the year before) is `statements._year_for`'s, shown through this importer's own `period_end`; no requirement states it beyond S1.3.3.8's dated lines.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly `_17` survived, the rest killed, as the proof shows.
+
+## Batch 18 follow-up
+
+`_figures` dropping a bare whole quantity on a row of fewer than three numbers is a **bug**: `bug:` `Bond Fund 12 1,200.00` reads as value 1,200.00 with no quantity, where it should be quantity 12 and value 1,200.00. Against the importer's own rule: `_figures_start` puts "the whole numbers just before" the first point-or-comma figure among the figures on purpose ("a quantity of whole shares"), and they are read so on a row of three (`ABC ACME CORP 10 230.00 2,300.00`, quantity 10) and with a point on a row of two (`Bond Fund 12.000 1,200.00`, quantity 12.000); `_figures`' filter, meant for a fund's name (*2045*), then drops them on a row of two. Against S1.3.3.8.2: a position's quantity is read and checked against what MoolaKata holds, so a dropped quantity leaves the holdings check without one. A name's own number never reaches the filter by that path (`_figures_start` keeps a number with words after it in the name: `Target 2045 Fund 1,200` still reads value alone); the filter is still needed for a name line with no point-or-comma figure (`Vanguard Target Retirement 2045 Trust`, the first line of a two-line row). Test: `test_a_rows_whole_shares_beside_its_value_alone_are_its_quantity` in `web/server/tests/test_brokerage.py`, `xfail(strict=True, reason="mutation bug: ...")`, failing today on the quantity (None for 12).
