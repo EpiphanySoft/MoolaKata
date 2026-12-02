@@ -693,3 +693,63 @@ Doubts:
 - The new tests call `refresh.install()` as the file's other fee test does (stored closes are read
   through it). No stubs. Local tries used a scratch copy of the package (with `web/VERSION`,
   `web/ui` and `docs` linked), deleted after; they matched the proof exactly.
+
+## Batch 15
+
+Files: `web/server/tests/test_bitcoin_sync.py`, `web/server/tests/test_bitcoin_dates.py`.
+
+Counts (35): killed 28, standing 0, queued 7, bug 0, still left 0.
+
+Killed: `x_record__mutmut_26`, `_34`–`_36`, `_75`, `_76`, `_78`, `_79`, `_90`, `_102`, `_117`,
+`_119`, `_120`, `_122`–`_124`, `_128`–`_130`, `_133`, `_134`, `_137`, `_138` (S1.6.2.6: a read's
+transfers recorded whole: the first read makes the coin BTC, "Bitcoin", crypto; coins received
+a transfer in at 0, "Received bitcoin", memo the txid alone though the sender paid a fee, no lot
+method; coins sent a transfer out at 0, "Sent bitcoin", by the wallet's own lot method (`hifo`),
+memo "txid … · network fee 12,000 sats"; a coinjoin's send of nothing but the wallet's share
+"Network fee", quantity 0, memo ending "1,500 sats (this wallet's share)"); `_56`, `_57` (a
+transaction is recorded exactly 6 deep, one of unknown depth too, and one 5 deep waits without
+holding back the others, though dated earlier: block times aren't in order); `_162` (the same
+transaction read again once bitcoin has a price values its fee that waited);
+`x__keep_moments__mutmut_7`, `_9` (in test_bitcoin_dates: a recorded moment stays, with its
+date, when a later read has another, the transaction mined again in another block; a read gives
+a moment only to its own wallet's record, not to another user's wallet in the same transaction).
+
+Queued:
+
+- `moolakata.bitcoin.sync.x_record__mutmut_12`: equivalent: `have` is only asked for
+  `btc:<txid>`, which `like("btc:%")` always matches; without the filter the set holds the
+  account's other fitIds too, none of which can equal one.
+- `moolakata.bitcoin.sync.x_record__mutmut_17`: equivalent: SQLite's LIKE ignores ASCII case,
+  so `BTC:%` matches what `btc:%` does (as batch 14's `revalue_fees` `_17`).
+- `moolakata.bitcoin.sync.x_record__mutmut_33`: equivalent: `repo.instrument` upper-cases the
+  symbol both to find the coin and to make it, so `"btc"` finds and makes `BTC` the same.
+- `moolakata.bitcoin.sync.x_record__mutmut_59`: equivalent: a net of 0 is skipped above
+  (`not t.net`), so `<= 0` and `< 0` never differ.
+- `moolakata.bitcoin.sync.x_record__mutmut_60`: equivalent: `net` is whole sats (an `int` from
+  every source), so `< 1` is `<= 0`, and 0 is skipped above, as `_59`.
+- `moolakata.bitcoin.sync.x_record__mutmut_92`: equivalent: `record` runs `_keep_moments` on the
+  same read right after, which gives every row recorded without its moment the read's own
+  (`confirmedAt` is never None for a recorded one), so the row ends with the same moment.
+- `moolakata.bitcoin.sync.x_record__mutmut_104`: equivalent: the moment left out, given by
+  `_keep_moments` the same, as `_92`.
+
+Proof: `dongryphon/MoolaKata:46883450687`, killed 28, survived 7 (the seven queued).
+
+Doubts:
+
+- `_92`/`_104` for the owner: remove: `record` could leave `confirmedAt` to `_keep_moments` (or
+  keep both; setting it where the row is made reads plainer).
+- `_57` (`break` for `continue`) differs only when a shallower transaction sorts first, which
+  needs block times out of order (allowed: a block's time need only pass the median of the 11
+  before it). The test pins that case; a reader may count it as near-equivalent, but a `break`
+  there would hold back a deep transaction for an hour.
+- `_keep_moments__mutmut_9`: pinned as the code's rule, the first moment kept with its date. A
+  reorganisation that mines the transaction again in another block is the only way a read has a
+  different moment; the owner may prefer the latest moment kept (the date would still stay).
+- `_keep_moments__mutmut_7`: killed with another user's wallet in the same transaction: `record`
+  runs in an unscoped session (`sync_account`), so the account filter is the only one; without
+  it a read would write another user's rows (the same true moment, but not its wallet's read).
+- No stubs: records are made by `sync.record` on real rows, the price as a stored close with
+  `refresh.install()` as the file's other fee tests do. Local tries used a scratch copy of the
+  package (with `web/VERSION`, `web/ui` and `docs` linked), deleted after: 28 killed, the 7
+  queued survived.
