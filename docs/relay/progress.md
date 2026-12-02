@@ -753,3 +753,70 @@ Doubts:
   `refresh.install()` as the file's other fee tests do. Local tries used a scratch copy of the
   package (with `web/VERSION`, `web/ui` and `docs` linked), deleted after: 28 killed, the 7
   queued survived.
+
+## Batch 16
+
+Files: `web/server/tests/test_bitcoin_sync.py`, `web/server/tests/test_bitcoin_transfers.py`.
+
+Counts (32): killed 14, standing 0, queued 18, bug 0, still left 0.
+
+Killed: `x_sync_all__mutmut_15`–`_17` (the hourly read asks the explorer for each live, open
+wallet's addresses and nothing else: not a deleted wallet, a closed one, nor a checking
+account); `_70`, `_71` (one wallet's unexpected failure doesn't stop the others being read, and
+the task then fails in the words "a wallet couldn't be read; the server's log says why");
+`_26` (a wallet's failure met before the server stops is still reported: `return` for `break`
+dropped it); `x__taken__mutmut_6`–`_8`, `_13`, `_14` (a side is taken only by its owner's own
+live pairs proposed or confirmed, not by one turned down or deleted, nor by another owner's; and
+through `propose`, a pair turned down frees its sides to pair with another: coins sent to an
+exchange pair with its next line of the same amount); `x__chain__mutmut_4`–`_6` (a wallet's row's
+transaction on the chain is its txid; a fee's rows (`btcfee:`, `btcfeecash:`), an import's line
+and a typed one have none).
+
+Queued:
+
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_2`: equivalent: unread text (an `unscoped=` reason).
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_3`: equivalent: unread text, as `_2`.
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_32`: equivalent: unread text, as `_2`.
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_33`: equivalent: unread text, as `_2`.
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_5`: remove: `chosen`'s `server` parameter is never
+  read (as batch 13's `sync_account` `_5`), so `chosen(None, s)` is the same.
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_23`: equivalent: `error` is only tested for truth
+  (`error or …`, `if error`) and never returned, so `""` acts as `None` throughout.
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_48`: equivalent: unread text (a log line's argument).
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_49`: equivalent: unread text (a log line's wording).
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_50`: equivalent: unread text (a log line's argument).
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_51`: equivalent: unread text (a log line's wording).
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_57`: equivalent: unread text, as `_48`.
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_58`: equivalent: unread text, as `_49`.
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_59`: equivalent: unread text, as `_50`.
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_60`: equivalent: unread text, as `_51`.
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_63`: equivalent: unread text (a log line's argument;
+  `log.exception` still logs the traceback).
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_64`: equivalent: unread text, as `_63`.
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_65`: equivalent: unread text, as `_63`.
+- `moolakata.bitcoin.sync.x_sync_all__mutmut_66`: equivalent: unread text, as `_63`.
+
+Proof: `dongryphon/MoolaKata:46890652605`, killed 14, survived 18 (the eighteen queued).
+
+Doubts:
+
+- `_taken__mutmut_6` is killed by a direct test of `_taken`; through `propose` it can't matter:
+  a match only ever holds its owner's transactions (`propose` makes it from the owner's
+  accounts, and no account changes owner). shape: the owner filter is redundant for the result
+  (it is the index's lead column, so it stays cheaper to keep).
+- `_taken__mutmut_7` is killed with a match marked deleted directly (`mark_deleted`): no code
+  deletes a match on its own. A match whose transaction is deleted is deleted only through its
+  Effective view (`TransferMatchEffective`), while `_taken` reads the match's own column, so in
+  an unscoped `propose` (the hourly read) a pair whose one side was deleted may still take the
+  other side and keep it from pairing again. Not tried; may be worth a look by the owner.
+- `_chain__mutmut_4`–`_6` are killed by a direct test of `_chain`'s stated result; its callers
+  only compare `_chain` values for equality and truth, so through them stripping the prefix
+  can't matter (remove: `_chain` could return the fitId as is).
+- The log lines are queued as unread text per the notes, though the task's error words send an
+  admin to the server's log; the traceback `log.exception` writes stays under every change.
+- Stand-ins: the explorer only (`sync.source` monkeypatched, the network boundary), as the file's
+  other tests; a `RuntimeError` it raises stands for any unexpected failure, and it sets
+  `ctx.stop` to stand for the server stopping during a read. Wallets are made, deleted and closed
+  through the API; pairs by `sync.record` and `propose` on real rows. Local tries used a scratch
+  copy of the package (with `web/VERSION`, `web/ui` and `docs` linked), deleted after; they
+  matched the proof exactly.
