@@ -483,3 +483,23 @@ Doubts:
 - The bounds pinned (a NUL in the first 4096 bytes, the first 64 KiB looked at, the first ten lines of the table, the delimiter guessed from the first 8192 characters) are the code's; no requirement states them. The CSV requirement is cited as S1.3.2, as the file's other tests do.
 - A file split by a pipe reads as one column (the delimiter is a comma, a semicolon or a tab, a comma when none is found); pinned as the code has it.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly the 10 above survived, the rest killed.
+
+## Batch 21
+
+Files: `web/server/tests/test_importers.py` (tests `test_a_csvs_header_is_the_first_of_its_first_15_rows_of_two_cells_one_naming_a_date`, direct on `header_row`; `test_a_proposal_guesses_trade_columns_only_for_an_account_that_holds_instruments`, the whole mapping with and without `trades`; `test_a_proposals_preview_is_its_first_eight_rows`; `test_a_proposals_date_format_is_read_from_the_rows_that_reach_the_date_column`; `test_a_semicolon_csv_is_read_by_its_own_delimiter`, through `propose` and `read`; `test_a_blank_line_after_a_csvs_first_row_ends_its_rows`; `test_an_amount_with_anything_but_its_figure_left_is_refused`; `test_amounts_as_banks_write_them` gains `12.00 USD`, `1 234.56`, `-` and `--`; `test_a_csv_that_cant_be_read_says_why` pins the empty file's whole text; `test_a_mapping_names_each_column_it_lacks_at_its_field` gains a credit column alone; `test_a_csv_proposal_with_an_amount_column_drops_debit_and_credit` gains an amount beside a debit alone and a credit alone). No stubs.
+
+Counts (29): killed 28, standing 0, queued 1, bug 0, still left 0.
+
+Queued (in moolakata/importers/csvfile.py, `amount`):
+
+- `x_amount__mutmut_35`: shape: `(t.startswith("(") or t.endswith(")"))`; only a lone bracket (`(12.00` or `12.00)`) tells the two apart, and the code reads it as +12.00 (the strip takes the bracket off, the sign stays). No file is known to write one; the owner may rather refuse a lone bracket as not an amount (then today's +12.00 is a `bug:`), which makes the shape impossible.
+
+Proof: `EpiphanySoft/MoolaKata:46959044316`, killed 28, survived 1 (exactly the 1 queued).
+
+Doubts:
+
+- `x__rows__mutmut_2` and `_11` (`blank` starting True, or set to None after a row) were already killed by batch 20's `test_a_csvs_delimiter_is_a_comma_a_semicolon_or_a_tab_from_its_first_8192_characters` (`_table(...)`'s gaps `[False, False]`); counted killed here. Through the callers they can't matter: `_body_end` reads gaps from `header + 2` on, so the first row's gap is never read (shape/remove: the starting value is unread).
+- `x_propose__mutmut_1` (`trades=True` by default) is killed by calling `propose(data)` in the test (notes item 3); its one caller, `receipts/worker.py`, always passes `trades`, so the default is read only by tests (remove: the default).
+- `check_mapping` accepts a debit or a credit column alone, though its message reads "or the debit and credit columns"; pinned as the code has it.
+- Not a survivor of this batch, but seen: `amount("4,50")` reads 450, a European decimal comma without a thousands group (only `1.234,56` is read that way). A semicolon-split European file would read its small amounts 100 times too big. Possibly a bug for the coordinator to weigh.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly `_35` survived, the rest killed, as the proof shows.
