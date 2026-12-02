@@ -14,7 +14,8 @@ from moolakata import clock
 from moolakata.auth import twostep
 from moolakata.auth.tokens import digest
 from moolakata.store.entities.core import Activity, Secret
-from moolakata.store.entities.users import RecoveryCode, Session
+from moolakata.store.entities.users import RecoveryCode, Session, User
+from moolakata.store.repos import secrets as secret_repo
 
 PW = "a long user passphrase"
 T0 = dt.datetime(2026, 10, 13, 12, 0, 0, tzinfo=dt.UTC)
@@ -412,3 +413,56 @@ def test_new_recovery_codes_are_logged_about_their_user_as_their_own_doing(serve
     turn_on(c)
     assert c.post("/ui/api/profile/two-step/recovery-codes").status_code == 200
     assert _entry(server, "user.recovery-codes")[:4] == (jane.id, "user", jane.id, jane.id)
+
+
+def test_turning_it_off_while_it_is_off_is_refused_with_the_words_shown(server):
+    make_user(server, "jane")
+    r = sign_in(server, "jane").post("/ui/api/profile/two-step/off")
+    words = "Two-step sign-in is off."
+    assert (r.status_code, r.json()["code"], r.json()["detail"]) == (409, "two-step-off", words)
+    [error] = r.json()["errors"]
+    assert (error["field"], error["code"], error["message"]) == (None, "two-step-off", words)
+
+
+def test_turning_it_off_keeps_nothing_of_it_and_tells_the_admins_and_the_user(server, frozen):
+    jane = make_user(server, "jane")
+    c = sign_in(server, "jane")
+    turn_on(c)
+    # Setting up starts only while it is off, so no seed waits beside a confirmed one; one is
+    # put here all the same, as turning it off leaves no seed of either kind.
+    with server.db.tx(unscoped="test") as s:
+        secret_repo.put(
+            s, server.keys.secrets, "User", jane.id, twostep.PENDING_SEED, "A" * 32, jane.id
+        )
+    assert c.post("/ui/api/profile/two-step/off").status_code == 200
+    with server.db.read(unscoped="test") as s:
+        assert s.scalars(select(Secret).where(Secret.recordId == jane.id)).all() == []
+        assert s.scalars(select(RecoveryCode).where(RecoveryCode.userId == jane.id)).all() == []
+        user = s.get(User, jane.id)
+        # No step of the old seed is remembered: a seed set up later starts afresh.
+        assert (user.twoStepAt, user.totpLastStep) == (None, None)
+    # The admins see it in the activity log, about the user, as the user's own doing.
+    assert _entry(server, "user.two-step-off") == (jane.id, "user", jane.id, jane.id, True)
+    mail = mails(server)[-1]
+    assert (mail["To"], mail["Subject"]) == ("jane@home.lan", "Two-step sign-in was turned off")
+    assert mail.get_content().endswith(
+        "was just turned off. Signing in now needs only your password.\n\n"
+        "If you didn't do this, tell an admin.\n"
+    )
+
+
+def test_an_admins_reset_is_logged_as_the_admins_doing_and_tells_the_user_how_to_turn_it_on(
+    server, admin_client, frozen
+):
+    jane = make_user(server, "jane")
+    turn_on(sign_in(server, "jane"))
+    assert admin_client.post(f"/ui/api/users/{jane.id}/two-step/reset").status_code == 200
+    with server.db.read(unscoped="test") as s:
+        admin = s.scalars(select(User).where(User.username == "admin")).one().id
+    assert _entry(server, "user.two-step-reset") == (admin, "user", jane.id, jane.id, True)
+    mail = mails(server)[-1]
+    assert mail["To"] == "jane@home.lan"
+    assert mail.get_content().endswith(
+        "was just turned off. Ada Admin, an admin, turned it off for you. Sign in with your "
+        "password, and turn it on again in Profile.\n\nIf you didn't do this, tell an admin.\n"
+    )
