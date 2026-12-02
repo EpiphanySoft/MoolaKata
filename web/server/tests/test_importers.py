@@ -608,6 +608,27 @@ def test_a_trade_historys_rows_are_read_whole():
     }
 
 
+def test_a_trade_rows_action_that_names_no_kind_reads_as_cash_by_its_amounts_sign():
+    """S1.3.2: a row of a trade history whose action is blank or names none of the known words
+    (a broker's *Journal*) is cash, read as a bank row is: a deposit above 0, a withdrawal
+    otherwise, a written 0.00 included."""
+    data = (
+        b"Date,Action,Symbol,Amount,Description\n"
+        b"2026-09-01,Journal,,1.00,In\n"
+        b"2026-09-02,Journal,,0.00,Nothing\n"
+        b"2026-09-03,Journal,XYZ,-0.01,Out\n"
+        b"2026-09-04,,,25.00,Unnamed\n"
+    )
+    m = csvfile.propose(data, trades=True)["mapping"]
+    assert (m["action"], m["symbol"]) == ("Action", "Symbol")
+    assert csvfile.read(data, m).rows == [
+        Row(dt.date(2026, 9, 1), "deposit", D("1.00"), payee="In"),
+        Row(dt.date(2026, 9, 2), "withdrawal", D(0), payee="Nothing"),
+        Row(dt.date(2026, 9, 3), "withdrawal", D("-0.01"), payee="Out"),
+        Row(dt.date(2026, 9, 4), "deposit", D("25.00"), payee="Unnamed"),
+    ]
+
+
 @pytest.mark.xfail(
     strict=True,
     reason="mutation bug: a mapped action column is read only when a symbol column is mapped",
