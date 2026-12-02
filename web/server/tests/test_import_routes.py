@@ -137,19 +137,21 @@ def test_a_persons_oldest_uploads_give_way_until_what_they_hold_fits(monkeypatch
     assert other in imports._held
 
 
-def test_an_upload_is_swept_only_once_past_its_time(monkeypatch):
-    """S1.3.2: an upload waits 30 minutes; the routes still take it at its last instant
-    (`_held_for`), so the next upload sweeps it only after that."""
+@pytest.mark.xfail(strict=True, reason="walk: an expiry counts from its instant on")
+def test_an_upload_is_swept_from_the_instant_it_expires(monkeypatch):
+    """S1.3.2: an upload waits 30 minutes. An expiry counts from its instant on, so the next
+    upload sweeps one whose time has come, as the routes refuse it (`_held_for`,
+    `apply_mapping`), and keeps one still a moment short of it."""
     monkeypatch.setattr(imports, "_held", {})
     start = dt.datetime(2026, 9, 1, 12, 0, tzinfo=dt.UTC)
     monkeypatch.setattr(clock, "_fixed", start)
     first = imports._hold(b"x", "Acct_a", "Usr_jane", "export.csv")
     until = start + dt.timedelta(minutes=imports.HELD_MINUTES)
     assert imports._held[first].until == until
-    monkeypatch.setattr(clock, "_fixed", until)
+    monkeypatch.setattr(clock, "_fixed", until - dt.timedelta(microseconds=1))
     imports._hold(b"x", "Acct_a", "Usr_jane", "export2.csv")
     assert first in imports._held
-    monkeypatch.setattr(clock, "_fixed", until + dt.timedelta(microseconds=1))
+    monkeypatch.setattr(clock, "_fixed", until)
     imports._hold(b"x", "Acct_a", "Usr_jane", "export3.csv")
     assert first not in imports._held
 
