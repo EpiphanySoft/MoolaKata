@@ -409,3 +409,67 @@ Doubts:
   its caller.
 - Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
   linked), deleted after.
+
+## Batch 9
+
+Files: `web/server/tests/test_bitcoin_sources.py`, `web/server/tests/test_wallets.py`.
+
+Counts (38): killed 26, standing 0, queued 12, bug 0, still left 0.
+
+Killed: `xǁElectrumǁcall__mutmut_2`, `_7`, `_8`, `_9` (each request is JSON-RPC 2.0, its keys
+exactly `jsonrpc`, `id`, `method`, `params`, with an id of its own); `_30`, `_31`, `_32` (only a
+line without an id is a notice: one with another request's id that names a method is refused,
+a row in `test_wallets.py`'s answer-not-to-the-request test); `xǁElectrumǁ_tx__mutmut_6`, `_14`
+(a raw transaction is asked for as hex: a stand-in server that, as Electrum servers do, refuses
+a `verbose` that isn't a boolean and gives a dict for true); `xǁElectrumǁ_history__mutmut_10`,
+`_13`, `_26`, `_28`, `_43`, `_46` (a history, tip or header answer of another kind than asked is
+refused naming its request, exact words); `_24` (a wallet without transactions asks only its
+histories, never the tip); `_35`, `_36`, `_37`, `_57`, `_58`, `_59`, `_71`, `_73` (a transaction
+is dated by its block's header, read little-endian at bytes 68 to 72 of Bitcoin's real genesis
+header, whose bits follow and aren't zero; each block's header asked once, none for height 0 or
+-1; block 1 is dated and 10 deep at tip 10); `_92`, `_97` (a spend from three inputs, two ours
+and one another's, has the whole fee and touches each of our addresses an input or output
+names).
+
+Queued:
+
+- `moolakata.bitcoin.sources.xǁElectrumǁcall__mutmut_3`: equivalent: ids counting down (-1, -2,
+  …) are still each request's own, as batch 7's `__init__` `_12`.
+- `moolakata.bitcoin.sources.xǁElectrumǁcall__mutmut_4`: equivalent: ids counting by 2 are still
+  each request's own, as `_3`.
+- `moolakata.bitcoin.sources.xǁElectrumǁcall__mutmut_23`: equivalent: no Electrum answer read
+  carries a float (heights, hex, version strings), as batch 7's Esplora `_get` `_23`.
+- `moolakata.bitcoin.sources.xǁElectrumǁcall__mutmut_25`: equivalent: as `_23`.
+- `moolakata.bitcoin.sources.xǁElectrumǁcall__mutmut_26`: equivalent: `""` is no dict, as None
+  isn't, so an unreadable line is refused alike.
+- `moolakata.bitcoin.sources.xǁElectrumǁ_tx__mutmut_10`: equivalent: the protocol's `verbose`
+  defaults to false, so leaving it out asks for the same hex.
+- `moolakata.bitcoin.sources.xǁElectrumǁ_history__mutmut_33`: equivalent: the tip is read only
+  for a transaction, and with no transactions there is none.
+- `moolakata.bitcoin.sources.xǁElectrumǁ_history__mutmut_68`: equivalent: `times` holds only
+  heights above 0, so `times.get` of 0 or below is None either way.
+- `moolakata.bitcoin.sources.xǁElectrumǁ_history__mutmut_70`: equivalent: as `_68`.
+- `moolakata.bitcoin.sources.xǁElectrumǁ_history__mutmut_87`: equivalent: only a coinbase spends
+  the null txid, and a coinbase has exactly one input (consensus), so `break` after it is
+  `continue`.
+- `moolakata.bitcoin.sources.xǁElectrumǁ_history__mutmut_102`: equivalent: unread value: at net 0
+  the only reader, `sync`, skips the transaction (`not t.net`), and reads a fee only when net is
+  below 0.
+- `moolakata.bitcoin.sources.xǁElectrumǁ_history__mutmut_103`: equivalent: as `_102`.
+
+Proof: `dongryphon/MoolaKata:46854955190`, killed 26, survived 12 (the twelve queued).
+
+Doubts:
+
+- `_102`/`_103`: Esplora gives a fee whenever an input is ours (`paid`), Electrum only when net is
+  below 0; the two differ only at net 0 or above with an input of ours (a coinjoin), where
+  `sync` reads no fee. Not pinned either way; the owner may want one rule for both sources.
+- `_30`–`_32` pin that a line with an id and a method is refused as another request's answer; the
+  Electrum protocol has no server-to-client requests, so that is today's reading, not a
+  protocol rule.
+- `_24` and `_35`/`_36` are killed by the requests asked (no tip for an empty wallet, no header
+  for height 0 or -1, one per block); through `sync` only a failing extra request would differ
+  (a real server has no header for -1).
+- Local tries used a scratch copy of the package (with `web/VERSION`, `web/ui` and `docs`
+  linked), deleted after; the local tries matched the proof exactly. No stubs beyond the
+  existing ones (the socket and the server's answers, outside boundaries).
