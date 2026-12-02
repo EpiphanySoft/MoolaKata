@@ -2,7 +2,6 @@
 S13.7): each refusal at its field (or status), with its code and words, and the paths few
 requests take."""
 
-import dataclasses
 import datetime as dt
 import json
 import re
@@ -12,7 +11,7 @@ import pytest
 from conftest import make_user, new_client, sign_in
 from edits import change, make, remove, saved
 from sqlalchemy import select
-from test_users import kinds, mails, set_public_url
+from test_users import dev_services, kinds, mails, set_public_url
 
 from moolakata import clock, ids, settings
 from moolakata.auth import passwords, sessions, signup
@@ -744,12 +743,6 @@ def test_a_lapsed_sign_up_link_keeps_no_password_hash_from_its_very_end(server, 
         assert signup.prune(s) == 0
 
 
-def _dev(server) -> accounts.Services:
-    """The services of a server in dev mode: sign-up opens without SMTP, its links are built
-    on localhost and its emails written to the mail folder."""
-    return accounts.Services(dataclasses.replace(server.config, dev=True), server.services.mailer)
-
-
 def _sign_up(s, svc, **fields) -> None:
     form = {
         "display_name": "Erin Shaw",
@@ -795,7 +788,7 @@ def test_a_sign_up_refuses_each_field_at_its_own_with_the_words_shown(server, fi
         settings.put(s, "signupEnabled", True, None)
         settings.put(s, "signupDomains", ["shaw.family", "home.lan"], None)
         with pytest.raises(Problem) as refused:
-            _sign_up(s, _dev(server), **fields)
+            _sign_up(s, dev_services(server), **fields)
     assert refused.value.status == 422
     assert [(e.field, e.code, e.message) for e in refused.value.errors] == errors
 
@@ -803,7 +796,7 @@ def test_a_sign_up_refuses_each_field_at_its_own_with_the_words_shown(server, fi
 def test_a_sign_up_mails_its_link_once_while_its_request_waits(server, frozen):
     """S10.1.4.1: a new address gets a link to confirm it, good for a day, in the household's
     name; asking again while that request waits is answered the same and sends nothing."""
-    svc = _dev(server)
+    svc = dev_services(server)
     with server.db.tx(unscoped="test") as s:
         settings.put(s, "signupEnabled", True, None)
         settings.put(s, "householdName", "Shaw", None)
@@ -990,7 +983,7 @@ def test_an_approved_request_becomes_a_user_who_is_told_where_to_sign_in(server,
     with server.db.tx(unscoped="test") as s:
         by = _deciding(s)
         req = _request(s, "erin@shaw.family", "waiting", T0)
-        u = signup.approve(s, _dev(server), by, req.id, [])
+        u = signup.approve(s, dev_services(server), by, req.id, [])
         s.flush()
         assert u.passwordChangedAt == T0
         assert s.get(Person, u.personId).ownerId == by.id
@@ -1016,7 +1009,7 @@ def test_a_username_taken_since_the_request_is_refused_with_the_words_shown(serv
     with server.db.tx(unscoped="test") as s:
         req = _request(s, "erin@shaw.family", "waiting", T0)
         with pytest.raises(Problem) as taken:
-            signup.approve(s, _dev(server), _deciding(s), req.id, [])
+            signup.approve(s, dev_services(server), _deciding(s), req.id, [])
         words = (
             "The username erin was taken since the request was made: reject it, and ask them "
             "to choose another."
@@ -1040,7 +1033,7 @@ def test_a_rejected_request_tells_the_admins_and_the_person_in_the_households_na
         settings.put(s, "householdName", "Shaw", None)
         by = _deciding(s)
         req = _request(s, "erin@shaw.family", "waiting", T0)
-        signup.reject(s, _dev(server), by, req.id)
+        signup.reject(s, dev_services(server), by, req.id)
         assert (req.status, req.decidedAt, req.decidedById) == ("rejected", T0, by.id)
         s.flush()
         (a,) = s.scalars(select(Activity).where(Activity.kind == "signup.rejected")).all()

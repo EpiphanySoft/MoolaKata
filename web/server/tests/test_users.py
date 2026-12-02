@@ -1,3 +1,4 @@
+import dataclasses
 import datetime as dt
 import email
 import re
@@ -45,6 +46,12 @@ def kinds(server) -> list[str]:
 def set_public_url(server):
     with server.db.tx(unscoped="test") as s:
         settings.put(s, "publicUrl", "https://money.home.lan", None)
+
+
+def dev_services(server) -> accounts.Services:
+    """The services of a server in dev mode: sign-up opens without SMTP, its links are built
+    on localhost and its emails written to the mail folder."""
+    return accounts.Services(dataclasses.replace(server.config, dev=True), server.services.mailer)
 
 
 # ---------- signing in and sessions (S13.7.1) ----------
@@ -1054,3 +1061,90 @@ def test_a_link_is_good_for_its_own_purpose_until_its_very_end_refused_with_the_
                 "link-not-valid",
                 "This link has expired or was already used.",
             ), token
+
+
+# ---------- an invitation, called directly ----------
+
+
+def test_an_invitation_makes_a_user_the_admin_added_and_mails_a_link_for_seven_days(server, frozen):
+    """S10.1.3: the invited user's person is added by the inviting admin (S10.10.2); the
+    activity is about the new user, theirs and the admins'; the email names who invited and
+    the household, and links to the welcome, built from the config (dev mode: localhost, no
+    public URL), its link good for the 7 days it says."""
+    from moolakata.mail import EXPIRES
+    from moolakata.store.entities.education import Person
+
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "householdName", "Shaw", None)
+        by = accounts.by_login(s, "admin")
+        u = accounts.invite(
+            s, dev_services(server), by, " Eve Shaw ", " Eve ", " Eve@Home.LAN ", [], "female"
+        )
+        s.flush()
+        assert (u.username, u.displayName, u.email) == ("eve", "Eve Shaw", "eve@home.lan")
+        assert s.get(Person, u.personId).ownerId == by.id
+        (a,) = s.scalars(select(Activity).where(Activity.kind == "user.invited")).all()
+        assert (a.actorId, a.subjectKind, a.subjectId, a.ownerId, a.forAdmins) == (
+            by.id,
+            "user",
+            u.id,
+            u.id,
+            True,
+        )
+        uid = u.id
+    (msg,) = mails(server)
+    assert (msg["To"], msg["Subject"]) == ("eve@home.lan", "Ada Admin invited you to MoolaKata")
+    assert msg[EXPIRES] == (frozen + dt.timedelta(days=7)).isoformat()
+    path, token = last_link(server)
+    assert path == f"https://localhost:{server.config.port}/ui/welcome"
+    assert msg.get_content() == (
+        "Hello Eve Shaw,\n\nAda Admin invited you to Shaw's MoolaKata, where the household "
+        "keeps its accounts, budgets and plans.\n\nYour username is eve. Choose your password "
+        f"here:\n\n{path}#{token}\n\nThe link works once, for 7 days.\n"
+    )
+    with server.db.read(unscoped="test") as s:
+        assert accounts.peek_invitation(s, token).id == uid
+
+
+def test_an_invitations_refusals_come_at_once_each_at_its_field_with_the_words_shown(server):
+    # S10.1.3, R3.7: every refusal at once; R3.11: a blank username is refused, never read as
+    # one. Nothing is made and nothing mailed.
+    with pytest.raises(Problem) as e, server.db.tx(unscoped="test") as s:
+        accounts.invite(
+            s,
+            dev_services(server),
+            accounts.by_login(s, "admin"),
+            "Eve",
+            "",
+            "eve@home.lan",
+            ["Group_00000000000000000000000000"],
+            "other",
+        )
+    assert [(f.field, f.code, f.message) for f in e.value.errors] == [
+        (
+            "username",
+            "username-invalid",
+            "2 to 32 lowercase letters, digits, dots, dashes or underscores, starting with a "
+            "letter or digit.",
+        ),
+        ("sex", "sex-invalid", "Female or male."),
+        ("groupIds", "group-unknown", "Choose existing groups."),
+    ]
+    with server.db.read(unscoped="test") as s:
+        assert accounts.by_login(s, "eve") is None
+    assert mails(server) == []
+
+
+def test_an_invitation_resent_to_a_user_who_has_joined_is_refused_with_the_words_shown(server):
+    # S10.1.3: only a user who hasn't joined has an invitation to resend.
+    ann = make_user(server, "ann")
+    with pytest.raises(Problem) as e, server.db.tx(unscoped="test") as s:
+        accounts.resend_invitation(
+            s, dev_services(server), accounts.by_login(s, "admin"), s.get(User, ann.id)
+        )
+    words = "Ann has already joined."
+    assert (e.value.status, e.value.code, e.value.detail) == (409, "already-joined", words)
+    assert [(f.field, f.code, f.message) for f in e.value.errors] == [
+        (None, "already-joined", words)
+    ]
+    assert mails(server) == []
