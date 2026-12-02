@@ -181,3 +181,28 @@ Doubts:
 - `x_answer_pair__mutmut_124` and `_151` (the `deleted` filters on the pairing and on the replaced connector) counted killed, as batches 5 to 7 did: the transaction is unscoped, so no access view applies; the tests set `deletedAt` themselves, since no code deletes a Connector.
 - The refusal words pinned (`sealing-unsigned`, `keys-unsigned`, `code-used`) are what the connector shows its admin from the server's answer; protocol §7 lists the codes with a gloss but not the words.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
+
+## Batch 9
+
+Files: `web/server/tests/test_connector.py` (tests `test_a_deleted_connector_is_neither_heard_nor_unpaired`, `test_a_paired_connectors_key_is_found_as_its_action_or_its_status_key`, `test_a_reports_answer_lists_each_connections_own_live_accounts`, `test_unpair_ends_every_live_pairing_and_drops_the_address_awaiting_accept`, `test_confirm_and_accept_are_recorded_for_admins_by_the_admin_who_did_them`). No stubs.
+
+Counts (31): killed 25, standing 0, queued 6, bug 0, still left 0.
+
+Queued (all in moolakata/connector/manage.py):
+
+- `x_confirm__mutmut_2`: equivalent: unread text, the transaction's unscoped reason `"XXconnector.manage: confirmXX"`.
+- `x_confirm__mutmut_3`: equivalent: unread text, the transaction's unscoped reason upper-cased.
+- `x_accept_address__mutmut_2`: equivalent: unread text, the transaction's unscoped reason `"XXconnector.manage: accept addressXX"`.
+- `x_accept_address__mutmut_3`: equivalent: unread text, the transaction's unscoped reason upper-cased.
+- `x_unpair__mutmut_4`: equivalent: unread text, the transaction's unscoped reason `"XXconnector.manage: unpairXX"`.
+- `x_unpair__mutmut_5`: equivalent: unread text, the transaction's unscoped reason upper-cased.
+
+Proof: `EpiphanySoft/MoolaKata:46869758987`, killed 25, survived 6 (exactly the 6 queued).
+
+Doubts:
+
+- `x_unpair__mutmut_1`, `_2`, `_25`, `_26` (Unpair's default reason, and `_end` by whom and why) were already killed by batch 7's `test_an_ended_pairing_ends_its_own_connections_when_and_by_whom_it_ended`, which postdates the records; no new test for them.
+- `x_by_key__mutmut_22`/`_23` (`"XXactionXX"`, `"ACTION"`) are killed by a direct test of `by_key` (notes item 3), but no caller can tell: the one reader, `routes.paired`'s finder and the report route, compares the second value only to `"status"`. shape: the second value could be a `status` boolean, or the routes could test `== "action"` for the action key's calls.
+- `x_unpair__mutmut_22` (`newAddress = ""`) is killed by asserting the ended row's stored `newAddress` is None, as batch 7 did for `sealedCredential`. No reader sees it: the view and the alerts read only the live connector (`current`, `paired`), and an ended one never returns. remove: the clearing could go (or stay as tidiness); the owner may read it as `equivalent:` instead.
+- `x_unpair__mutmut_11` and `x_by_key__mutmut_8` (the `deleted` filters) counted killed, as batches 5 to 8 did: both lookups run unscoped (the Unpair transaction; the connector routes' finder), where no access view applies; the test sets `deletedAt` itself, since no code deletes a Connector.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after); outcomes matched the proof.
