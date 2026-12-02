@@ -974,3 +974,51 @@ Doubts:
   of such a receipt might rewrite its carried lots. Worth a look by whoever takes the bug.
 - Local tries used a scratch copy of the package (with `web/VERSION`, `docs` and `web/ui`
   linked), deleted after: 23 killed, the 11 queued survived.
+
+## Batch 19
+
+Files: `web/server/tests/test_wallets.py`.
+
+Counts (37): killed 35, standing 0, queued 2, bug 0, still left 0.
+
+Killed: `x__held_sats__mutmut_1`, `_3`–`_14`, `_17`, `_27`, `_28` (S1.6.4: a wallet holding
+2.5 BTC shows 250,000,000 sats: a whole BTC or more, so `* 100000001` shows; an ADA coin and a
+"BTC" ETF made first, the Grayscale Bitcoin Mini Trust's ticker (S2.1), are never read as its
+bitcoin); `_15` (no bitcoin known at all: 0 sats); `x__key_out__mutmut_1`, `_2`, `_6`, `_7`,
+`_12`, `_13`, `_26`, `_28`, `_31`, `_32`, `_34`–`_36` (S1.6.1.4: a zpub, a 2-of-3 sortedmulti
+descriptor and a typed address in one wallet, after a sync using receive 0 and 3: each key's own
+addresses and used ones, 44/2, 40/0, 1/0; the descriptor's threshold 2 and 3 keys, the others
+null); `x__view__mutmut_24`, `_68` (a chain shows its used addresses and up to ten past its last
+used one, receive 0 to 13 with receive 3 used; each address's `checkedAt` is the read's);
+`_52`, `_55`, `_56` (S13.8.6: a wallet's version goes up with a key added and never with another
+wallet's keys).
+
+Queued:
+
+- `moolakata.ui.wallets.x__view__mutmut_30`: equivalent: `r.used and r.chain is None` in place
+  of `r.used or r.chain is None` shows the same rows: a used address is at or below its chain's
+  last used index, so the index test shows it anyway, and a typed address (chain null, index
+  null) meets `0 <= -1 + SHOWN`. remove: `r.used or r.chain is None` restates the index test.
+- `moolakata.ui.wallets.x__view__mutmut_33`: equivalent: `(r.idx or 1)` differs from
+  `(r.idx or 0)` only at index 0 (1 against 0, both within `last + SHOWN` >= 9) or a null index
+  (a typed address, shown first by `r.chain is None`). remove/shape: an address on a chain always
+  has an index, so the `or 0` could go.
+
+Proof: `dongryphon/MoolaKata:46927788546`, killed 35, survived 2 (the two queued). prove.py
+didn't see the run appear within its 5 minutes (it was queued behind lane 8's run); attached
+with `--run`. One mutate job (37 changes) took about 70 minutes.
+
+Doubts:
+
+- Found beyond the batch: a wallet's `version` doesn't go up when one key replaces another
+  (ZPUB saved, then XPUB alone: 1 both times). `version_of`'s sum counts deleted keys only in an
+  unscoped read (3 there); the view's scoped read doesn't see the deleted ZPUB, so it sums 1.
+  Nothing in the UI reads the wallet view's version today, so no stale save slips through. The
+  test pins the case that holds (a key added). Fix or drop the field: the owner's call.
+- The holdings test relies on `.first()` with no order: `_5` and `_6` are killed because the
+  ADA coin and the "BTC" ETF are made first (rowid order, and the symbol index puts the ETF
+  before the coin). Correct today, but order-dependent; a `shape:` note for the owner: only one
+  live BTC coin exists (`ux_Instrument_symbol`), yet `_held_sats` doesn't exclude deleted
+  instruments (its query has no `NOT deleted`), unlike `repo.instrument`.
+- Local tries used a scratch copy of the package (with `web/VERSION`, `docs` and `web/ui`
+  linked), deleted after: 35 killed, the 2 queued survived.
