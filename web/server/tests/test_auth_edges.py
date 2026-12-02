@@ -4,15 +4,18 @@ requests take."""
 
 import datetime as dt
 
+import argon2
 import pytest
 from conftest import make_user, new_client, sign_in
 from edits import change, make, remove, saved
 from sqlalchemy import select
 from test_users import kinds, mails, set_public_url
 
-from moolakata.auth import passwords
+from moolakata import clock, ids, settings
+from moolakata.auth import passwords, sessions, signup
 from moolakata.auth import users as accounts
-from moolakata.store.entities.users import User, UserGroup
+from moolakata.auth.tokens import digest
+from moolakata.store.entities.users import SignupRequest, User, UserGroup
 
 PW = "a long user passphrase"
 NEW_PW = "another long passphrase"
@@ -584,3 +587,136 @@ def test_a_session_that_outlives_its_users_access_is_refused_and_ended(server):
     problem(c.get("/ui/api/profile"), 401, "account-disabled", "This account is disabled.")
     for x in (c, other):
         problem(x.get("/ui/api/profile"), 401, "not-signed-in", "Sign in to continue.")
+
+
+# ---------- passwords, sessions and sign-up's own rules, called directly ----------
+
+T0 = dt.datetime(2026, 10, 13, 12, 0, tzinfo=dt.UTC)
+
+
+@pytest.fixture
+def frozen():
+    clock.fix(T0)
+    yield
+    clock.fix(None)
+
+
+def test_tests_hash_at_argon2s_least_cost():
+    """Only the tests trade S13.7.3's cost for speed: argon2id at its least, one pass of 8 KiB."""
+    passwords.use_fast_hashing_for_tests()
+    p = argon2.extract_parameters(passwords.hash_password(PW))
+    assert (p.type, p.time_cost, p.memory_cost, p.parallelism) == (argon2.Type.ID, 1, 8, 1)
+
+
+@pytest.mark.parametrize("password", ["sunflower", "SunfloweR"])
+def test_a_common_password_is_refused_in_any_case(password):
+    """S13.7.3: the list's passwords are refused; it holds "sunflower" but neither
+    "SunfloweR" nor "SUNFLOWER"."""
+    assert passwords.problem(password, 1) == (
+        "password-too-common",
+        "This password is on the list of the most common ones. Choose another.",
+    )
+
+
+def test_a_new_token_for_a_change_of_privilege_keeps_when_the_password_was_given(server):
+    """S13.7.1, S13.7.2: the new token is not a new giving of the password, so the next
+    re-authentication still counts from the old one's."""
+    dan = make_user(server, "dan")
+    given = clock.now() - dt.timedelta(minutes=30)
+    with server.db.tx(unscoped="test") as s:
+        old_token = sessions.create(s, dan.id, False, auth_at=given)
+        token = sessions.rotate(s, sessions.by_hash(s, digest(old_token)), True)
+        row = sessions.by_hash(s, digest(token))
+        assert (row.userId, row.admin, row.authAt) == (dan.id, True, given)
+        assert sessions.by_hash(s, digest(old_token)) is None
+
+
+def test_ending_a_users_sessions_ends_theirs_alone_and_names_each(server):
+    """S13.7.1: signing out ends every session of that user, and no one else's."""
+    dan, eve = make_user(server, "dan"), make_user(server, "eve")
+    with server.db.tx(unscoped="test") as s:
+        dans = sorted(digest(sessions.create(s, dan.id, False)) for _ in range(2))
+        eves = digest(sessions.create(s, eve.id, False))
+        assert sorted(sessions.end_all(s, dan.id)) == dans
+        assert [sessions.by_hash(s, h) for h in dans] == [None, None]
+        assert sessions.by_hash(s, eves) is not None
+
+
+def test_the_prune_removes_the_sessions_sign_in_calls_expired_and_counts_them(server, frozen):
+    """A session is expired from the very end of either lifetime (S13.7.1, `sessions.find`),
+    and the prune removes it from then (schema.md §4.4.1)."""
+    dan = make_user(server, "dan")
+    with server.db.tx(unscoped="test") as s:
+        idle = settings.span(s, "sessionIdleMinutes")
+        tokens = [sessions.create(s, dan.id, False) for _ in range(3)]
+        rows = [sessions.by_hash(s, digest(t)) for t in tokens]
+        rows[0].expiresAt = T0
+        rows[1].lastSeenAt = T0 - idle
+        assert [sessions.find(s, t).ended for t in tokens] == ["expired", "expired", None]
+        assert sessions.prune(s) == 2
+        assert sessions.by_hash(s, digest(tokens[2])) is rows[2]
+        assert sessions.prune(s) == 0
+
+
+def test_sign_up_is_open_only_on_and_ready_and_names_its_domains_only_then(server):
+    """S10.1.4: on, with SMTP and the public URL its links are built from, or in dev mode,
+    which writes its emails to the folder; its domains only while it is open."""
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "signupDomains", ["shaw.family"], None)
+        assert signup.open_to(s, dev=True) == (False, []), "off"
+        settings.put(s, "signupEnabled", True, None)
+        assert signup.open_to(s, dev=True) == (True, ["shaw.family"])
+        settings.put(s, "smtpHost", "mail.home.lan", None)
+        assert signup.open_to(s, dev=False) == (False, []), "no public URL"
+        settings.put(s, "publicUrl", "https://mk.home.lan", None)
+        assert signup.open_to(s, dev=False) == (True, ["shaw.family"])
+
+
+def _request(s, email: str, status: str, confirm_by: dt.datetime, deleted=False):
+    req = SignupRequest(
+        id=ids.new_id("Sgnup"),
+        displayName="Erin Shaw",
+        username="erin",
+        email=email,
+        passwordHash="a hash",
+        sex="female",
+        status=status,
+        confirmBy=confirm_by,
+        deletedAt=T0 if deleted else None,
+    )
+    s.add(req)
+    s.flush()
+    return req
+
+
+@pytest.mark.parametrize(
+    ("email", "status", "confirm_by", "deleted", "waits"),
+    [
+        ("erin@shaw.family", "waiting", T0 - dt.timedelta(hours=1), False, True),
+        ("erin@shaw.family", "confirming", T0 + dt.timedelta(seconds=1), False, True),
+        ("erin@shaw.family", "confirming", T0, False, False),
+        ("erin@shaw.family", "rejected", T0 + dt.timedelta(hours=1), False, False),
+        ("erin@shaw.family", "waiting", T0 - dt.timedelta(hours=1), True, False),
+        ("fay@shaw.family", "waiting", T0 - dt.timedelta(hours=1), False, False),
+    ],
+)
+def test_an_address_has_a_sign_up_waiting_while_admins_or_its_live_link_wait(
+    server, frozen, email, status, confirm_by, deleted, waits
+):
+    """S10.1.4.1: a second sign-up for an address is answered the same and sent nothing while
+    its request waits for the admins or its link still works (to its very end, as
+    `signup.confirm` reads it); a request decided, lapsed, deleted or another address's
+    doesn't hold it."""
+    with server.db.tx(unscoped="test") as s:
+        _request(s, email, status, confirm_by, deleted)
+        assert signup._waiting_for(s, SignupRequest.email, "erin@shaw.family") is waits
+
+
+def test_a_lapsed_sign_up_link_keeps_no_password_hash_from_its_very_end(server, frozen):
+    """The hourly prune (schema.md §4.4.1) counts a request once, when it drops its hash."""
+    with server.db.tx(unscoped="test") as s:
+        ended = _request(s, "erin@shaw.family", "confirming", T0)
+        live = _request(s, "fay@shaw.family", "confirming", T0 + dt.timedelta(seconds=1))
+        assert signup.prune(s) == 1
+        assert (ended.passwordHash, live.passwordHash) == (None, "a hash")
+        assert signup.prune(s) == 0
