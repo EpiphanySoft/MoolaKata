@@ -31,3 +31,15 @@ Doubts:
 - The passwords.py job: the tests the pending changes rely on are fast (both well under 0.1 s each locally, no server fixture). The job is slow because of passwords.py's test map, not those tests: `hash_password` and `verify` are reached by nearly every test that signs in or builds the `server` fixture (its first admin's password), and `problem` by every password set, so mutmut's stats and clean run over passwords.py run most of the fast suite (roughly 8 minutes locally on every CPU, so likely an hour or more on a runner's 4 workers), and each `problem` change runs its whole map unless a catcher fails first. `use_fast_hashing_for_tests` is called at conftest's import; which tests the map gives it is unclear to me, and a mutant that swaps in the 64 MiB hasher (mutmut_7) slows every later hash in its session.
 - The `_waiting_for` test calls the private function directly (an unscoped session, as the sign-up route runs: `unscoped="a sign-up asked"`), so its `SignupRequest.deleted == false()` survivors (mutmut_3, 6, 13) are killed, not "standing: filter": that route reads unscoped, so the filter is the only guard there.
 - `mutate check` would not run in this worktree (no local run's `mutants/` tree; the `agents` submodule also had to be initialised), so the proof alone decided.
+
+## Batch 2
+
+Files: `web/server/tests/test_auth_edges.py` (one test after batch 1's `open_to` test, `test_a_sign_up_while_it_is_closed_is_refused_and_dev_mode_needs_no_mail`, calling `signup.must_be_open` directly; an import of `moolakata.errors.Problem`).
+
+Counts (5): killed 5, standing 0, queued 0, bug 0, still left 0.
+
+Killed by the proof: every survivor of `signup.must_be_open` (mutmut_3: `dev` passed on, so dev mode opens sign-up without SMTP; mutmut_9, 16, 17, 18: the refusal's words, which the person sees, pinned with its status and code).
+
+Proof: EpiphanySoft/MoolaKata:46838530200, success: killed 5, survived 0.
+
+Doubts: none.
