@@ -123,3 +123,34 @@ Doubts:
 1. Reading CR/DR in either case (#717) also reads `10.00 Dr. Smith` as a debit; rare, since a line's amounts end it, but the fix may want the suffix at a line's end or before another amount only.
 2. The cap of fifty lines to ignore (`ignoring`) is not in S1.3.3.4; `test_at_most_the_fifty_newest_lines_to_ignore_are_kept` pins it as the code has it.
 3. The `_hold` tests call the helper directly with plain ids and a monkeypatched `IN_FLIGHT` (10 bytes) and `_held` (an empty dict), through `clock._fixed`; no route or world, as the rule is the helper's own.
+
+## Batch 34
+
+Files: `web/server/tests/test_import_routes.py`.
+
+Counts (60): killed 53, standing 1, queued 6, bug 0, still left 0.
+
+Standing:
+
+- `moolakata.ui.imports.x__run__mutmut_30`: standing: filter: `ImportMapping.deleted == false()` in the saved mapping's lookup; the `ImportMapping` view (`_learned`) keeps only rows `NOT effectiveDeleted`, and the lookup runs in the person's session. `test_a_csv_is_read_with_the_mapping_saved_for_its_institution` states the rule (a deleted mapping asks again) and passes under the change.
+
+Queued:
+
+- `moolakata.ui.imports.x__run__mutmut_195`: equivalent: unread text: the job's id in the log line of an unexpected failure (`None`).
+- `moolakata.ui.imports.x__run__mutmut_197`: equivalent: unread text: same id left out (the line logs `import %s failed` unformatted).
+- `moolakata.ui.imports.x__run__mutmut_198`: equivalent: unread text: the logger's name (`None`, the root logger); `main.py`'s `basicConfig` writes every logger's records alike, and the record keeps its message and traceback.
+- `moolakata.ui.imports.x__run__mutmut_199`: equivalent: unread text: same logger name (`XX…XX`).
+- `moolakata.ui.imports.x__run__mutmut_200`: equivalent: unread text: same logger name (upper case).
+- `moolakata.ui.imports.x__run__mutmut_201`: equivalent: unread text: the log line's words (`XXimport %s failedXX`).
+
+Tried locally first against a scratch copy (note 1): the same 53 killed, 7 survived.
+
+Stubbed at a boundary (note 6): the `run` fixture wraps `parsing._call` (the reader's worker process) to record what it is asked and the job's state and progress at that moment, then calls the real worker; `server.events.publish` is replaced by a recorder, as `test_categories.py` and `test_watchlist_quotes.py` do. The tests call `imports._run` directly in the test's thread with a job from `server.jobs.create`, as the pool would.
+
+Proof: `MojoKata/MoolaKata:46946969712` (notes item 10), killed 53, survived 7 (the standing one and the six queued). The mutate job took about 30 minutes for its 60 changes: each test builds a server and runs the real worker.
+
+Doubts:
+
+1. The write check in `_run` (`x__run__mutmut_90`, `_94`) is killed by a run whose person only reads the account; through the routes that happens only if the share is cut to Read between the upload (or the mapping's check, which doesn't check write again) and the run. The test calls `_run` directly for it; I read it as a rule (write access as the import runs), not a guard restating the upload's.
+2. `_run`'s result has `leftOut` as a list (the rows left out), while `ImportRow.leftOut` is a count; the test pins the list as the code has it (`[]` for the bank's file).
+3. The OFX of no rows and no dates (`_ofx(rows=False)`) is `bank.ofx` with its `STMTTRN` lines and `BANKTRANLIST` stripped; it imports as done with nothing added and no dates covered, which is what kills `x__run__mutmut_151` and `_156`.
