@@ -35,3 +35,41 @@ Doubts:
 - `web/dev.sh mutate check` needs a local run first here, so each kill was tried against a
   mutated copy of the module in the scratchpad (PYTHONPATH), never in `src/`, before the proof.
   The worktree's `agents` submodule was initialized for it (no tracked change).
+
+## Batch 2
+
+Files: `web/server/tests/test_descriptors.py`.
+
+Counts (35): killed 28, standing 0, queued 7, bug 0, still left 0.
+
+Killed: `x__key__mutmut_18`–`_23` (tprv, yprv, zprv each refused by its prefix: a parametrized
+test over xprv, tprv, yprv, zprv); `_25`, `_30`–`_35` (the extended private key's refusal, code
+and words); `_38`, `_44`, `_46`, `_51`–`_56` (a WIF of each kind, mainnet and testnet,
+uncompressed and compressed, refused with its words); `_36`, `_42` (a key of a WIF's length whose
+first character no WIF has is not taken for one: a row in `_refusals`); `_101`, `_106`–`_108`
+(the ending refusal's words: a row in `_refusals`).
+
+Queued:
+
+- `moolakata.bitcoin.descriptor.x__key__mutmut_92`: equivalent: a key with no ending gives `""`
+  or `"XXXX"`, neither an ending, so both are refused alike.
+- `moolakata.bitcoin.descriptor.x__key__mutmut_93`: remove: `_key`'s `.replace("h", "'")
+  .replace("H", "'")` on the ending changes nothing: no ending in `ENDINGS` holds `h`, `H` or
+  `'`, so an ending with any of them is refused either way, and an accepted one is unchanged.
+- `moolakata.bitcoin.descriptor.x__key__mutmut_94`: remove: the same `h`/`H` replace (`_93`).
+- `moolakata.bitcoin.descriptor.x__key__mutmut_95`: remove: the same `h`/`H` replace (`_93`).
+- `moolakata.bitcoin.descriptor.x__key__mutmut_96`: remove: the same `h`/`H` replace (`_93`).
+- `moolakata.bitcoin.descriptor.x__key__mutmut_97`: remove: the same `h`/`H` replace (`_93`).
+- `moolakata.bitcoin.descriptor.x__key__mutmut_98`: remove: the same `h`/`H` replace (`_93`).
+
+Proof: `dongryphon/MoolaKata:46824100069`, killed 28, survived 7 (the seven queued).
+
+Doubts:
+
+- The `h`/`H` replace may have been meant to read a hardened ending (`/0h/*`), which
+  S1.6.1.4's endings never are; removing the replace (and `or ""`, then `rest not in ENDINGS`)
+  settles all seven. Queued as `remove:` for the owner rather than an equivalent.
+- The extended private keys under test are a zpub's bytes under each private version: the
+  refusal is by prefix alone, before any decoding, so no real private key is needed.
+- Local tries: the module copy needs `web/VERSION` above it (`paths.root_of`), so the scratch
+  copy is laid out as `<dir>/web/VERSION` and `<dir>/web/server/src/moolakata`.
