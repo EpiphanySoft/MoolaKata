@@ -326,3 +326,70 @@ Doubts:
   Local tries on a scratch copy of the package (PYTHONPATH, `web/VERSION`, `docs` and `web/ui`
   linked; the unchanged copy passed first and the import came from the copy), deleted after:
   31 killed, the 3 queued survived.
+
+Follow-up (the coordinator, Dec 3, settled by batch 41's agent): doubt 1 is a bug under R3.14,
+#741 (a user made inactive stays named where a record already names them).
+`test_a_receipts_owner_made_inactive_is_still_named_where_it_is_read`, in
+`test_receipts_ui.py`, is marked `xfail(strict=True)` citing #741: John, reading Jane's receipt
+through the tax book she shared after she is made inactive, sees her named as its owner (it
+fails on `ownerName` "" today). `x_row__mutmut_79`, `_80` stay killed by batch 40's test, whose
+`""` now carries a comment that it goes with #741's fix.
+
+## Batch 41
+
+Files: `web/server/tests/test_receipts_ui.py` (three tests added, batch 40's pruned test
+extended, batch 40's follow-up test above, a `frozen` fixture).
+
+Counts (33): killed 26, standing 0, queued 7, bug 0, still left 0.
+
+Killed: `x_detail__mutmut_53`, `_54` (S9.8.1: the dialog says how the receipt was read, by what
+engine and when: `reading.save_reading` called directly with the clock fixed); `_80` (a match
+names its transaction's payee); `_57`, `_122` (a file kept until Oct 2033, more than 90 days off,
+gives that day and no warning); `x__years__mutmut_2`, `_6`, `_7` (a one-year period in the
+singular: "Doctor keeps receipts 1 year"); `x_detail__mutmut_104`, `_106`, `_107`,
+`x_kept_why__mutmut_2`, `_3` (S14.10.5: a pruned file says "File pruned Mar 1, 2033", with no
+tooltip); `x__receipt_current__mutmut_10`, `_11`, `_20` (a save naming only the notes leaves
+the tags and Keep as they are; a set of tags changed by what it adds keeps the others);
+`x__receipt_update__mutmut_71`, `_72` (an amount typed with a sign is kept unsigned);
+`_129`, `_131` (a tag taken away is gone, its row naming the saver as who took it away:
+schema.md §4.1); `x__receipt_delete__mutmut_5`, `_9` (S9.7: John, who writes Jane's account
+the receipt is kept in, is refused as not its owner, 403 *owner-only*, before the 409 for its
+link); `_13` (its row names Jane as who deleted it, schema.md §4.1); `_20`, `_26`, `_27`
+(Activity's newest entry: kind `receipt.deleted`, actor Jane, "Jane deleted a receipt").
+
+Queued:
+
+- `moolakata.ui.receipts.x_detail__mutmut_14`: equivalent: unread text (the `as_server`
+  reason).
+- `moolakata.ui.receipts.x_detail__mutmut_15`: equivalent: unread text, as `_14`.
+- `moolakata.ui.receipts.x_detail__mutmut_102`: remove: `r.suggested or "{}"` is never reached:
+  `Receipt.suggested` is NOT NULL with a default of '{}' (tables/receipts.py), as batch 40's
+  `x_row__mutmut_99`.
+- `moolakata.ui.receipts.x_kept_why__mutmut_15`: remove: `or not rt.years` restates the state:
+  an until or expired retention always has a period (one of None makes it forever, and periods
+  are 1 or more by the category's CHECK and Settings' 1 to 100), and every other state reaching
+  that line (forever, open without a document) has none, so `and` gives the same everywhere.
+- `moolakata.ui.receipts.x__receipt_update__mutmut_61`: remove: `r.filled or "[]"` is never
+  reached: `Receipt.filled` is NOT NULL with a default of '[]'.
+- `moolakata.ui.receipts.x__receipt_delete__mutmut_21`: equivalent: an Activity entry's owner is
+  read only by Activity's access view, beside its actor (`IN (actorId, ownerId)`), and the one
+  deleting a receipt is always its owner, so no one's Activity differs.
+- `moolakata.ui.receipts.x__receipt_delete__mutmut_25`: equivalent: as `_21` (the owner left
+  out is None).
+
+Proof: `donclaudio777/MoolaKata:47117895217` (the coordinator's instruction, in place of
+EpiphanySoft), run success: killed 26, survived 7 (the seven queued).
+
+Doubts:
+
+- `x__receipt_update__mutmut_131` and `x__receipt_delete__mutmut_13` are killed by reading the
+  row's `deletedById`, which nothing on screen shows; the rule is schema.md §4.1's ("who; null
+  when the server deleted it"), as batch 38 read `filePrunedById`.
+- The detail test reads with `reading.save_reading` directly (the reader's own writing of what
+  it read), not through a worker process.
+- Stand-ins: none. Real users, accounts, transactions, tags, uploads, links, a share and
+  deletes through the routes; the category's period set on its row (`test_retention.cat`), the
+  tax book and document and the deactivation written to the database as batch 40 did. Local
+  tries on a scratch copy of the package (PYTHONPATH, `web/VERSION`, `docs` and `web/ui`
+  linked; the unchanged copy passed first and the import came from the copy), deleted after:
+  26 killed, the 7 queued survived.
