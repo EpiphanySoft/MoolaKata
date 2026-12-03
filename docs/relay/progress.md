@@ -315,3 +315,23 @@ Doubts:
 
 - The helper move went past the three names asked (`kinds`, `mails`, `set_public_url` for test_auth_edges.py): test_mail.py, test_twostep.py and test_tokens.py imported the same helpers (and `last_link`, `PW`) from test_users.py, so they moved with them. Other test files still import from other test files (test_accounts.py, test_options.py and more, outside this lane's areas); left as they are.
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): all 36 killed there; the scratch copy is deleted.
+
+## Batch 15
+
+Files: `web/server/tests/test_users.py` (a new section at its end, "an email change, called directly": `test_an_email_change_mails_the_new_address_a_link_to_confirm_it_for_a_day`, calling `request_email_change` with dev-mode services and no public URL in a session scoped to the user, as the profile route runs, with batch 9's `frozen` clock). Nothing stubbed: the real mailer writes to the test server's mail folder.
+
+Counts (9): killed 8, standing 0, queued 1, bug 0, still left 0.
+
+Killed by the proof: every survivor of `request_email_change` but mutmut_46 (26: the link built from the config, on localhost in dev mode; 33, 34: its path `/ui/confirm-email`; 47-49: the email's subject; 50, 51: its body's last line, "your old address stays in use.").
+
+Queued:
+
+- `moolakata.auth.users.x_request_email_change__mutmut_46`: equivalent: drops `keep=timedelta(hours=EMAIL_CHANGE_HOURS)`; the default `mail.LINK_LIFE` is a day, the same 24 hours, so the email's expiry is the same (the test asserts it, so a change to either constant is caught). As batch 3's `signup.request` mutmut_152.
+
+Proof: MojoKata/MoolaKata:46986716553, success: killed 8, survived 1 (the one queued above). Its one mutate job, auth.n-1, about 63 minutes (5:23 to 6:27 PM); the run 4:36 to 6:27 PM, its first 47 minutes queued for runners.
+
+Doubts:
+
+- mutmut_46: the same doubt as batch 3's mutmut_152: equivalent only while `EMAIL_CHANGE_HOURS` is 24 and `LINK_LIFE` a day.
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 8 killed by the new test alone, mutmut_46 survived; the scratch copy is deleted.
+- The helper's background task was reported finished several times while it still ran (its log held only the run's id); a second helper started on `--run` was stopped by its PID, and the first was waited on to its real end. Nothing was dispatched twice.
