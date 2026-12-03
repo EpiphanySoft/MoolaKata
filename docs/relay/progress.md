@@ -1457,3 +1457,73 @@ Doubts:
 - No stand-ins: real gifts, a donation, uploads and shares through the routes. Local tries used
   a scratch copy of the package (PYTHONPATH, with `web/VERSION`, `docs` and `web/ui` linked; the
   unchanged copy passed first), deleted after.
+
+Follow-up (coordinator, after batch 27's start): `x_of_item__mutmut_5`'s kill rested on the
+order SQLite gives unordered rows in. The test now reads the gift's documents twice, once with
+`PRAGMA reverse_unordered_selects` on (set on each transaction's begin) and once off, and
+wants c, a, b in both: whatever order the store gives three rows in, its reverse is another,
+so the upload order can't come from the store's in both. Local try: killed. Proof:
+killed in batch 27's proof (MojoKata/MoolaKata:47052536519, which named it with batch 27's 34).
+The counts above stand.
+
+## Batch 27
+
+Files: `web/server/tests/test_receipts_edges.py`, `web/server/tests/test_reading.py`.
+
+Counts (34): killed 28, standing 1, queued 5, bug 0, still left 0.
+
+Killed: `x_matches__mutmut_23`, `_31`, `_26`, `_34`, `_39`, `_45`, `_49`, `_51` (S9.8.2.6:
+its amount from 5 days before its date to 5 after, those days taken, the 6th either side not;
+a tip of exactly 25% offered, a cent more or less not; not one it is attached to, nor one in
+John's account Jane only reads); `x_matches__mutmut_1`, `_56`, `_58`, `_59`, `_60`, `_62`,
+`_63`, `_64` (S9.8.2.6: the best three, by days apart, a tipped amount two more, less how alike
+the payees are: four candidates with one left out, and an exact amount 2 days off with a half
+alike payee ahead of a tip on the day); `x__alike__mutmut_7`, `_8`, `_11`, `_12` (a payee's
+two-letter word passed over, a three-letter one counted, either side: "Mr Pho" and "Pho Noodle
+House" alike 1.0); `ocr.x_engine__mutmut_4` (S9.8.3, S9.8.4.2: RapidOCR is given each checked
+model's path and ONNX Runtime 2 threads, read from the engine's config); `ocr.x__prepare__mutmut_2`,
+`_8`, `_14`, `_17`, `_19`, `_21`, `_23` (S9.8.2: grey; 4000 × 1000 drawn to 2000 × 500 with
+Lanczos, its pixels compared on stripes; 1000 × 1500 and 2000 × 1200 kept as they are).
+
+Every suggestion read is made twice, with SQLite's unordered rows turned round
+(`reverse_unordered_selects`) and as given, and must be the same: a tie or a `break` that
+leans on the store's order differs in one of them (`_51`, `_58`, `_59`, `_63`, `_64`).
+
+Standing:
+
+- `moolakata.receipts.x_matches__mutmut_24`: standing: filter: `Transaction.deleted ==
+  false()`; TransactionAccess reads only live transactions, and `matches`' one caller (a
+  receipt's detail) runs in the user's session.
+
+Queued:
+
+- `moolakata.receipts.ocr.x_engine__mutmut_9`: equivalent: RapidOCR upper-cases the log level
+  (`logger.setLevel(cfg.Global.log_level.upper())`), so "ERROR" is "error".
+- `moolakata.receipts.ocr.x_engine__mutmut_34`: equivalent: ONNX Runtime uses inter-op threads
+  only in its parallel execution mode, which RapidOCR never sets (sessions run sequential), so
+  2 makes no thread and no output differ; the setting could go.
+- `moolakata.receipts.ocr.x_engine_name__mutmut_3`: equivalent: `importlib.metadata.version`
+  normalises a distribution's name, so `version('RAPIDOCR')` is `version('rapidocr')`.
+- `moolakata.receipts.ocr.x_engine_name__mutmut_6`: equivalent: the same for `ONNXRUNTIME`.
+- `moolakata.receipts.ocr.x__prepare__mutmut_13`: equivalent: at a long side of exactly 2,000
+  the scale is 1, and Pillow's resize to an image's own size gives back a copy, the same pixels.
+
+Proof: MojoKata/MoolaKata:47052536519 (pushed there and to dongryphon, so batch 26's run on
+dongryphon went on): run success; killed 29, survived 6 over the 35 named (batch 27's 34 and
+batch 26's `x_of_item__mutmut_5`): every change counted killed shows killed, the 6 that
+survived are the standing one and the 5 queued.
+
+Doubts:
+
+- `x_engine__mutmut_4` is killed through the engine's config (`cfg`), which is RapidOCR's
+  own record of what it loads; the sessions are made only at the first read, so the test reads
+  what it was given rather than make them (0.3 s).
+- The `_prepare` test compares the drawn-down pixels with Pillow's own Lanczos resize: it pins
+  the filter, which no requirement names (S9.8.2 says greyscale and 2,000 pixels). The owner may
+  prefer `_17` and `_19` queued as a choice of filter.
+- The two suggestion tests go through the routes (about 1.7 s each, most of it the server
+  and its records), as the file's other route tests do.
+- No stand-ins: real accounts, transactions, uploads and a share through the routes. Local
+  tries used a scratch copy of the package (PYTHONPATH, with `web/VERSION`, `docs` and `web/ui`
+  linked; the unchanged copy passed first), deleted after: 28 killed, the 6 settled otherwise
+  survived, and batch 26's `x_of_item__mutmut_5` killed.
