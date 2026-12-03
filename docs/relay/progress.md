@@ -138,3 +138,55 @@ Doubts:
   mode read the same way everywhere (`modes` does matter for the screen).
 - 33 of 39 queued, nearly all equivalents of one kind: redundant bounds and defaults in the
   schedule's walk. Queued one line each as the brief asks; the owner may settle them in bulk.
+
+## Batch 43
+
+Files: `web/server/tests/test_loans_history_edges.py` (this lane's):
+`test_a_loans_start_is_checked_against_its_earliest_payment_or_draw` (direct: a real `Ctx` on
+the `unscoped` session, its caller and request unread by `_start_fits`; SQLite's
+`PRAGMA reverse_unordered_selects` on the test's own store, since the (accountId, date) index
+otherwise returns the rows in date order with no `order_by` at all). Nothing stubbed.
+
+Counts (26): killed 1, standing 5, queued 20, bug 0, still left 0.
+
+Killed: `moolakata.ui.loans.x__start_fits__mutmut_3`.
+
+Standing:
+
+- `moolakata.ui.loans.x__equity__mutmut_41`: standing: filter: `Loan.deleted == false()`; `_equity` is read only by `view`, whose one caller (`get_loan`) reads in the user's session (`db.read(user=...)`), whose Loan view (`Seen.child("accountId")`) hides a deleted row.
+- `moolakata.ui.loans.x__unpaired_payments__mutmut_8`: standing: filter: `Transaction.deleted == false()`; read only by the payment candidates' route, in the user's session (Transaction: `Seen.child("accountId")`).
+- `moolakata.ui.loans.x__plans__mutmut_7`: standing: filter: `PayoffPlan.deleted == false()`; read by `list_plans` (`db.read(user=...)`) and `follow_plan` (`db.tx(user=...)`) (PayoffPlan: `Seen.child("accountId")`).
+- `moolakata.ui.loans.x__following__mutmut_7`: standing: filter: `PayoffPlan.deleted == false()`; read only by `view` (`get_loan`, the user's session).
+- `moolakata.ui.loans.x__start_fits__mutmut_8`: standing: filter: `Transaction.deleted == false()`; run only by the save (`db.tx(user=c.id)`).
+
+Queued:
+
+- `moolakata.loans.x_schedule__mutmut_38`, `_41`, `_42`: equivalent: `_walk` gives one entry per payment (`[w.add(p) for p in payments]`), so `zip`'s `strict` never fires.
+- `moolakata.loans.x_schedule__mutmut_126`, `_128`: equivalent: assumed as scheduled (`catch_up` off), `settled` is today, so every payment day before today is in `paid` and `max(paid) + 1` sets `k`: the bound's assumed branch (`timedelta(0)`) never decides (the owner may weigh `remove:` for the loop in that mode).
+- `moolakata.loans.x_schedule__mutmut_201`: equivalent: `balance_on`, read to the day before `e`, already leaves out a payment dated on `e` (as batch 42's `_due_2`, `_59`).
+- `moolakata.loans.x_schedule__mutmut_219`: equivalent: `None` reads as false as `False` does.
+- `moolakata.loans.x__missed__mutmut_6`: equivalent: payment day 1 is never missed: recorded here, the days before the record's start are settled and the first payment recorded pays the record's start day itself, so day 1 is in `paid` wherever the record starts; with none recorded, every day before today is settled.
+- `moolakata.loans.x__missed__mutmut_16`, `_18`: remove: `max`'s `default=t.start` is never read: a day missed needs a payment recorded (above), so `payments` is never empty there.
+- `moolakata.ui.loans.x_view__mutmut_69`, `_72`: remove: `today` passed to `history` restates its default (`today or clock.today()`; `view`'s today is `clock.today()`).
+- `moolakata.ui.loans.x_view__mutmut_87`, `_90`: equivalent: without the history given, `servicer_check` reads the same `history(s, a, clock.today())` again (speed only).
+- `moolakata.ui.loans.x__equity__mutmut_18`: equivalent: `valuation.prices` reads a `None` day as `clock.today()`, `view`'s today.
+- `moolakata.ui.loans.x__equity__mutmut_23`: equivalent: an item with no metal has no spot (`_spot_ids` reads only items at spot, which always name their metal), so `.get("")` and `.get("XXXX")` both find none.
+- `moolakata.ui.loans.x__equity__mutmut_52`: equivalent: the sum is added to `owed`, a Decimal, so int 0 keeps the result a Decimal of the same value.
+- `moolakata.ui.loans.x__terms__mutmut_41`, `_45`: equivalent: `access._want` reads `None` and the default `"read"` alike: no permission asked beyond reading.
+- `moolakata.ui.loans.x__following__mutmut_37`: equivalent: `Following.actual` is `Money`, whose validator makes int 0 a Decimal: the same model and JSON (checked).
+
+Tried before the proof: the `_start_fits_3` change on a copy of `src/` in the scratchpad (the
+unchanged copy passing first): killed. The ten `moolakata/loans/__init__.py` changes were run
+through `settle`, `summary` and `schedule` (with and without a plan's extra) on 1,500 random
+loans (amortized and daily, HELOC draws, resets, PMI, 0 to 12 payments recorded, both modes):
+every output the same; the harness, checked with three changes of its own, told them apart.
+Copy and scripts deleted.
+
+Proof: `EpiphanySoft/MoolaKata:47107076515` (its first try failed in setup, a 403 on the Deno
+download in test map 6; the coordinator reran the failed jobs): killed 1, survived 25 (the
+five standing and the 20 queued), as the local tries said.
+
+Doubts:
+
+- `schedule`'s first-day-ahead loop and `_missed`'s default (`_126`, `_128`, `_16`, `_18`)
+  only matter in shapes the record's start already settles; the owner may simplify both.
