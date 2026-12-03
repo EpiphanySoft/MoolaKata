@@ -1796,7 +1796,7 @@ Doubts:
 Files: `web/server/tests/test_reading_edges.py`, `web/server/tests/test_reading.py` (batch 30
 follow-up only).
 
-Counts (39): killed 31, standing 0, queued 8, bug 0, still left 0.
+Counts (39), as corrected in its follow-up: killed 29, standing 0, queued 10, bug 0, still left 0.
 
 Killed: `xǁWorkerǁcall__mutmut_1`, `_17` (S9.8.4.2.1: a job is its head, naming the job, its
 fields and its file's length, then its file, each after its length; a job with no file sends an
@@ -1809,14 +1809,18 @@ no engine); `xǁWorkerǁ_exactly__mutmut_8`, `xǁWorkerǁ_send__mutmut_14` (a jo
 answer read up to its deadline's last instant, and times out after it); `_exactly__mutmut_9`,
 `_10`, `_send__mutmut_15`, `_16` (S9.8.4.2: the worker's own resident memory is watched while
 sending and while awaiting, and it goes on at its 1.5 GB cap, stopped one byte past);
-`_send__mutmut_10`, `_18`, `_exactly__mutmut_12` (each pipe is watched for its own direction, a
-quarter second at a time); `_send__mutmut_19` (a write the pipe can't take yet is tried again);
+`_send__mutmut_10` (each pipe is watched for its own direction); `_send__mutmut_19` (a write the pipe can't take yet is tried again);
 `_exactly__mutmut_22` (an answer of about 200 KB, longer than one read, is put together whole);
 `xǁWorkerǁ_recv__mutmut_13` (an answer's length of exactly 64 MiB is awaited, one more refused
 before any of it is read).
 
 Queued:
 
+- `moolakata.receipts.reading.xǁWorkerǁ_exactly__mutmut_12`: mark: a poll of 251 ms in place of
+  250: a tuning value no requirement names (how soon a worker past its time or memory is
+  stopped), as batch 22's resize filter.
+- `moolakata.receipts.reading.xǁWorkerǁ_send__mutmut_18`: mark: as `_exactly__mutmut_12`, while
+  sending.
 - `moolakata.receipts.reading.xǁWorkerǁ_exactly__mutmut_19`: equivalent: reading up to 128 KiB
   at a time in place of 64 KiB changes only how many reads fill the buffer, never what is read
   (the test of an answer longer than one read passes either way).
@@ -1867,3 +1871,83 @@ Doubts:
   header-only PNG was.
 - The bracketed-phone test (batch 30 follow-up) comes from no survivor. Its reason still starts
   "mutation bug:", the brief's form.
+
+## Batch 31 follow-up
+
+1. The bracketed-phone bug is [#750](https://github.com/MojoKata/MoolaKata/issues/750), now cited
+   in `test_reading.py::test_a_us_phone_number_with_its_area_code_in_brackets_is_never_the_merchant`.
+2. Time limits stay "stopped only after taking longer than its limit": the walk's expiry rule is
+   about expiries, not run-time limits, so `_exactly__mutmut_8`, `_send__mutmut_14` (and batch
+   30's `_start` `_29`) and their tests stand.
+3. The 250 ms poll is a tuning value no requirement names: `_exactly__mutmut_12` and
+   `_send__mutmut_18` move from killed to queued `mark:` (as batch 22's resize filter). Their test
+   is now `test_reading_edges.py::test_a_job_is_sent_and_awaited_on_its_own_pipe`: it still pins
+   which pipe each wait watches and for which direction (`_send__mutmut_10` and the like), and no
+   longer records or pins the waits' length. Batch 31's counts are corrected above: killed 29,
+   standing 0, queued 10, bug 0, still left 0. Its pending proof (MojoKata/MoolaKata:47100655765)
+   ran the earlier tests, so it will show those two killed; they are counted queued all the same.
+   Its other kills are counted killed, proof pending, for the coordinator to confirm.
+
+Commit: `ea9bf92e`.
+
+## Batch 32
+
+Files: `web/server/tests/test_reading_edges.py`.
+
+Counts (23): killed 11, standing 0, queued 12, bug 0, still left 0.
+
+Killed: `xǁReaderǁstart__mutmut_6`, `_9`, `_10`, `_15`, `_16` (S9.8.4.1: on start, the receipts
+waiting or being read when the server stopped are queued, oldest upload first; none read, failed,
+off or deleted: seven receipts whose rows' order and states' order both differ from the order
+they came in); `xǁReaderǁresize__mutmut_7`, `_11`, `_15`, `_17` (S9.8.4.2.2: each worker is given
+the data directory its sandbox refuses; each thread is a daemon, so one waiting for a receipt
+never keeps the server's process from ending); `xǁReaderǁ_loop__mutmut_7`, `_8` (the loop reads
+each receipt it takes, with its own worker).
+
+Queued:
+
+- `moolakata.receipts.reading.xǁWorkerǁstop__mutmut_5`: mark: waiting 6 seconds for a killed
+  worker in place of 5: a tuning value no requirement names (a killed process is reaped at once).
+- `moolakata.receipts.reading.xǁWorkerǁstop__mutmut_9`: equivalent: `_start` sets `_buf` to `b""`
+  before anything reads it, so the value `stop` leaves is never read (as batch 30's `__init__`
+  `_5`); `None` lets the stopped worker's bytes go as `b""` does.
+- `moolakata.receipts.reading.xǁReaderǁ__init____mutmut_11`: remove: `last_run` is set by
+  `read_one` and never read; Settings › Receipts' last run (S9.8.7) is the latest `readAt`
+  (`ui/settings.py`), so the attribute and its starting value can go.
+- `moolakata.receipts.reading.xǁReaderǁ_jobs_at_a_time__mutmut_1`: equivalent: the session's
+  scope is never used: `settings.get` reads Setting through a statement unscoped on its own, as
+  batch 13's `sync_account__mutmut_1`.
+- `moolakata.receipts.reading.xǁReaderǁ_jobs_at_a_time__mutmut_2`: equivalent: unread text (an
+  `unscoped=` reason).
+- `moolakata.receipts.reading.xǁReaderǁ_jobs_at_a_time__mutmut_3`: equivalent: unread text, as `_2`.
+- `moolakata.receipts.reading.xǁReaderǁstart__mutmut_2`: equivalent: unread text (an `unscoped=`
+  reason).
+- `moolakata.receipts.reading.xǁReaderǁstart__mutmut_3`: equivalent: unread text, as `_2`.
+- `moolakata.receipts.reading.xǁReaderǁresize__mutmut_12`: equivalent: unread text: the thread's
+  name `mk-read`, which nothing reads (debug text).
+- `moolakata.receipts.reading.xǁReaderǁresize__mutmut_16`: equivalent: unread text, as `_12`.
+- `moolakata.receipts.reading.xǁReaderǁresize__mutmut_18`: equivalent: unread text, as `_12`.
+- `moolakata.receipts.reading.xǁReaderǁresize__mutmut_19`: equivalent: unread text, as `_12`.
+
+Proof: **proof pending (donclaudio777/MoolaKata:47117671679, `mutate receipts.n-1 (23 changes)`)**.
+The run started at 7:37 AM; its tooling, test map, stats and plan jobs all passed, and its one
+mutate job, holding all 23 changes, started at 8:19 AM and was still running at 9:35 AM (past
+75 minutes). It was left running, not cancelled. Expected from the local tries: killed 11,
+survived 12 (the 12 queued). Local tries were run on a scratch copy of the package (PYTHONPATH,
+`web/VERSION`, `docs` and `web/ui` linked; the unchanged copy passed first and was the one
+imported), deleted after; two kills (`start` `_6`, `_10`) were checked to fail on the order and
+the deleted receipt, not on import. Read it later with
+`prove.py donclaudio777/MoolaKata h1-29-lane-5 docs/relay/batch-32.names --run 47117671679`.
+
+Commit: `5da6d15d`.
+
+Doubts:
+
+- The loop's test hands `_loop` a plain FIFO `queue.Queue` in place of the reader's priority
+  queue, so its stop is taken after the receipt (the priority queue always gives a stop first);
+  the receipt, `read_one` and the database are real, the worker a stand-in read (the file's
+  `reads`, an outside boundary). The start test stops `resize` from starting threads, as the
+  existing start test does. The daemon test starts two real threads (no worker process: none is
+  started until a job) and stops them.
+- `last_run` (`remove:`) is the only thing S9.8.7's "last run" might have been meant to come
+  from; Settings reads `max(readAt)` instead, which also counts a run of an earlier start.
