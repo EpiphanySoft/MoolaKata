@@ -354,3 +354,77 @@ Doubts:
   not the account's now), which either reading gives here.
 - `_158`'s xfail covers a `securities` gift naming a fund; a `daf-grant` sent with a lot (shares
   granted out of a brokerage account) is another kind/field pair GH #755's sweep should look at.
+
+## Batch 39
+
+Files: `web/server/tests/test_giving_edges.py`: imports `ids`; the donation refusal table gains a
+contribution without its fund (`fund-missing`) and goods with no description sent at all
+(`description-missing`); a new section "What recording a donation takes and makes (S7.9.1,
+S7.9.2, S7.9.3, R3.11)": `test_a_donation_takes_any_amount_more_than_zero` (exactly 1),
+`test_a_refused_donation_is_its_first_refusals_code_and_words` (direct `_record` with no
+session or caller: its checks read nothing),
+`test_a_donation_into_anothers_plan_names_only_the_owners_fund_and_transactions` (John's own
+fund on a grant, a transaction of his own: field, code and words),
+`test_money_given_from_an_account_is_filed_under_giving_and_into_a_fund_is_a_transfer` (cash
+from checking, a QCD from an IRA, a contribution: account, kind, amount, category),
+`test_a_contribution_paid_from_no_account_is_recorded_without_a_transaction` (S7.9.1's "from
+none"), `test_a_donation_keeps_the_account_it_was_paid_from` (a change resending its account
+beside a note is taken; another account is `donation-fixed`),
+`test_a_donation_recorded_without_a_drafts_id_is_given_one_of_its_own` (direct `_record` in
+Jane's `db.tx`, no id: `ids.is_id(d.id, "Dnatn")`), and three bug tests (xfail strict, four
+cases): `test_a_gift_of_shares_names_the_lot_they_come_from`,
+`test_only_a_grant_says_whether_it_was_paid`,
+`test_goods_and_a_grant_name_no_account_they_were_paid_from` (goods, daf-grant). Nothing
+stubbed.
+
+Counts (48): killed 36, standing 0, queued 6, bug 6, still left 0.
+
+Killed by batches 37's and 38's tests (taken from records that predate them), counted here:
+`_186` (description none), `_203` (notes), `_209`, `_210`, `_212`, `_222`, `_314`, `_349`, `_378`
+(payees).
+
+Queued:
+
+- `moolakata.ui.giving.x__record__mutmut_118`: equivalent: `org` is only asked for its truth (`org.id if org`, `org.name if org`); `""` and None are both false.
+- `moolakata.ui.giving.x__record__mutmut_135`: equivalent: the same for `fund`, but for `fund is not None`, asked only of a contribution or a grant, which always name a fund (`fund-missing`), so `fund` is never left at its start.
+- `moolakata.ui.giving.x__record__mutmut_213`: remove: the "Donation" payee fallback is never reached: every kind names an organisation (`organisation-missing`) but a contribution, which names its fund (`fund-missing`).
+- `moolakata.ui.giving.x__record__mutmut_214`: remove: the same.
+- `moolakata.ui.giving.x__record__mutmut_215`: remove: the same.
+- `moolakata.ui.giving.x__record__mutmut_216`: remove: the same.
+
+Bug:
+
+- `moolakata.ui.giving.x__record__mutmut_64`: bug: a gift of shares (`securities`) without a lot is recorded: no shares leave, and with no amount sent it is a $0 gift (R3.11: a blank is never read as 0), drawing $0 from its account as a cash withdrawal; S7.9.3 says shares come from a lot, so it should be refused at `lotId`. Once it is, `body.kind != "securities"` restates `not body.lotId`. Test: `test_a_gift_of_shares_names_the_lot_they_come_from`.
+- `moolakata.ui.giving.x__record__mutmut_65`: bug: the same.
+- `moolakata.ui.giving.x__record__mutmut_208`: bug: the same: a lotless gift of shares sent with no amount is the only one that reaches the `Decimal(0)` default (a lot's gift and a transaction's set their own amount); refused, the default is never read (`remove:`).
+- `moolakata.ui.giving.x__record__mutmut_197`: bug: a donation other than a grant sent with `granted` takes and drops it, where R3.11 (GH #755) refuses it at that field. Test: `test_only_a_grant_says_whether_it_was_paid`.
+- `moolakata.ui.giving.x__record__mutmut_300`: bug: goods and a grant sent with `fromAccountId` (a field their kind doesn't have; the dialog hides it for them) draw a cash withdrawal of the amount from that account, in no category, and a grant then takes nothing from its fund; R3.11 (GH #755) refuses it at that field, after which only cash and a QCD (in Giving) and a contribution (a transfer) reach the line. Test: `test_goods_and_a_grant_name_no_account_they_were_paid_from`.
+- `moolakata.ui.giving.x__record__mutmut_337`: bug: the same: only a grant (or a gift naming a fund its kind doesn't have) with `fromAccountId` tells `or` apart. Test: the same.
+
+Also for the owner (coordinator's note 3), killed by a direct test of the rule:
+
+- `moolakata.ui.giving.x__record__mutmut_108`, `_109`: remove: the problem's own code and words reach no one (the save answers `save-refused`, each refusal at its field), as batch 36's `_plan_checked` ones; pinned by `test_a_refused_donation_is_its_first_refusals_code_and_words`.
+- `moolakata.ui.giving.x__record__mutmut_402`, `_403`, `_404`, `_405`: remove: `donation_id or ids.new_id("Dnatn")`: `_record`'s one caller, the save's create, always passes the draft's id; the prefix rule is pinned by `test_a_donation_recorded_without_a_drafts_id_is_given_one_of_its_own`.
+- `moolakata.ui.giving.x__record__mutmut_333`: a donation's `fromAccountId` is read only by the change's fixed-field check (`DonationOut` has no `fromAccountId`), so it is killed by a change resending it, not by anything a user sees.
+
+Tried each change before the proof against `test_giving_edges.py` and `test_giving.py`, on a
+copy of `src/` in the scratchpad (the unchanged copy passing first): the 36 killed, the 12
+others survived. Copy deleted.
+
+Proof: `EpiphanySoft/MoolaKata:47135796887` (pushed there as `h1-29-lane-9`, also to MojoKata):
+killed 36, survived 12 (the 6 queued and the 6 bugs). About 35 minutes.
+
+Doubts:
+
+- `_64`'s right answer is the owner's: the bug test refuses a lotless gift of shares at `lotId`
+  (S7.9.3: "shares from a lot"); the other reading, shares given without a lot but with their
+  value typed, would make the change itself (the amount check applied to shares) the fix.
+- The dialog has no `when` rule for `fromAccountId` (`web/ui/screens/giving.js`, `DonationRec`):
+  an account picked under cash stays in the draft when the type is changed to goods or a grant,
+  so the `_300` bug is reachable from the screen, not only through the API.
+- A donation paid from no account is recorded without a transaction (S7.9.1), so a contribution
+  named only by its fund leaves the fund's balance short of it; the test pins only that nothing
+  is taken out of the fund, so a deposit into it later would still pass.
+- `test_a_refused_donation_is_its_first_refusals_code_and_words` calls `_record(None, None, ...)`:
+  its checks read nothing before refusing; should they move to a `_donation_checked` as the plan's
+  did (`_plan_checked`), the test follows them.
