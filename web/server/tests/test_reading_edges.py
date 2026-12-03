@@ -456,6 +456,68 @@ def test_starting_queues_what_waits_and_starts_once(server, jane, monkeypatch):
     assert reader.jobs.empty(), "started already: nothing queued again"
 
 
+def test_starting_queues_what_waits_or_was_in_hand_oldest_first_and_nothing_else(
+    server, jane, monkeypatch
+):
+    """S9.8.4.1: a receipt waiting, or being read when the server stopped, is read once it
+    starts again, oldest upload first; one read, failed, turned off or deleted is not. The
+    rows' order and their states' order both differ from the order they came in."""
+    import datetime as dt
+
+    rid = {k: upload(jane, png((n, 2, 3))).json()["id"] for n, k in enumerate("abcdefg")}
+    day = dt.datetime(2026, 10, 2, 9, tzinfo=dt.UTC)
+    with server.db.tx(unscoped="test") as s:
+        for k, state, minutes in (
+            ("a", "waiting", 1),
+            ("b", "reading", 2),
+            ("c", "waiting", 0),
+            ("d", "read", 3),
+            ("e", "failed", 4),
+            ("f", "off", 5),
+            ("g", "waiting", 6),
+        ):
+            r = s.get(Receipt, rid[k])
+            r.readStatus, r.createdAt = state, day + dt.timedelta(minutes=minutes)
+        s.get(Receipt, rid["g"]).mark_deleted(None)
+    reader = Reader(server, workers=1)
+    monkeypatch.setattr(Reader, "resize", lambda self: None)  # no thread takes them
+    reader.start()
+    queued = []
+    while not reader.jobs.empty():
+        queued.append(reader.jobs.get_nowait()[2])
+    assert queued == [rid["c"], rid["a"], rid["b"]]
+
+
+def test_each_thread_is_a_daemon_with_a_worker_kept_out_of_the_data_directory(server):
+    """S9.8.4.2.2: each worker is given the data directory its sandbox refuses; and a thread
+    waiting for a receipt never keeps the server's process from ending."""
+    reader = Reader(server, workers=2)
+    reader.resize()
+    try:
+        assert [w.data_dir for w in reader.workers] == [server.config.data_dir] * 2
+        assert [t.daemon for t in reader.threads] == [True, True]
+    finally:
+        reader.stop()
+    for t in list(reader.threads):
+        t.join(30)
+    assert not any(t.is_alive() for t in reader.threads)
+
+
+def test_the_loop_reads_each_receipt_it_takes_with_its_own_worker(server, jane):
+    """Taken in turn from a plain queue here, so the stop comes after the receipt."""
+    import queue
+
+    rid = upload(jane, png((6, 7, 8))).json()["id"]
+    reader = Reader(server, workers=1)
+    reader.jobs = queue.Queue()
+    reader.queue(rid)
+    reader.jobs.put((reading._STOP, 99, None))
+    w = Worker()
+    w.read = reads(["TOTAL 3.00"])
+    reader._loop(w)
+    assert status(server, rid) == ("read", None)
+
+
 def test_a_stopping_reader_starts_no_thread(server):
     reader = Reader(server, workers=2)
     reader.stopping.set()
