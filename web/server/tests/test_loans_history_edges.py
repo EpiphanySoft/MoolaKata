@@ -1,16 +1,22 @@
 """Loans (requirements S1.9): what a loan's payments are read from, as the server's own work
 reads them (a budget's month is worked out unscoped, S7.3): no deleted terms, payment or part
-of a split counts; and the servicer's check of a loan secured by a home."""
+of a split counts; the servicer's check of a loan secured by a home; and a start checked
+against the loan's earliest payment."""
 
 import datetime as dt
 from decimal import Decimal as D
 
+import pytest
+from sqlalchemy import text
 from test_loans_edges import _account, _category, _loan, _txn
 
 from moolakata import ids
 from moolakata import loans as L
+from moolakata.errors import Problem
 from moolakata.store.entities.accounts import Anchor, Split
 from moolakata.store.entities.assets import Item
+from moolakata.ui import loans as UL
+from moolakata.ui.save import Ctx
 
 d = dt.date
 
@@ -88,3 +94,24 @@ def test_a_loan_secured_by_a_home_has_its_servicer_check(unscoped):
         D(300000),
     )
     assert check.difference == D(-1000)
+
+
+def test_a_loans_start_is_checked_against_its_earliest_payment_or_draw(unscoped):
+    """S1.9.3: a start moved past a payment or draw is refused naming the earliest of them,
+    however the database happens to return the rows: SQLite's `reverse_unordered_selects`
+    turns any read left without its order around (the store is this test's own)."""
+    s, uid = unscoped
+    s.execute(text("PRAGMA reverse_unordered_selects = ON"))
+    a = _account(s, uid)
+    _txn(s, a, d(2026, 1, 10), "-25.00")
+    _txn(s, a, d(2026, 1, 20), "500.00")
+    row = _loan(s, a, startDate=d(2026, 1, 15))
+    ctx = Ctx(s, None, None, frozenset())
+    UL._start_fits(ctx, row)
+    with pytest.raises(Problem) as e:
+        for _, check in ctx._verify.values():
+            check()
+    assert [(x.field, x.code, x.message) for x in e.value.errors] == [
+        ("startDate", "start-after-payment",
+         "A payment or draw is dated before this start (Jan 10, 2026)."),
+    ]  # fmt: skip
