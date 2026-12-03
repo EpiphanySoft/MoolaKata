@@ -640,3 +640,41 @@ Doubts:
 3. The 31 April test refuses at `day`; today the month-and-day check reports at `month`
    (`date-invalid`, "A month and a day."). If the fix keeps one error for both, the field in
    the test changes with it.
+
+## Batch 43
+
+Files: `web/server/tests/test_people_edges.py` (two new cases in the refused-at-its-field table:
+an empty name, and a name with a tab refused with `people.ONE_LINE`; a direct test of
+`check_person_fields` with two fields refused at once: each at its field in order, and the
+refusal's own code and words the first's; the edges test gains a person born 1 January this
+year who died the same year), `web/server/tests/test_gifts.py` (batch 42's year-0 bug test cites
+its issue, below).
+
+Counts (13): killed 11, standing 0, queued 2, bug 0, still left 0.
+
+Queued:
+- `moolakata.ui.gifts.x_check_person_fields__mutmut_140`: remove: `getattr(body, "diedOn",
+  None)`'s default is never read: both callers (`_person_create`, `_person_update`) pass a
+  `PersonRecord`, which always has `diedOn`; `body.diedOn` would do.
+- `moolakata.ui.gifts.x_check_person_fields__mutmut_197`: remove: as _140, the returned
+  `diedOn`'s `getattr` default.
+
+Note 3: `_167` and `_168` (the refusal's own code and words) are killed by the direct test, but
+through both callers the save (`ui/save.py`, `attempt`) reads only a Problem's `errors` when it
+has any and answers `save-refused`, "Nothing was saved."; the top-level code and words of
+`check_person_fields`'s refusal are read by nothing: `remove:` them (raise with the errors
+alone), or keep them for the Problem's shape.
+
+Stand-ins: none. All 13 were tried locally first against a scratch copy, with the same result.
+
+Proof: `dongryphon/MoolaKata:47054057672` (success): killed 11, survived 2 (the two queued).
+
+### Batch 42 follow-up
+
+Batch 42's year-0 bug is #743: its test's reason ends "(See GH #743)".
+
+Doubts:
+1. `_4` (`or ""` to `or "XXXX"`) is killed by the empty name, which is falsy; `None` never
+   comes (`PersonRecord.name` is a required `str`), so the `or ""` itself could go
+   (`body.name.strip()`): not queued, since the change is killed, but the owner may want it
+   in the area PR.
