@@ -654,3 +654,25 @@ Doubts:
 
 - An investment statement's cash row (`_inv_row`, line 248, `payee=s.name`) reads only NAME, never a PAYEE aggregate; the bug's fix may want it there too.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly `_5`, `_12`, `_31`, `_46` and `_51` survived, the rest killed.
+
+## Batch 28
+
+Files: `web/server/tests/test_importers.py` (helpers `_seclist`, a broker's OFX file of the securities given, `_secinfo` and `_optinfo`; tests `test_an_ofx_brokers_securities_are_read_whole_by_their_kind_id_name_and_ticker` (a stock with a padded lower-case ticker, a stock with an ISIN id, no ticker and "Money Market" in its name, a money market fund named in capitals, a plain fund, a bond, an other; each `Security` whole), `test_an_ofx_option_is_named_by_its_occ_ticker_its_name_or_its_terms_in_that_order` (an OCC ticker with no underlying, an OCC dated name with no underlying, a put by its terms, terms on an underlying without a ticker, a strike of 0), `test_an_ofx_contract_of_0_shares_gives_no_shares_a_contract`, `test_an_ofx_brokers_period_balance_and_positions_are_on_the_days_written` (evening DTASOF, DTSTART and DTEND beyond the rows, a position priced the day before, a second position; `Position`s whole)). No stubs.
+
+Counts (39): killed 29, standing 0, queued 10, bug 0, still left 0.
+
+Queued (moolakata/importers/ofx.py):
+
+- `x__securities__mutmut_10`, `_12`, `_14`, `_15` (line 165): remove: `SEC_CLASSES.get`'s default `"other"`; ofxtools' SECLIST holds only STOCKINFO, MFINFO, DEBTINFO, OPTINFO and OTHERINFO, each in `SEC_CLASSES`, so the default is reached by nothing (`SEC_CLASSES[type(s).__name__]` would do).
+- `x__securities__mutmut_61` (line 175): remove: `getattr(s, "shperctrct", None)`'s default; only an OPTINFO reaches it, and ofxtools gives every OPTINFO its `shperctrct` (required), so `s.shperctrct` would do.
+- `x__occ_of__mutmut_6` (line 187): remove: `getattr(s, "secid", None)`'s default; only an OPTINFO reaches `_occ_of`, and ofxtools gives it a `secid` attribute (None when the file names no underlying), so `s.secid` would do.
+- `x__investment__mutmut_4` (line 196), `_12` (line 198), `_19` (line 199): remove: the `converted` argument of `dates.at` for INVSTMTRS DTASOF, INVTRANLIST DTSTART and DTEND; ofxtools requires each and refuses one that doesn't start with YYYYMMDD, so `_raw` always reads it and the fallback is reached by nothing (as batch 27's).
+- `x__investment__mutmut_42` (line 209): remove: `or _day(pos.dtpriceasof)`; `asof` is always a day (DTASOF required, as above), so a position's price day is reached by nothing.
+
+Proof: `MojoKata/MoolaKata:47026415097` (moved there from `EpiphanySoft/MoolaKata:47024555325`, cancelled while queued, per the coordinator), killed 29, survived 10 (exactly the 10 queued).
+
+Doubts:
+
+- `x__securities__mutmut_55` is killed by pinning a SHPERCTRCT of 0 as no multiplier (the contract then takes 100, `ledger.py`'s `sec.multiplier or 100`), as the code has it. R3.11's spirit may rather refuse the file (a 0 read as the default), which would make this a `bug:`; the mutant's 0 is refused by the reader's pipe check (`a count`), so the code and the mutant differ only in that. A negative SHPERCTRCT already reaches the pipe and is refused there.
+- Reached by nothing, not survivors of this batch (`remove:` candidates for the area PR): `_occ_of`'s `s.opttype not in ("CALL", "PUT")` and `not s.dtexpire` (ofxtools requires OPTTYPE, one of the two, and DTEXPIRE), and line 166's `info.secname and` (SECNAME required).
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly the 10 queued survived, the rest killed.
