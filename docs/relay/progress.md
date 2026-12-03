@@ -291,3 +291,66 @@ Doubts:
   owner to weigh (a deleted shipped category may be impossible in practice: deleting one in use
   is refused).
 - The listing test's `quantity` is "2.0" as the API answers it for shares (as the holdings do).
+
+Follow-up (batch 38, Dec 3), doubt 1: the shipped Giving category can't be deleted, by an admin
+or anyone, used or not. `_category_delete` (`ui/categories.py`) refuses every category the
+server counts in by its key (`categories.SERVER_KEYS`, Giving among them) with `category-kept`
+("MoolaKata counts in this category by its own rules: it stays.") before it asks whether it is
+in use or who is deleting it; a merge refuses it as the source the same way and, as a child of
+the category merged, moves it as it is (`categories.py`, `category-kept`); and a parent with
+children is in use, so it can't be deleted from under Giving. Pinned for Giving and the other
+server-named categories by `test_categories.py::test_what_the_server_counts_in_keeps_its_kind_and_stays`
+(the delete refused for an admin, `allowed.delete` and `allowed.merge` off). So no donation can
+be filed under a deleted Giving through the routes; no bug test. `_giving_category_9` stays
+queued `remove:`.
+
+## Batch 38
+
+Files: `web/server/tests/test_giving_edges.py`: imports `asked` and `edit`; a new section
+"Shares given (S7.9.3, S2.2, S2.3)" with a helper `_bought` (a brokerage and its buy of 10 VTI,
+returning the buy too) and `_basis_missing` (the dashboard's basis-missing lines):
+`test_shares_given_are_more_than_none_and_up_to_what_their_lot_still_holds` (no quantity, 0
+and 10.5 refused at the field, code and words; exactly 1, then the 9 left; then none once the
+lot is given away whole),
+`test_shares_given_leave_as_shares_out_to_whom_they_were_given_by_the_method_of_their_day`
+(the transfer out's kind, $0.00, payee, symbol, -2 shares, no pair; then the account set to
+LIFO and the buy typed again as 1 share: the picks-dropped question says the gift takes its
+lots first in, first out, S2.3's "the method in force at the sale is recorded on it"),
+`test_shares_into_a_fund_arrive_as_shares_in_from_their_account_with_the_lots_basis` (the
+fund's transfer in: account, kind, $0.00, payee the brokerage, 4 shares, basis $400.00,
+paired; no lot missing a basis on the dashboard; then shares from a lot moved in without a
+basis: the gift's basis none, its transfer in's none, and "2 lots without a cost basis"), and
+the bug test `test_a_gift_of_shares_to_an_organisation_names_no_fund` (xfail strict). Nothing
+stubbed.
+
+Counts (31): killed 27, standing 0, queued 3, bug 1, still left 0.
+
+Queued:
+
+- `moolakata.ui.giving.x__shares_given__mutmut_11`: equivalent: placeholder: shares with no account looked up as "XXXX" or "" find none alike (not found for one's own plan, `account-not-plans` into another's); only an account id "XXXX" tells them apart.
+- `moolakata.ui.giving.x__shares_given__mutmut_18`: remove: `body.lotId or ""` is never reached: `_record` calls `_shares_given` only `if body.lotId`.
+- `moolakata.ui.giving.x__shares_given__mutmut_157`: equivalent: a `LotPick`'s `createdAt` defaults to `clock.now()` (`Kept`), the value passed; passing it restates the default.
+
+Bug:
+
+- `moolakata.ui.giving.x__shares_given__mutmut_158`: bug: a gift of shares to an organisation (`securities`) takes and keeps a donor-advised fund (`dafAccountId`), a field its kind doesn't have, where R3.11 (GH #755) refuses it at that field; with the field refused, `and body.dafAccountId` restates the check that a contribution names its fund. Test: `test_a_gift_of_shares_to_an_organisation_names_no_fund`.
+
+Tried each change before the proof against `test_giving_edges.py` and `test_giving.py`, on a
+copy of `src/` in the scratchpad (the unchanged copy passing first): the 27 killed, the 4 others
+survived. Copy deleted.
+
+Proof: `EpiphanySoft/MoolaKata:47129102090`: killed 27, survived 4 (the 3 queued and the bug). About 26
+minutes.
+
+Doubts:
+
+- A transfer out's picks aren't shown: `TxnOut.picks` is read only for a `sell`
+  (`ui/transactions.py`, `sales`), so the lot a gift of shares picked is seen only in the
+  holdings (which lot is smaller), and the transaction's dialog can't show or change it. S2.3
+  speaks of a sale's picks; for the owner whether a gift's (and any transfer out's) should show.
+- The gift records its method as `specific` while a typed sale with picks records the account's
+  (`ui/transactions.py`, `lotMethod=a.lotMethod`); both take first in once their picks go only
+  when the account was FIFO at the sale. The test pins the gift's (S2.3: the method of its day,
+  not the account's now), which either reading gives here.
+- `_158`'s xfail covers a `securities` gift naming a fund; a `daf-grant` sent with a lot (shares
+  granted out of a brokerage account) is another kind/field pair GH #755's sweep should look at.
