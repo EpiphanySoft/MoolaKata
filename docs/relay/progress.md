@@ -462,3 +462,25 @@ Doubts:
 ## Lane 4's batches
 
 At the coordinator's word (Dec 3, 3:36 AM), this lane does batches 21 to 25 only; batches 26 to 30 moved to lane 11 (branch `h1-29-lane-11`).
+
+## Batch 22
+
+Files: `web/server/tests/test_auth_edges.py` (a new section at its end, "Profile as its user reads it (S12.2.16), whom they are married to (S10.10.4)": `test_a_profile_shows_its_users_own_email_change_while_its_link_is_live` (parametrized: the user's own live link, one at its very end, another user's, and a reset link issued before or after it; links made with the file's `_token`, batch 1's `frozen` clock), `test_a_profile_shows_its_users_zone_birth_year_and_when_two_step_went_on` (a zone other than the host's, `twoStepAt` set after sign-in), `test_a_profile_names_its_partner_and_its_spouse_only_when_a_user_confirmed` (parametrized: John married and confirmed, John married by an admin's record that neither confirmed, Max a household person, nobody; through the save and confirm routes) and `test_a_partner_their_user_cant_read_is_not_named` (calling `profile._partner` in an unscoped session, a private person an admin added married to the user, then made public); an import of `timezones`) and `web/server/tests/test_projections.py` (`test_a_shared_projection_shows_on_a_dashboard_when_its_receiver_asks`: owner-sees-it's field and words pinned, and the hidden row marked deleted by its receiver; imports of `select` and `ShownProjection`). Nothing stubbed.
+
+Counts (36): killed 35, standing 0, queued 1, bug 0, still left 0.
+
+Killed by the proof: every survivor of `profile` (6: another user's email change isn't shown; 7: a reset link beside it doesn't hide it; 8, 14: not one at its very end; 82: the user's own zone; 50: the person's birth year; 88: two-step's date; 57, 58, 99, 103, 104: the spouse and partner named), `_partner` but mutmut_10 (1, 3, 8, 9, 12: the partner found; 15, 18, 20, 21: not one the user can't read, one they can named; 27: the birth year), `_spouse` (1, 3, 16, 21) and `_show` (21, 23, 27-29, 32-34: owner-sees-it's field and words; 51: a hidden row marked deleted by its receiver).
+
+Queued:
+
+- `moolakata.ui.profile.x__partner__mutmut_10`: equivalent: `if (other) or True`; with no spouse, `s.get(Person, None)` loads nothing and returns None (SQLAlchemy warns of a null identity), so `p` is None either way. The `if other else None` only spares that warning.
+
+Proof: EpiphanySoft/MoolaKata:47081618072, success: killed 35, survived 1 (the one queued above). Its one mutate job, auth.n-1 (36 changes), about 36 minutes (4:23 to 5:00 AM); the run 4:00 to 5:00 AM.
+
+Doubts:
+
+- `_partner` mutmut_15 (`p.deleted and not readable`): `not people.readable(...)` restates the scoped session `profile` always runs in (the profile route's and the save's), whose Person view already keeps an unreadable person from `s.get`; killed, as the brief's access-check rule says, by a direct test in an unscoped session.
+- `profile` mutmut_7 (the purpose filter dropped) shows only when a link of another purpose comes first: no other purpose carries an address, so the reset link's empty `data` is what `.first()` would read. The test issues the reset link both before and after the email change, so either row order catches it.
+- The two-step test sets `twoStepAt` straight in the database after sign-in (no seed): the profile reads only that date, and the full turn-on is covered by test_twostep.py.
+- The unconfirmed marriage is one an admin recorded between two users (S10.10.4: neither spouse's side confirmed; a spouse who records it confirms their own side).
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 35 killed, mutmut_10 survived; the scratch copy is deleted.
