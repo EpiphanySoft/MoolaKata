@@ -410,3 +410,25 @@ Doubts:
 1. The four `closed.label` changes are queued `remove:` on the reading that a bank statement's save can never move a filed year's gains. If the owner keeps the label for a future where a statement line could match a trade, the line stays and these four would need a test that today can't be written.
 2. `_177`'s test makes an HTTP request (the let-go) from inside the save's flush, through the same client. It's deterministic and passes whole-file under `-n 2`, but it is an unusual shape; say if you'd rather call the let-go's pop under `_held_lock` directly in the listener.
 3. The line already there is sent unticked (`include: false`), so a change that forgets what's present is refused both as the part is decided and as all are saved. A ticked line already there would kill only the save's half (`_115`, `_119`, by adding it twice), so the unticked shape is the one that pins both.
+
+## Batch 43
+
+Files: `web/server/tests/test_import_routes.py`.
+
+Counts (28): killed 27, standing 0, queued 1, bug 0, still left 0.
+
+New test: `test_a_statement_to_keep_is_read_for_its_period_and_kept_as_it_was_read` (S1.3.3.6: `_run_keep` run as the pool runs it, with Settings' reading on, through the `statement` fixture, which now takes `keep=True`; the worker asked while the job is `running` at 0.1 (`_5` to `_9`); the job `done` at 1.0 (`_45`, `_49`) with its whole answer: `keep`, the upload, `fileName`, `read`, the period, the institution read and the account (`_50` to `_52`, `_56` to `_61`, `_72` to `_76`); once kept, the receipt is `read` by `ocr` holding the reader's lines (`_30`, `_31`, `_36` to `_38`) and the import is listed as `kept` under `s.pdf`, not `statement.pdf` (`_29`)).
+
+Queued:
+
+- `moolakata.ui.imports.x__run_keep__mutmut_11`: equivalent: `method = ""` for `None` when the statement isn't read; the held upload's `method` is read only by `reading.kept_unread`, and only when it has lines, which an unread one never has (`lines or None`), so its receipt is `off` either way. Also `remove:`: the `method = None` start could go with `lines`/`method` set together from the read.
+
+Tried locally first against a scratch copy (note 1): the same 27 killed, 1 survived.
+
+Stubbed at a boundary (note 6): the reader's worker is the `statement` fixture's watching subclass (the real worker still reads; it reports `ocr` as the method).
+
+Proof: `EpiphanySoft/MoolaKata:47047519053`, killed 27, survived 1 (the one queued above).
+
+Doubts:
+
+1. The not-read path (Settings › Imports' reading off) has no test of its own here: its only survivor is `_11`, an equivalent; its answer (`read: false`, no period or institution) and a receipt kept `off` are untested by this batch.
