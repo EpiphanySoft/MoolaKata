@@ -371,3 +371,24 @@ Doubts:
 
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): all 30 killed by the two new tests alone; the scratch copy is deleted.
 - `test_auth_edges.py::test_reactivation_tells_the_user_by_email` covers reactivation through the route with a partial body check; the new test pins the whole email, so the older one's checks overlap (left as is).
+
+## Batch 18
+
+Files: `web/server/tests/test_users.py` (a new section at its end, "a reactivation asked, a rename and an admin's edit, called directly": `_switched_off` (a user made by `make_user`, switched off, their password taken away when not joined) and four tests in unscoped sessions, as the routes run: `test_a_reactivation_is_asked_once_a_week_and_is_the_users_own_doing` (calling `ask_reactivation` with batch 9's `frozen` clock: never asked, asked a week less a second ago, asked a week ago to the second; the request's time and the activity row's every field), `test_a_reactivation_asked_without_the_password_found_right_is_refused_and_kept_nowhere` (parametrized: an unknown login, a hash the password has changed from since, a user who hasn't joined with none found right), `test_a_rename_to_someone_here_is_refused_with_their_name_unless_birth_years_tell_them_apart` (calling `rename`; people made by `people.make`, the user born through `make_user(born=)`) and `test_an_admins_edit_returns_and_logs_the_fields_it_changed_as_the_admins_doing` (calling `update_user` on batch 13's `_invited` user with `server.services`: the name and address corrected, then the same again)). Nothing stubbed.
+
+Counts (38): killed 0, standing 0, queued 1, bug 0, still left 37 (all proof pending, below).
+
+Still left, proof pending (MojoKata/MoolaKata:47027901687, its one mutate job auth.n-1 (38 changes), started 10:17 PM, still running at 11:10 PM). Every one was killed by the new tests on a scratch copy of the module (note 1; the unchanged copy passed, mutmut_22 survived there), each by the test meant for it, so each is expected killed: every survivor of `ask_reactivation` (6: a hash the password changed from since refused; 7: a user who hasn't joined, none found right, refused; 15: asked a week ago to the second may ask again; 21-25, 29-32, 35-37: the activity row's actor, subject, owner and admins' flag), `rename` (9: a namesake told apart by a different birth year isn't a clash; 18: person-exists' words, "Max Ray is already here.", at `displayName`, 409) and `update_user` but mutmut_22 (13-16: "displayName" among the fields returned and logged; 59-64, 68-72, 75-79: the `user.updated` row's actor, subject, owner, admins' flag and detail).
+
+Queued:
+
+- `moolakata.auth.users.x_update_user__mutmut_22`: remove: `user.email or "XXXX"`; every user reaching it has an address (the save route answers 404 for a linked user, `_user` in ui/users.py, and local users are made with one, refused blank, R3.11), so the `or ""` never applies. As batch 12's `_send_invitation` mutmut_49.
+
+Proof: MojoKata/MoolaKata:47027901687, not finished: the run started 9:28 PM, its plan job 10:15 PM (about 47 minutes queued for runners), its one mutate job, auth.n-1 (38 changes), 10:17 PM, still in progress at 11:10 PM; left running, not cancelled (the helper waiting on it is stopped: `prove.py MojoKata/MoolaKata h1-29-lane-4 docs/relay/batch-18.names --run 47027901687` reads it when it ends). Also pushed to EpiphanySoft/MoolaKata h1-29-lane-4.
+
+Doubts:
+
+- `ask_reactivation` mutmut_7 (`user is None and checked is None or ...`) is killed two ways: an unknown login with a hash raises AttributeError, and a user who hasn't joined (no hash, none found right) is let through and recorded. The second is the rule; both cases are in the parametrized test.
+- The once-a-week test plants `reactivationAskedAt` and keeps the clock fixed rather than moving it, so the three cases run in one test; the request's time is asserted unchanged (a week less a second) or set now (never asked, a week to the second).
+- The rename test calls `rename` directly; `test_sign_in_edges.py` already covers the refusal's code through both routes, so this adds only the words and the birth-year rule.
+- This session's background-task notices came at once with no output (the commands still running), so waits were done in the foreground in spans under three minutes, on the helper's PID; no process-list loop.
