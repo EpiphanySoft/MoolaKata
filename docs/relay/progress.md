@@ -379,3 +379,34 @@ Doubts:
 
 1. A 0.00 line is saved as a `withdrawal` (pinned: `r.amount > 0`, as the CSV, OFX and brokerage readers decide; kills `_28`, `>= 0`). Note 11 makes a 0.00 line a $0 transaction; that its kind is withdrawal rather than deposit is pinned as every importer has it, not decided by the owner.
 2. The read-only test kills `_owners`' check only by the file `_prepared` writes (left to the orphan sweep, S14.6); the refusal's answer is the same either way, as the transaction checks write access again.
+
+## Batch 42
+
+Files: `web/server/tests/test_import_routes.py`.
+
+Counts (32): killed 25, standing 0, queued 7, bug 0, still left 0.
+
+New tests: `test_a_statements_part_is_refused_as_it_is_decided_without_an_account_it_may_write` (S1.3.3.5, S9.6: a part with no account, the whole `account-missing` refusal; a part to an account the person only reads, the whole `share-read-only` refusal, and the part not taken as decided: `_21`, `_22`, `_29` to `_33`, `_38`, `_42`); `test_a_statements_parts_are_saved_with_the_last_counting_each_line_already_there_once` (`COMBINED`'s checking part with its payroll already in the account and unticked: it still counts towards the part's closing balance as the part is decided (`_50`, `_54`) and as all are saved (`_115`, `_119`), and is never added again; the last part's whole answer, each part's `accountId` and `leftOut`, the statement's `accountId` (`_141` to `_148`, `_197` to `_199`); the upload let go (`_175`); the stream told the jobs' ends and `import` for each account filled, by id (`_137`)); `test_a_statement_whose_upload_is_let_go_as_its_parts_are_saved_is_still_saved` (`_177`, below).
+
+Queued:
+
+- `moolakata.ui.imports.x__save_part__mutmut_92`: remove: `closed.label(s, "Import anyway")` in `_save_part`: a bank statement's save never asks the closed-year question, so the label is never shown. Its lines are added as rows naming no instrument (`_apply`), and `closed._moves_gains` says a bank transaction never moves gains; a line matching a row already there changes no amount (`_loose_key` matches by cents) and carries no FITID; the layout, anchors, receipt and transfer proposals are no gains input (`closed._INPUTS`).
+- `moolakata.ui.imports.x__save_part__mutmut_95`: remove: same label (`XXImport anywayXX`).
+- `moolakata.ui.imports.x__save_part__mutmut_96`: remove: same label (`import anyway`).
+- `moolakata.ui.imports.x__save_part__mutmut_97`: remove: same label (`IMPORT ANYWAY`).
+- `moolakata.ui.imports.x__save_part__mutmut_102`: remove: the write check as the parts are saved (`access.account(..., "write")`, here read) restates `_owners`' write check of the same accounts just before it in the same request, which refuses first (403 `share-read-only`); the line is needed only for the account it returns.
+- `moolakata.ui.imports.x__save_part__mutmut_106`: remove: same check (`want` left out, read).
+- `moolakata.ui.imports.x__save_part__mutmut_149`: equivalent: `r = ""` for `None` when every part is left out; the answer's `r.id if r else None` reads both as none.
+
+`_177` (`_held.pop(upload_id)` with no default) differs only when the upload is let go while its parts are saved. The test lets it go through the real route (`DELETE /imports/{id}`) from a SQLAlchemy `before_flush` listener that fires once the import's `Import` row is written, standing for the person's Cancel in another tab; no module internal is stubbed (note 6). Without the default the save fails with a `KeyError` after its transaction committed.
+
+Tried locally first against a scratch copy (note 1): the same 25 killed, 7 survived.
+
+Stubbed at a boundary (note 6): the stream's `server.events.publish` is replaced to record what it is told, as in batch 41.
+Proof: `EpiphanySoft/MoolaKata:47039225417`, killed 25, survived 7 (the seven queued above).
+
+Doubts:
+
+1. The four `closed.label` changes are queued `remove:` on the reading that a bank statement's save can never move a filed year's gains. If the owner keeps the label for a future where a statement line could match a trade, the line stays and these four would need a test that today can't be written.
+2. `_177`'s test makes an HTTP request (the let-go) from inside the save's flush, through the same client. It's deterministic and passes whole-file under `-n 2`, but it is an unusual shape; say if you'd rather call the let-go's pop under `_held_lock` directly in the listener.
+3. The line already there is sent unticked (`include: false`), so a change that forgets what's present is refused both as the part is decided and as all are saved. A ticked line already there would kill only the save's half (`_115`, `_119`, by adding it twice), so the unticked shape is the one that pins both.
