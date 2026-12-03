@@ -248,3 +248,27 @@ Doubts:
 
 1. x__typed_delete__mutmut_1 (`deletedById` left None) is killed by reading the stored row: as batch 35's doubt 1 and 38's doubt 1, nothing in `src/` or `web/ui/` may read a TypedPrice's `deletedById` today; if the owner thinks an unread column isn't behaviour, it turns into `remove:`.
 2. The "Not found" words of `_typed_editable` are pinned as batch 36's doubt 2 did for sources (the save's refusal at the record, which the dialog shows).
+
+## Batch 40
+
+40 survivors in `moolakata/people/__init__.py` `for_new_user` (5), `_bare` (25) and `may_join` (10).
+
+Files: `web/server/tests/test_people_edges.py`: helper `_user` (a user by a name, of a linked server on a Link row of its own unless local, with its own person made by `people.make`, no creator, unless one is named) and new tests `test_a_person_is_offered_the_remote_users_of_their_name_whose_own_person_is_bare` (S10.10.1; Jane's "Bart Doe": of six users of that name she is offered only the live remote one whose own person is bare, never a removed one, one whose person her gift plan names, one joined to John's person (seen) or to John's private one (unseen, `s.get` gives None), or a local user; John, who can't change Bart, is offered no one; the admin is offered no one for the local Bart, a user; and `may_join` called in an unscoped session still leaves the removed one out), `test_a_person_is_bare_until_a_live_gift_plan_gift_or_relationship_names_them` (S10.10.1; `people._bare` direct, unscoped: a person named only by removed rows, beside another named by live ones, is bare; one named by a live gift plan, a gift, or a child relationship as either side isn't), `test_a_new_user_named_as_a_user_here_is_a_person_of_their_own_added_by_their_inviter` (S10.10.1, S10.10.2; the admin invites a second "Jane": a new person, not Jane's, its `createdBy` the admin); imports `select`, `settings`, `Gift`, `GiftPerson`, `GiftPlan`, `Link`, `User`. Rows written straight through test sessions; no stubs.
+
+Counts: killed 38 (proof pending, below), standing 0, queued 2, bug 0, still left 0 (40).
+
+Killed: x_for_new_user__mutmut_4, 5, 6, 26, 30; x__bare__mutmut_6, 7, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31; x_may_join__mutmut_1, 2, 4, 20, 21, 34, 35, 36, 41. All tried on a scratch copy before the proof (note 1): each failed the new tests, the unchanged copy passing. x_may_join__mutmut_35 (and 34, 36) fail on the remote user joined to John's private person: Jane's session reads no such person, so `own` is None and the changed condition reaches `own.ownerId` or `own.id`.
+
+Killed though of the standing filter kind (doubt 1): x__bare__mutmut_9, 16, 23 (`deleted == false()` dropped from the gift plan, gift and relationship queries) and x_may_join__mutmut_21 (`User.deleted == false()` dropped), each by a call in an unscoped session.
+
+Queued:
+
+- x__bare__mutmut_4, 5: `equivalent:` `q.limit(None)` or `q.limit(2)`: `.first()` takes the first row either way, so only how many rows the database may hand back differs, never whether there is one.
+
+Proof: proof pending (MojoKata/MoolaKata:46999598253, mutate people.n-1 (40 changes)): its one mutate job, started 6:43 PM, was still running at 7:50 PM, when the coordinator's cut-off came; the run was left running for the coordinator to read. Expected from the local tries: killed 38, survived 2 (the 2 queued above). The helper was stopped; the run was not.
+
+Doubts:
+
+1. x__bare__mutmut_9, 16, 23 and x_may_join__mutmut_21 are of the standing filter kind (`deleted == false()` restated by GiftPlan's, GiftPerson's, Relationship's and User's access views in the caller's session), but I killed them with calls in an unscoped session (`_bare` direct; `may_join` once more beside the API's), stating that whatever session asks, a removed row names no one and a removed user is never offered. If the coordinator prefers these listed as "standing: filter", the unscoped calls can go.
+2. A wrong answer seen while building the test, not a survivor's (so not counted as `bug:`): `_bare` runs in the caller's session, so it misses rows the caller can't read. In the test's data the admin, asked for Jane's "Bart Doe", is offered both the bare remote user and the one whose own person Jane's gift plan names (the admin doesn't read her plan); joining that one would mark a person her gift plan names deleted (`join`). Jane herself is offered only the bare one. The rule (S10.10.1, `_bare`'s "nothing here names yet") reads as needing `_bare` to read as the server. Worth an issue; no test pins it here.
+3. The new person of an invited user takes the inviter as its creator (`ownerId`, shown as `createdBy`); pinned as S10.10.2's "its creator", though S10.10.1 doesn't say who adds a new user's person.
