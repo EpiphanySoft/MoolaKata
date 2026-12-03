@@ -432,3 +432,44 @@ Proof: `EpiphanySoft/MoolaKata:47047519053`, killed 27, survived 1 (the one queu
 Doubts:
 
 1. The not-read path (Settings › Imports' reading off) has no test of its own here: its only survivor is `_11`, an equivalent; its answer (`read: false`, no period or institution) and a receipt kept `off` are untested by this batch.
+
+## Batch 44
+
+Files: `web/server/tests/test_import_routes.py`.
+
+Counts (34): killed 21, standing 1, queued 12, bug 0, still left 0.
+
+New tests: `test_a_statement_teaches_each_kept_lines_section_as_it_was_read_by_its_line_or_its_words` (S1.3.3.4: UMB's statement saved with the first payroll's words changed and found by its `line` 0 only, the second left out, the withdrawals sent with no line and found by date and words, the check sent with a line past what was read, and a line the person typed in; the layout learned is exactly the three sections' signs: `_learn`'s 4 to 7, 9 to 11, 15 to 18, 22 to 24, 29, 33); `test_a_layout_keeps_what_it_learned_and_forgets_a_line_to_ignore_as_asked` (September's statement remembering *Daily balance*, then October's keeping only its deposits, remembering *Online transfer* and forgetting *Daily balance*: the withdrawals' and checks' signs kept, `skip` only `online transfer`: `_48`, `_55`, `_56`); `test_an_imports_rows_left_out_are_its_own_until_let_go_and_one_on_the_start_day_fits` (S1.9.3: two loan imports each leaving rows out, each route listing only its own (`_left_out_rows`' `_16`), one let go no longer listed, and the start moved to the draw's own day making it fit (`_left_out_row`'s `_23`)).
+
+Batch 43 follow-up: `test_a_statement_to_keep_with_reading_off_is_kept_unread_for_the_period_typed` (S1.3.3.6: `_run_keep` with reading off, through the `statement` fixture, which now takes `reads`: no worker asked, the job `done` at 1.0 answering `read: false` with no period or institution; kept with the period typed, its receipt `off`, no method, no text).
+
+Standing:
+
+- `moolakata.ui.imports.x__left_out_rows__mutmut_17`: standing: filter: `ImportLeftOut.deleted == false()`; `access.listing` joins the row's access view, which leaves out effectively deleted records (`NOT "effectiveDeleted"`). The new test lists an import after its row is let go: empty either way.
+
+Queued:
+
+- `moolakata.ui.imports.x__learn__mutmut_13`: equivalent: a kept line's `description = None`; `statements.learn` reads only a kept line's `section` and `amount`. Also `remove:`: the kept lines could carry only those two.
+- `moolakata.ui.imports.x__learn__mutmut_14`: equivalent: same (always the person's words).
+- `moolakata.ui.imports.x__learn__mutmut_26`: equivalent: same, the kept line's date (`None`).
+- `moolakata.ui.imports.x__learn__mutmut_27`: equivalent: same, its description (`None`).
+- `moolakata.ui.imports.x__learn__mutmut_61`: equivalent: the layout's text with its keys in learned order (`sort_keys=None`); every reader `json.loads` it, as batch 35's `_save_mapping` (`_18`, `_20`, `_21`). At most an unchanged layout is written again when its stored order differs (after `forget_ignored_line`, which sorts).
+- `moolakata.ui.imports.x__learn__mutmut_63`: equivalent: same (no `sort_keys`).
+- `moolakata.ui.imports.x__learn__mutmut_64`: equivalent: same (`sort_keys=False`).
+- `moolakata.ui.imports.x__import_row__mutmut_24`: remove: `names.get(i.userId, "")`'s default (here `None`): `names` holds every `User`, deleted ones too, and an import's `userId` names a user, never removed (schema.md §4), so the default is never used.
+- `moolakata.ui.imports.x__import_row__mutmut_26`: remove: same (no default).
+- `moolakata.ui.imports.x__import_row__mutmut_27`: remove: same (`"XXXX"`).
+- `moolakata.ui.imports.x__left_out_rows__mutmut_12`: equivalent: no `order_by`: ids sort by creation time (`ids.uuid7`, its counter keeping a millisecond's in order) and an import writes its rows in that order, so SQLite gives them in id order without one. Not a `remove:`: the order is the listing's guarantee, the plan's isn't.
+- `moolakata.ui.imports.x__left_out_rows__mutmut_18`: equivalent: same (`order_by` left out).
+
+Tried locally first against a scratch copy (note 1): the same 21 killed, 13 survived.
+
+Stubbed at a boundary (note 6): none new; the reading-off test uses the `statement` fixture's watching worker subclass, which is never asked.
+
+Proof: `EpiphanySoft/MoolaKata:47057149665`, killed 21, survived 13 (the standing one and the twelve queued above). Its mutate job ran 1:45 to about 2:35 AM.
+
+Doubts:
+
+1. The check sent with `line` past what was read is found by its date and words (pinned, kills `_6`'s `IndexError`). The dialog never sends such a line; if the owner would rather refuse it (R3.11), the test's that row changes to a refusal.
+2. The reading-off test runs `_run_keep` with `reads=False` through the fixture; the route reading `readStatements` from Settings to pass it isn't what this test reaches.
+3. The `sort_keys` changes are queued `equivalent:` as batch 35's were; the one visible difference would be the layout row written again unchanged after `forget_ignored_line` sorted it, which no route shows.
