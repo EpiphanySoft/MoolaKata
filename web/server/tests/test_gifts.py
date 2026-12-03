@@ -56,6 +56,15 @@ def test_holiday_dates_by_rule_and_table():
     assert holidays.date_of("diwali", 2040) is None
 
 
+def test_the_nth_weekday_of_a_month_counts_from_one_and_minus_one_is_the_last():
+    """A rule-based holiday's day (S7.7.2): the first Monday of September 2026 is the 7th
+    (the month starts on a Tuesday), and the last Monday of May the 25th (it ends on a
+    Sunday)."""
+    assert holidays._nth(2026, 9, 0, 1) == dt.date(2026, 9, 7)
+    assert holidays._nth(2026, 9, 0, 2) == dt.date(2026, 9, 14)
+    assert holidays._nth(2026, 5, 0, -1) == dt.date(2026, 5, 25)
+
+
 def test_a_person_with_occasions_and_their_next_date(jane):
     p = person(
         jane,
@@ -81,6 +90,42 @@ def test_a_person_with_occasions_and_their_next_date(jane):
         jane, "GfPln", name="X", sex="male", occasions=[{"kind": "holiday", "holiday": "festivus"}]
     )
     assert bad.json()["errors"][0]["field"] == "holiday"
+
+
+def test_a_plans_next_date_is_the_nearest_from_today_on_into_next_year(jane):
+    """S7.7.1: a plan's next date is the nearest of its person's dates from today (Oct 11,
+    2026) on: today's own, one already past this year next year's, and the wedding
+    anniversary among them."""
+    from test_people import me, relate
+
+    def next_of(p):
+        return jane.get(f"/ui/api/gift-plans/{p['plan']['id']}").json()["next"]
+
+    today = person(jane, name="Ann Lee", birthMonth=10, birthDay=11, birthYear=2000)
+    assert next_of(today) == {
+        "key": "birthday",
+        "label": "Birthday",
+        "date": "2026-10-11",
+        "days": 0,
+        "turns": 26,
+    }
+    past = person(jane, name="Cy Lee", sex="male", birthMonth=1, birthDay=5, birthYear=2000)
+    assert next_of(past) == {
+        "key": "birthday",
+        "label": "Birthday",
+        "date": "2027-01-05",
+        "days": 86,
+        "turns": 27,
+    }
+    wed = person(jane, name="Bob Lee", sex="male", birthMonth=12, birthDay=1, birthYear=1980)
+    relate(jane, me(jane), wed["id"], "spouse", fromDate="2009-11-02")
+    assert next_of(wed) == {
+        "key": "wedding",
+        "label": "Wedding anniversary",
+        "date": "2026-11-02",
+        "days": 22,
+        "turns": 17,
+    }
 
 
 def test_a_birthday_and_a_wedding_anniversary_carry_budgets_of_their_own(jane):
@@ -474,6 +519,69 @@ def test_deleting_a_person_deletes_every_gift_plan_for_them(server, jane):
         for plan_id in (sam["plan"]["id"], his["id"]):
             gp = s.get(GiftPlan, plan_id)
             assert gp.deleted and gp.version == 2, plan_id
+
+
+def test_deleting_a_person_stamps_what_goes_with_them_once_and_leaves_what_had_gone(
+    server, jane, monkeypatch
+):
+    """S7.8.6, schema.md §4.1: what goes with a deleted person (their gift plans, whoever's;
+    ideas and planned gifts for them alone; their place in a shared idea) is marked deleted
+    by whoever deleted them, at the one instant the person was, a plan's update with it; a
+    plan, gift or place already deleted keeps its own when and who. A gift already given
+    comes first, and the ideas after it still go."""
+    from sqlalchemy import select
+
+    from moolakata.store.entities.education import Gift, GiftPerson, GiftPlan, Person
+
+    make_user(server, "john", sex="male")
+    john = sign_in(server, "john")
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    john_id = john.get("/ui/api/session").json()["user"]["id"]
+    lisa, sam = person(jane), person(jane, name="Sam Lee", sex="male")
+    his = make(john, "GfPln", personId=sam["id"])
+    assert his.status_code == 200, his.text
+    his = his.json()
+    assert remove(john, "GfPln", his).status_code == 200
+    book = gift(jane, people=[sam["id"]], description="Book", status="given", cost="20")
+    kite = gift(jane, people=[sam["id"]], description="Kite", status="idea")
+    puzzle = gift(jane, people=[lisa["id"], sam["id"]], description="Puzzle", status="idea")
+    moved = gift(jane, people=[lisa["id"], sam["id"]], description="Yo-yo", status="idea")
+    saved(change(jane, "Gift", moved, people=[lisa["id"]]))
+    gone = gift(jane, people=[sam["id"]], description="Drum", status="planned")
+    assert remove(jane, "Gift", gone).status_code == 200
+
+    # A clock a microsecond on at each reading: one instant for the whole delete is the
+    # code's choice, not a frozen clock's.
+    ticks = iter(T0 + dt.timedelta(hours=1, microseconds=i) for i in range(10**6))
+    monkeypatch.setattr(clock, "now", lambda: next(ticks))
+    r = remove(jane, "Persn", jane.get(f"/ui/api/persons/{sam['id']}").json())
+    assert r.status_code == 200, r.text
+    monkeypatch.setattr(clock, "now", lambda: T0)
+
+    def place(s, g, pid=sam["id"]):
+        return s.scalars(
+            select(GiftPerson).where(GiftPerson.giftId == g["id"], GiftPerson.personId == pid)
+        ).one()
+
+    def stamp(x):
+        return (x.deletedAt, x.deletedById)
+
+    with server.db.read(unscoped="test: the deleted rows") as s:
+        at = s.get(Person, sam["id"]).deletedAt
+        assert at > T0
+        assert stamp(s.get(Person, sam["id"])) == (at, jane_id)
+        plan = s.get(GiftPlan, sam["plan"]["id"])
+        assert (*stamp(plan), plan.updatedAt, plan.version) == (at, jane_id, at, 2)
+        johns = s.get(GiftPlan, his["id"])
+        assert (*stamp(johns), johns.updatedAt, johns.version) == (T0, john_id, T0, 2)
+        assert stamp(s.get(Gift, kite["id"])) == (at, jane_id), "an idea for him alone goes"
+        assert stamp(s.get(Gift, book["id"])) == (None, None), "a gift given stays"
+        assert stamp(place(s, book)) == (None, None)
+        assert stamp(s.get(Gift, puzzle["id"])) == (None, None)
+        assert stamp(place(s, puzzle)) == (at, jane_id), "a shared idea loses only him"
+        assert stamp(place(s, puzzle, lisa["id"])) == (None, None)
+        assert stamp(place(s, moved)) == (T0, jane_id), "his place, already gone"
+        assert stamp(s.get(Gift, gone["id"])) == (T0, jane_id), "a gift already deleted"
 
 
 def test_a_plan_is_found_only_by_whom_it_is_shared_with_as_far_as_it_is_shared(
