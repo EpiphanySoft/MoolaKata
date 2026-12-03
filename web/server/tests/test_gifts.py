@@ -1295,7 +1295,8 @@ def test_a_plans_row_counts_this_years_spending_shared_out_and_names_the_last_gi
 
 
 @pytest.mark.xfail(
-    strict=True, reason="mutation bug: a gift given with no year shows as given in year 0"
+    strict=True,
+    reason="mutation bug: a gift given with no year shows as given in year 0 (See GH #743)",
 )
 def test_a_gift_given_with_no_year_is_named_without_one(jane):
     """S7.8.4: a gift given with no occasion and no purchase has no year: the last gift given

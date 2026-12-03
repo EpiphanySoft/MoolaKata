@@ -13,6 +13,8 @@ from moolakata import clock, people
 from moolakata.errors import Problem
 from moolakata.people import tree
 from moolakata.store.entities.education import Person, Relationship
+from moolakata.ui.gifts import check_person_fields
+from moolakata.ui.people import PersonRecord
 
 
 @pytest.fixture
@@ -41,7 +43,9 @@ def problem(r, status, code, words):
 @pytest.mark.parametrize(
     ("fields", "field", "code", "words"),
     [
+        ({"name": ""}, "name", "name-invalid", "A name, up to 80 characters."),
         ({"name": " "}, "name", "name-invalid", "A name, up to 80 characters."),
+        ({"name": "Ruth\tDoe"}, "name", "name-invalid", people.ONE_LINE),
         ({"name": "A" * 81}, "name", "name-invalid", "A name, up to 80 characters."),
         ({"sex": "other"}, "sex", "sex-invalid", "Female or male."),
         ({"birthMonth": 13, "birthDay": 1}, "birthMonth", "month-invalid", "A month, 1 to 12."),
@@ -57,15 +61,41 @@ def problem(r, status, code, words):
     ],
 )  # fmt: skip
 def test_a_persons_fields_are_refused_at_their_field(two, fields, field, code, words):
+    """S10.10.1: each refusal at its field. A blank name, empty or spaces, is refused, never
+    read as another (R3.11)."""
     jane, _ = two
     body = {"name": "Ruth Doe", "sex": "female", **fields}
     refused(make(jane, "Persn", **body), field, code, words)
+
+
+def test_a_persons_fields_refused_together_lead_with_the_first():
+    """A person's fields are checked all at once, each refusal at its field, and the refusal's
+    own code and words are the first field's."""
+    body = PersonRecord(name="Ruth\nDoe", sex="other", birthMonth=1, birthDay=1)
+    clock.fix(T0)
+    try:
+        with pytest.raises(Problem) as e:
+            check_person_fields(body)
+    finally:
+        clock.fix(None)
+    p = e.value
+    assert (p.status, p.code, p.detail) == (422, "name-invalid", people.ONE_LINE)
+    assert [(x.field, x.code, x.message) for x in p.errors] == [
+        ("name", "name-invalid", people.ONE_LINE),
+        ("sex", "sex-invalid", "Female or male."),
+    ]
 
 
 def test_a_persons_fields_take_their_edges(two):
     jane, _ = two
     ruth = add(jane, "A" * 80, birthYear=1906, birthMonth=12, birthDay=31, diedOn="2026-10-13")
     assert (ruth["birthYear"], ruth["diedOn"]) == (1906, "2026-10-13")
+    # Born on the year's first day and died the same year: both bounds' other ends.
+    sam = add(jane, "Sam Doe", "male", birthYear=2026, birthMonth=1, birthDay=1,
+              diedOn="2026-01-02")  # fmt: skip
+    assert [sam[k] for k in ("birthYear", "birthMonth", "birthDay", "diedOn")] == [
+        2026, 1, 1, "2026-01-02"
+    ]  # fmt: skip
 
 
 def test_only_whoever_added_a_person_makes_them_private(two, admin_client):
