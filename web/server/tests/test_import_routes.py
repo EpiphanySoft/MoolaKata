@@ -661,6 +661,124 @@ def test_an_imports_rows_left_out_are_its_own_until_let_go_and_one_on_the_start_
     assert [x["fits"] for x in _kept(c, first)] == [False, True]
 
 
+def test_an_import_or_a_row_left_out_that_isnt_there_is_not_found(server):
+    """S1.9.3, S13.8.11.4: the rows of an import that isn't there are not found; a row left out
+    already let go is not found either, at its own record in the save's refusals."""
+    from test_loans_routes import BEFORE, _kept, _leave_out, _mortgage_and_checking, loan_ofx
+
+    c, _, loan = _mortgage_and_checking(server)
+    imp = upload(c, loan["id"], "home.ofx", loan_ofx(*BEFORE))["result"]["importId"]
+    r = c.get(f"/ui/api/imports/{imp}x/left-out")
+    assert _refused(r) == (404, None, "not-found", "Not found")
+    payment, _ = _kept(c, imp)
+    assert _leave_out(c, [payment]).status_code == 200
+    r = _leave_out(c, [payment])
+    assert r.status_code == 404
+    assert r.json()["errors"] == [
+        {"field": None, "code": "not-found", "message": "Not found", "id": payment["id"]}
+    ]
+
+
+def test_a_row_left_out_is_never_made_or_changed_by_a_save_and_says_so(server):
+    """S1.9.3: a row left out is kept by its import, then only added or let go: a save that
+    makes one or changes one is refused at that record in words saying so."""
+    from edits import change, make
+    from test_loans_routes import BEFORE, _kept, _mortgage_and_checking, loan_ofx
+
+    c, _, loan = _mortgage_and_checking(server)
+    imp = upload(c, loan["id"], "home.ofx", loan_ofx(*BEFORE))["result"]["importId"]
+    payment, _ = _kept(c, imp)
+    r = make(c, "ImpLO", importId=imp, date="2025-12-01", kind="deposit", amount="1.00",
+             reason="typed")  # fmt: skip
+    [e] = r.json()["errors"]
+    assert (e["field"], e["code"], e["message"]) == (
+        None,
+        "left-out-kept",
+        "A row left out is kept by its import, never made here.",
+    )
+    [e] = change(c, "ImpLO", payment, reason="changed").json()["errors"]
+    assert (e["field"], e["code"], e["message"], e["id"]) == (
+        None,
+        "left-out-unchanged",
+        "A row left out is added or left out, never changed.",
+        payment["id"],
+    )
+    assert _kept(c, imp)[0] == payment
+
+
+def test_leaving_out_two_loans_rows_in_one_save_ends_each_alert_and_tells_each_account(
+    server, monkeypatch
+):
+    """S1.9.3, S12.11.2: Leave Them Out over the imports of two loans in one save lets every
+    row go as the person's doing, ends each import's alert, and tells the person's pages of
+    each loan's imports."""
+    from edits import saved, terms
+    from test_loans_routes import BEFORE, _kept, _leave_out, _mortgage_and_checking, loan_ofx
+
+    from moolakata import alerts
+    from moolakata.store.entities.accounts import ImportLeftOut
+
+    c, _, home = _mortgage_and_checking(server)
+    cabin = new_account(c, name="Cabin", type="mortgage")
+    saved(terms(c, cabin["id"], principal="50000", startDate="2026-01-01", termMonths=120,
+                rate="6"))  # fmt: skip
+    imps = [
+        upload(c, a["id"], "loan.ofx", loan_ofx(*BEFORE))["result"]["importId"]
+        for a in (home, cabin)
+    ]
+    alerts.evaluate(server)
+    opened = c.get("/ui/api/alerts").json()["open"]
+    assert sorted(a["actPath"] for a in opened if a["kind"] == "import-left-out") == sorted(
+        f"/imports/{i}/left-out" for i in imps
+    )
+    rows = [x for i in imps for x in _kept(c, i)]
+    assert len(rows) == 4
+    told = []
+    monkeypatch.setattr(server.events, "publish", lambda *a, **kw: told.append((a, kw)))
+    assert _leave_out(c, rows).status_code == 200
+    me = c.get("/ui/api/session").json()["user"]["id"]
+    with server.db.read(unscoped="test: rows let go") as s:
+        assert {s.get(ImportLeftOut, x["id"]).deletedById for x in rows} == {me}
+    resolved = c.get("/ui/api/alerts").json()["resolved"]
+    assert sorted((a["title"].split(":")[0], a["resolution"]) for a in resolved) == [
+        ("Cabin", "the rows were left out"),
+        ("Home", "the rows were left out"),
+    ]
+    assert [(a, kw) for a, kw in told if a[0] == "import"] == [
+        (("import", {"accountId": a["id"]}), {"users": [me]}) for a in (home, cabin)
+    ]
+
+
+def test_a_row_left_out_reads_in_its_current_form_for_whoever_reads_its_loan(server):
+    """S1.9.3, S13.8.6: a row left out's current form, what a stale save is answered with, is
+    read by whoever reads the loan, as its import's route lists it to them."""
+    from edits import share
+    from test_loans_routes import BEFORE, _kept, _mortgage_and_checking, loan_ofx
+
+    from moolakata.store.entities.users import User
+    from moolakata.ui import save
+    from moolakata.ui.deps import Caller
+
+    c, _, loan = _mortgage_and_checking(server)
+    imp = upload(c, loan["id"], "home.ofx", loan_ofx(*BEFORE))["result"]["importId"]
+    make_user(server, "john")
+    john = sign_in(server, "john")
+    john_id = john.get("/ui/api/session").json()["user"]["id"]
+    assert share(c, "account", loan["id"], users={john_id: "read"}).status_code == 200
+    seen, _ = _kept(john, imp)
+    with server.db.read(user=john_id) as s:
+        ctx = save.Ctx(s, Caller(s.get(User, john_id), s, False), None, frozenset())
+        got = imports._left_out_read(ctx, seen["id"])
+    assert (got.id, got.version, got.date.isoformat(), str(got.amount), got.reason) == (
+        seen["id"],
+        seen["version"],
+        seen["date"],
+        seen["amount"],
+        seen["reason"],
+    )
+    assert not got.access.writable and not seen["access"]["writable"]
+
+
 # ---------- what is left of the routes ----------
 
 
