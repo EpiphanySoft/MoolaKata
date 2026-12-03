@@ -135,3 +135,82 @@ Doubts:
   file ages (`os.utime`) written on disk. Local tries on a scratch copy of the package
   (PYTHONPATH, `web/VERSION`, `docs` and `web/ui` linked; the unchanged copy passed first and
   the import came from the copy), deleted after: 27 killed, the 12 queued survived.
+
+Follow-up (the coordinator, Dec 3, settled by batch 38's agent): doubt 3's test leaned on the
+count reading the pruned receipt first, and `storage`'s query has no ORDER BY, so no order is
+promised. The test now reads Settings › Storage twice, once with SQLite's
+`reverse_unordered_selects` on (`in_both_row_orders`, in this lane's file), asserts the two
+reads met the receipts in different orders and gave the same result, and no longer asserts the
+pruned receipt has the smallest id. Turned round, the pruned receipt is last in one order if
+first in the other, so `break` drops files in at least one. Re-tried: `x_storage__mutmut_44`
+killed locally and in batch 38's proof (`EpiphanySoft/MoolaKata:47090085264`). The kill stands;
+counts unchanged.
+
+## Batch 38
+
+Files: `web/server/tests/test_receipts_retention.py` (four tests added, batch 37's storage
+test read in both row orders, above); `web/server/tests/test_receipts_worker.py` (new: the
+worker's lock down; `test_reader_worker.py` left alone so no other lane's branch meets it).
+
+Counts (37): killed 27, standing 0, queued 10, bug 0, still left 0.
+
+Killed: `x_prunable__mutmut_17`, `_22` (Prune with Groceries ticked takes its expired files,
+not Fuel's expired one nor a Groceries one not yet expired: the count typed matches);
+`x_prunable__mutmut_1`, `_4`, `_6` (a direct call: with no category every expired file, the
+deleted receipts' only when asked, and one expiring by the day asked on that day);
+`x_file_sizes__mutmut_2`, `_3`, `_4`, `_5`, `_7` (Activity's detail holds the bytes of two
+files of different sizes, a third file lost from the folder counting none);
+`x_remove_pruned__mutmut_15` (the bytes freed are both files', in the same test and the next);
+`x_mark_pruned__mutmut_8`, `x_remove_pruned__mutmut_14` (of 16 files, 8 a live receipt still
+needs and 8 not, every one not needed is returned and removed whatever order the set gives them;
+the first in the removal's sorted order, named again, stays and the rest are freed);
+`x_mark_pruned__mutmut_13` (a receipt pruned while another still needed its file keeps that
+day and who pruned it when the file goes with a later prune); `x__lock_down__mutmut_6`–`_17`,
+`_24` (S9.8.4.2: the roots are the system's seven folders, Python's prefixes and the path's
+folders that are there; an empty entry, the current folder, and one not there are none).
+
+Queued:
+
+- `moolakata.receipts.retention.x_prunable__mutmut_24`, `_25`, `_26`: remove: `rt.category or
+  "Other"` is never reached: an expired file's period always comes with the category that sets
+  it (as batch 37's `x_storage__mutmut_78`).
+- `moolakata.receipts.retention.x_remove_pruned__mutmut_8`, `_9`: equivalent: unread text (the
+  `unscoped=` reason).
+- `moolakata.receipts.retention.x_remove_pruned__mutmut_23`: equivalent: unread text (a log
+  line).
+- `moolakata.receipts.worker.x_read_frame__mutmut_10`: equivalent: `int.from_bytes`'s byte
+  order is "big" when none is given (Python 3.11 on; the project needs 3.14), so no output
+  differs.
+- `moolakata.receipts.worker.x_write_frame__mutmut_6`: equivalent: as `_10`, for `to_bytes`.
+- `moolakata.receipts.worker.x_read_frame__mutmut_15`, `_21`: equivalent: unread text: the
+  worker's `main` takes any ValueError as the end (exit 1) and reads no message.
+
+Queued beside a kill (coordinator's notes, item 3; the kills stand):
+
+- `x_prunable__mutmut_1`: remove: no caller uses `deleted`'s default (the prune route always
+  passes the body's `deleted`).
+- `x_prunable__mutmut_4`, `_6`: remove: no caller passes `today` (as batch 37's `storage`).
+
+Proof: `EpiphanySoft/MoolaKata:47090085264`, run success: killed 28 (the 27 above and batch
+37's `x_storage__mutmut_44`), survived 10 (the ten queued).
+
+Doubts:
+
+- `x_mark_pruned__mutmut_8` (`continue` to `break`) shows only when a needed file comes before
+  one that isn't in the set `mark_pruned` makes, and string hashing varies by process. With 8 of
+  each the change escapes only if all 8 not needed come first: 1 in 12,870 per run. The test
+  says so in a comment. A deterministic kill would need the code to go in a set order. The test
+  takes about 3 s (24 uploads); fewer files would make it faster but miss more often.
+- `prunable`'s `categories is None` ("all when none are") is reached by no caller: the route's
+  `categories` is a required list. Not a survivor of this batch; `x_prunable__mutmut_17` is
+  killed by the route test as well as the direct one.
+- `in_both_row_orders` sets the pragma on each connection that begins a transaction while it
+  runs; one pooled connection the OFF pass doesn't use would keep ON, but the server is the
+  test's own.
+- Stand-ins: the worker test stands in for `sandbox` (Landlock, seccomp, the kernel's), as
+  `test_reader_worker.py` does, and sets `sys.path`. Otherwise real users, accounts,
+  transactions, uploads and deletes through the routes; `mark_pruned`/`remove_pruned` called
+  directly as `test_retention.py` does; a file removed from disk to stand for one lost. Local
+  tries on a scratch copy of the package (PYTHONPATH, `web/VERSION`, `docs` and `web/ui`
+  linked; the unchanged copy passed first and the import came from the copy), deleted after:
+  28 killed (with `x_storage__mutmut_44`), the 10 queued survived.
