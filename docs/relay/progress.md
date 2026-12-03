@@ -507,3 +507,67 @@ Doubts:
 4. `_49` (`continue` to `break`) is killed because the given gift's link is read before the
    idea's. The links query has no order, so this rests on rows coming back in the order they
    were inserted (they did in both runs).
+
+## Batch 41
+
+Files: `web/server/tests/test_gifts.py` (two new tests for the batch: a plan's occasions read
+whole, every saved field with its label (a holiday by its name, an unnamed anniversary
+"Anniversary", any other by its name) and its next date from today on (today's own, one past
+this year next year's, none for a holiday once its shipped table runs out, read in December
+2030); a linked server's user offered as a person (`sameAs`) shows under its server's name, or
+its link address when the server sent none (S10.3.3.1, S10.10.1), the remote users made
+through `apply_directory`; plus the batch 40 follow-up below).
+
+Counts (25): killed 22, standing 0, queued 3, bug 0, still left 0.
+
+Queued:
+- `moolakata.ui.gifts.x__remote__mutmut_13`: remove: `if link else ""` is never reached: a
+  remote user offered by `may_join` is live, and every way a link ends (end-here, link-ended,
+  link-again) removes its users (`end_users`, S10.3.3) before the row is put aside, so the
+  user's link is always there to a local user (Link reads for every local user).
+- `moolakata.ui.gifts.x__remote__mutmut_17`: remove: as _13, the text when there is no link.
+- `moolakata.ui.gifts.x__remote__mutmut_16`: remove: the last `or ""`: a link with users always
+  has its address (both sides set it at the join, `checked_address`, never cleared); only its
+  peer's server name can be missing (a directory with no household).
+
+Proof: `dongryphon/MoolaKata:47033030871` (success, with batch 40's `_49`): killed 23,
+survived 3 (the three queued). All were also tried locally first against a scratch copy, with
+the same result.
+
+### Batch 40 follow-up
+
+1. Doubt 2 is a bug. S7.8.6 says ideas and planned gifts for a deleted person alone are deleted
+   with them and a shared idea loses only that person, with no limit to the deleter's own
+   gifts, and `delete_person` already deletes every plan for the person whoever's (the
+   server's bookkeeping, since the deleter's session sees only what it may). Gifts are their
+   owner's alone (S7.8.5), but deleting another user's idea for a person who is gone shows the
+   deleter nothing of it; leaving it leaves that user an idea for "Sam Lee (deleted)" that
+   nothing can act on. Today `s.get(Gift, ...)` on the deleter's session gives None for a gift
+   she can't read, and it is skipped. Test:
+   `test_gifts.py::test_deleting_a_person_deletes_every_users_ideas_for_them_alone`,
+   xfail(strict=True), "mutation bug: deleting a person leaves another user's ideas and planned
+   gifts for them alone, and their place in another user's shared idea": John's idea and
+   planned gift for Sam, and his idea for Sam and Ann; Jane deletes Sam; the two go and the
+   shared idea loses Sam, each stamped with Sam's instant and Jane. It fails at exactly that
+   (all three unstamped) and nowhere else.
+   - `bug:` `moolakata.gifts.delete_person` leaves other users' ideas and planned gifts for the
+     deleted person alone, and their place in other users' shared ideas; test above.
+2. Doubt 4: no test can kill `_49` (`continue` to `break`) for every row order: in an order with
+   every skipped gift last, the two do the same. So the new
+   `test_deleting_a_person_goes_on_past_a_gift_that_stays_in_any_row_order` runs the delete
+   (a given gift and an idea, each for Sam alone) twice, in the order the database gives and
+   in its reverse (SQLite's `PRAGMA reverse_unordered_selects`, set on the server's engine for
+   the delete alone): whatever the first order, the change fails one of the two (tried: it
+   fails `as-stored` and passes `reversed`). The batch 40 test is unchanged; its assertions
+   rest on no order, only its kill of `_49` did. `_49` stays killed: batch 40's counts stand
+   (killed 23, queued 2). Proved in the run above.
+
+Stand-ins: none (the pragma is the database's own setting).
+
+Doubts:
+1. Seen, not this batch's: an anniversary or custom occasion is saved with any day 1 to 31 in
+   any month, and `gifts._safe` reads a day its month doesn't have as the 28th (meant for 29
+   February): 31 April shows as 28 April. Possibly Save should refuse a day past the month's
+   last (29 February allowed), or `_safe` take the month's last day. Nothing tested or changed.
+2. The occasions test reads its plan in December 2030 signed in afresh, as the first session
+   has run out by then.
