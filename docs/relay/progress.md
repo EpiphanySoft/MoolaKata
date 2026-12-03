@@ -1637,3 +1637,7 @@ Doubts:
   page's OCR), real pdfium pages, and drawn images. Local tries used a scratch copy of the
   package (PYTHONPATH, with `web/VERSION`, `docs` and `web/ui` linked; the unchanged copy
   passed first and was the one imported), deleted after: 31 killed, the 8 queued survived; of batch 27's `_prepare` changes, `_2`, `_8`, `_14`, `_21` and `_23` still killed, `_13`, `_17` and `_19` survived.
+
+## Split
+
+On Dec 3 the coordinator split this lane: batches 33 to 35 (reading, retention) moved to lane 13 (branch `h1-29-lane-13`, proofs on donclaudio777) and batches 36 to 42 (retention, worker, ui/receipts) to lane 10 (branch `h1-29-lane-10`, proofs on EpiphanySoft). This lane does 29 to 32, proving on EpiphanySoft (dongryphon's runners are held by the rest round).
