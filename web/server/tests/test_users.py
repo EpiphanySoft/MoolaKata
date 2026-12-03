@@ -1581,3 +1581,85 @@ def test_an_admins_edit_returns_and_logs_the_fields_it_changed_as_the_admins_doi
             True,
             '{"fields": ["displayName", "email"]}',
         )
+
+
+# ---------- a group made, called directly ----------
+
+
+def _new_activity(server, before: set[str]) -> list[tuple]:
+    """Each activity row written since `before` (the ids then), every field the log reads."""
+    with server.db.read(unscoped="test") as s:
+        return [
+            (a.kind, a.actorId, a.subjectKind, a.subjectId, a.ownerId, a.forAdmins, a.detail)
+            for a in s.scalars(select(Activity))
+            if a.id not in before
+        ]
+
+
+def _activity_ids(server) -> set[str]:
+    with server.db.read(unscoped="test") as s:
+        return set(s.scalars(select(Activity.id)))
+
+
+def test_a_new_group_takes_its_trimmed_name_its_members_once_and_is_logged_once_as_the_admins(
+    server,
+):
+    # S10.1.8: a group made by an admin, with an id of its own kind when none is given
+    # (schema.md §2: `Group`); a member named twice is one member. S10.8: one entry, the
+    # admin's doing, about the group, for the admins, counting its members; its members
+    # aren't logged a second time as a change.
+    from moolakata import ids
+
+    amy, ben = make_user(server, "amy"), make_user(server, "ben")
+    before = _activity_ids(server)
+    with server.db.tx(unscoped="test") as s:
+        by = accounts.by_login(s, "admin")
+        admin_id = by.id
+        g = accounts.create_group(s, by, "  Family  ", [amy.id, ben.id, amy.id])
+        group_id = g.id
+    assert ids.prefix_of(group_id) == "Group" and ids.is_id(group_id, "Group")
+    with server.db.read(unscoped="test") as s:
+        from moolakata.store.entities.users import Group
+
+        assert s.get(Group, group_id).name == "Family"
+        assert sorted(accounts.members(s, group_id)) == sorted([amy.id, ben.id])
+    assert _new_activity(server, before) == [
+        ("group.created", admin_id, "group", group_id, None, True, '{"members": 2}')
+    ]
+
+
+def test_a_group_named_blank_is_refused_at_its_name_and_made_nowhere(server):
+    # S10.1.1, R3.11: a blank name is never read as some name; refused at the group's field.
+    before = _activity_ids(server)
+    with pytest.raises(Problem) as e, server.db.tx(unscoped="test") as s:
+        accounts.create_group(s, accounts.by_login(s, "admin"), "", [])
+    assert e.value.errors == [
+        FieldError("name", "name-invalid", "Enter a name of up to 80 characters.")
+    ]
+    assert _new_activity(server, before) == []
+
+
+def test_a_group_name_another_group_holds_in_any_case_is_refused_at_its_name_saying_so(server):
+    # S10.1.8: a group's name is its own; one another group holds, whatever its case, is
+    # refused at the group's name, saying so (R3.7).
+    with server.db.tx(unscoped="test") as s:
+        accounts.create_group(s, accounts.by_login(s, "admin"), "Family", [])
+    with pytest.raises(Problem) as e, server.db.tx(unscoped="test") as s:
+        accounts.create_group(s, accounts.by_login(s, "admin"), "FAMILY", [])
+    assert (e.value.status, e.value.code, e.value.detail, e.value.errors) == (
+        422,
+        "name-taken",
+        "Another group has this name.",
+        [FieldError("name", "name-taken", "Another group has this name.")],
+    )
+
+
+def test_a_deleted_groups_name_is_free_for_a_new_group(server):
+    # schema.md §4.1: a deleted record is gone from what is checked against; its name clashes
+    # with nothing.
+    with server.db.tx(unscoped="test") as s:
+        by = accounts.by_login(s, "admin")
+        accounts.create_group(s, by, "Family", []).mark_deleted(by.id)
+    with server.db.tx(unscoped="test") as s:
+        g = accounts.create_group(s, accounts.by_login(s, "admin"), "family", [])
+        assert g.name == "family" and not g.deleted
