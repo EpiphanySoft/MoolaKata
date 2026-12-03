@@ -626,3 +626,31 @@ Doubts:
 - `looks_like_ofx`'s 2048-byte bound is pinned (a tag ending at byte 2048 counts, one ending at 2049 doesn't), as batch 21's CSV sniffing bounds were.
 - An option's expiry in `_occ_of` is ofxtools' UTC day (`_day(s.dtexpire)`), not the day written: an OPTINFO whose DTEXPIRE has an evening time and a zone west of UTC names the next day's contract. Not a survivor of this batch; the owner may count it with batch 25's bug (S14.9.3), since `RawDates` covers transactions and the statement's own dates only.
 - The existing tests cite S1.3.1 for OFX reading (`test_an_ofx_file_of_no_statement_or_of_several_is_refused` and others); the file import is S1.3.2 (S1.3's item 2). Mine cite S1.3.2; the old ones are left as they were.
+
+## Batch 26 follow-up
+
+Per the coordinator: `x__day__mutmut_1` and `_2` stay **killed** (the direct test of `_day`, `test_an_ofxtools_time_is_read_as_its_day`), and also queued (notes item 3):
+
+- `x__day__mutmut_1`, `x__day__mutmut_2`: remove: `_day`'s `else value`; every caller passes ofxtools' datetime (`_occ_of` returns before a missing expiry, and `RawDates`' fallbacks are reached by nothing, or by the FITID bug only, for which a datetime is passed), so the branch that keeps a day or None is reached by nothing.
+
+## Batch 27
+
+Files: `web/server/tests/test_importers.py` (helpers `_bank`, a bank's OFX file of the rows and period given, and `_stmttrn`; tests `test_an_ofx_bank_statements_period_is_the_one_written_beyond_its_rows` (DTSTART and DTEND outside its one row's day), `test_an_ofx_bank_statements_rows_are_read_whole` (an `INT` row with name, memo and an evening time; `OTHER` rows of 0.50, 0.00 and -3.00 with a memo; rows whole), and two `xfail(strict=True)` bug tests below: `test_a_bank_rows_date_is_the_one_written_whatever_its_fitid_holds`, `test_a_bank_rows_payee_is_its_payees_name_when_it_has_no_name`). No stubs. `x__bank__mutmut_8`, `_9`, `_15`, `_16`, `_54`, `_55` (the paths of DTSTART, DTEND, DTASOF) are also killed by batch 26's `test_an_ofx_statements_period_and_balance_are_on_the_days_written`.
+
+Counts (29): killed 24, standing 0, queued 3, bug 2, still left 0.
+
+Queued (in `_bank`, moolakata/importers/ofx.py):
+
+- `x__bank__mutmut_5` (line 138), `x__bank__mutmut_12` (line 139), `x__bank__mutmut_51` (line 152): remove: the `converted` argument of `dates.at` for DTSTART, DTEND and DTASOF (None in its place); ofxtools refuses a file whose date at each is missing or doesn't start with YYYYMMDD, so `_raw` always reads it and the fallback is reached by nothing (as batch 26's `xǁRawDatesǁat__mutmut_4`).
+
+Bug:
+
+- `x__bank__mutmut_31` (line 143, `dates.row(t.fitid, None)`): bug: batch 25's (a FITID written with an entity, `R&amp;1`, misses its raw date and falls back to ofxtools' UTC day, S14.9.3), here on a bank's statement: a row posted `20260902230000[-5:EST]` reads Sep 3. Only that case reaches the fallback the mutant empties. Test: `test_a_bank_rows_date_is_the_one_written_whatever_its_fitid_holds`, `xfail(strict=True, reason="mutation bug: ...")`, failing today on Sep 3. Once fixed, a `remove:` (the `converted` argument for rows).
+- `x__bank__mutmut_46` (line 147, `... or (t.payee and t.payee.name) and None`): bug: a row's PAYEE aggregate (a row names its payee by NAME or, in its place, by a PAYEE aggregate with its own NAME, OFX 11.4.3; ofxtools allows one or the other) is never read: ofxtools' aggregates are lists, and PAYEE holds no list items, so `t.payee` is always false and such a row's payee is None. Right: the PAYEE's name (S1.3.2; the payee is what a row is matched and reconciled by, S1.3, S1.11). Test: `test_a_bank_rows_payee_is_its_payees_name_when_it_has_no_name`, `xfail(strict=True, reason="mutation bug: ...")`, failing today on None. The mutant gives the empty PAYEE object, so the test kills it once fixed (`t.payee is not None and t.payee.name`). `_48` (`t.payee or t.payee.name`), which reads it right by accident, is killed by a row with neither (AttributeError).
+
+Proof: `dongryphon/MoolaKata:47015467152`, killed 24, survived 5 (exactly the 3 queued and the 2 bugs'), in about an hour.
+
+Doubts:
+
+- An investment statement's cash row (`_inv_row`, line 248, `payee=s.name`) reads only NAME, never a PAYEE aggregate; the bug's fix may want it there too.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly `_5`, `_12`, `_31`, `_46` and `_51` survived, the rest killed.
