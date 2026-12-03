@@ -381,3 +381,75 @@ Doubts:
    refusing such a key at Save may be the better rule, with _19 above.
 3. The coordinator's message cited the gifts requirements as S8; they're S7.7 and S7.8
    (S8 is taxes).
+
+## Batch 39
+
+Files: `web/server/tests/test_gifts.py` (four new tests: a year's spending, read through the
+API, counts gifts bought or given with a cost (never planned, idea or received ones, nor one
+bought with no cost), a gift for two people split between them, and by occasion birthdays,
+the wedding with a plan's occasions ("Anniversaries and other dates"), a holiday by its name,
+a holiday not on the list "An occasion" and a purchase with no occasion "Other", exact; money
+given is the user's own cash gifts to a person added together, never a gift that isn't cash
+nor another user's cash gift in a plan shared with them; a 529 counts for its owner alone,
+never for a user it is shared with, and not once its account is deleted, also read as the
+server as the tax panels read it (S8.11); a gift's occasion is one of its owner's dates for its
+people: a key naming another person's occasion, or another user's plan's for the same
+person, reads "An occasion"), plus the batch 38 follow-up below.
+
+Counts (36): killed 30, standing 1, queued 5, bug 0, still left 0.
+
+Standing:
+- `moolakata.gifts.x_label_for_occasion__mutmut_8`: standing: filter: its one caller
+  (`ui/gifts._gift_out`) reads in the user's session, whose GiftPlanAccess leaves out a
+  deleted plan (and OccasionAccess, its child, the plan's occasions).
+
+Queued:
+- `moolakata.gifts.x_spending__mutmut_59`: equivalent: "other" is no key of the table, so any
+  text that isn't one falls to "Other" the same.
+- `moolakata.gifts.x_spending__mutmut_60`: equivalent: as _59.
+- `moolakata.gifts.x_spending__mutmut_102`: equivalent: SQLAlchemy infers the join from the one
+  foreign key between them; the SQL is identical (compiled and compared).
+- `moolakata.gifts.x_spending__mutmut_104`: equivalent: as _102.
+- `moolakata.gifts.x_spending__mutmut_100`: remove: no EducationPlan is ever marked deleted (its
+  delete is refused, `plan-delete`; deleting the account marks the account alone), so
+  `EducationPlan.deleted == false()` never drops a row; the account's filter does the work.
+
+Note: `spending__mutmut_99` (the account's `deleted`) is a filter the access view also applies
+in a user's session, but the tax panels call `spending` as the server (S8.11), where only it
+keeps a deleted 529 out: killed by the unscoped read, not standing.
+
+Stand-ins: none.
+
+### Batch 38 follow-up
+
+Bug. A gift plan is shared "with its gifts" (S7.8.5), and a gift with no occasion counts in its
+purchase's year (S7.8.4). The year is the gift's, not the reader's: the gift already shows a
+reader who can't see the account it was paid from its purchase's date and amount, the account
+named *an account not shared* (`_paid`, read as the server; S11.3.1), as a shared budget counts
+the owner's accounts its receivers can't see (S7.1.1). Today `gift_day` reads the transaction
+on the reader's session, gets None, and the gift counts in no year for them: the owner's
+spending has it, the reader's doesn't, though the reader's gift list shows it bought for
+that person. No privacy is kept by leaving it out. Test:
+`test_gifts.py::test_a_shared_plans_gift_counts_in_its_purchases_year_for_every_reader`,
+xfail(strict=True), "mutation bug: a shared plan's gift paid from an account its reader can't
+see counts in no year for that reader": a reader sees the date with *an account not shared*,
+and both the owner's and the reader's 2026 spending count it.
+
+Proof: `dongryphon/MoolaKata:47010537027` (success): killed 30, survived 6 (the five queued and
+the one standing). All were also tried locally first against a scratch copy, with the same
+result. The run took about 90 minutes, its one mutate job about 60 of them.
+
+Doubts:
+1. `spending`'s test takes about 1.9 s, past the second the brief allows, all of it in making
+   its ten gifts: each Gift save answers with `_gift_for`, which builds every gift the user
+   reads (`gifts_view`, each with its receipts and label) to return the one made, so a save
+   grows with the gifts held (0.05 s for the first, 0.27 s by the thirteenth here; one save of
+   thirteen took 3.6 s). Fewer gifts can't tell the changes apart; a fix to `_gift_for`
+   (build the one gift) would make it, and every gift test, fast. Possibly worth an issue.
+2. `spending__mutmut_81` is killed by a holiday key not on the list (`holiday:festivus`),
+   which reads "An occasion" in spending as in a gift's label; it rests on Save taking any
+   text as an occasion (batch 38 doubt 2).
+3. `label_for_occasion__mutmut_6`/`_7` are killed by gifts whose occasion key names another
+   person's or another user's occasion: Save allows it (free text), and a gift moved from one
+   person to another keeps its key. If Save is made to refuse a key naming no date of the
+   gift's owner's plans for its people (batch 38 doubt 2), these become `shape:`.
