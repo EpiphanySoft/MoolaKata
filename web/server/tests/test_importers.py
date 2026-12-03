@@ -766,12 +766,109 @@ def test_an_ofx_file_of_no_statement_or_of_several_is_refused():
     """S1.3.1: one account's statement at a time."""
     bank = (FIX / "bank.ofx").read_bytes()
     start, end = bank.index(b"<BANKMSGSRSV1>"), bank.index(b"</OFX>")
-    with pytest.raises(ReadError, match="holds no statement"):
+    with pytest.raises(ReadError) as refused:
         ofx.read(bank[:start] + bank[end:])
+    assert str(refused.value) == "The file holds no statement."
     block = bank[start + len(b"<BANKMSGSRSV1>") : bank.index(b"</BANKMSGSRSV1>")]
     twice = bank.replace(block, block + block.replace(b"<TRNUID>1", b"<TRNUID>2"))
-    with pytest.raises(ReadError, match="several accounts"):
+    with pytest.raises(ReadError) as refused:
         ofx.read(twice)
+    assert str(refused.value) == (
+        "The file holds statements for several accounts; download one account at a time."
+    )
+
+
+def test_a_file_is_ofx_by_its_header_or_its_ofx_tag_in_its_first_2048_bytes():
+    """S1.3.2: an OFX or QFX file is told by its `OFXHEADER` line (SGML) or its `<OFX>` tag
+    (either version), in any case, within its first 2048 bytes; either alone is enough."""
+    assert ofx.looks_like_ofx((FIX / "bank.ofx").read_bytes())
+    assert ofx.looks_like_ofx(b"ofxheader:100\nDATA:OFXSGML\n")
+    assert ofx.looks_like_ofx(b'<?xml version="1.0"?>\n<ofx><SIGNONMSGSRSV1>')
+    assert not ofx.looks_like_ofx(b"Date,Amount\n2026-09-01,5.00\n")
+    assert ofx.looks_like_ofx(b" " * 2043 + b"<OFX>")
+    assert not ofx.looks_like_ofx(b" " * 2044 + b"<OFX>")
+
+
+def test_an_ofx_dates_day_is_its_first_eight_digits_as_written():
+    """S14.9.3: a date's day is the year, month and day the institution wrote first, whatever
+    time or time zone follows; fewer than eight digits is no date of its own."""
+    from moolakata.importers.ofx import _raw
+
+    assert _raw("20261130") == dt.date(2026, 11, 30)
+    assert _raw(" 20261130[-5:EST] ") == dt.date(2026, 11, 30)
+    assert _raw("2026113") is None
+
+
+def test_an_ofxtools_time_is_read_as_its_day():
+    """ofxtools gives a date as a time in UTC: its day is the date; a day or none is kept."""
+    from moolakata.importers.ofx import _day
+
+    day = _day(dt.datetime(2026, 9, 30, 23, 0, tzinfo=dt.UTC))
+    assert (day, type(day)) == (dt.date(2026, 9, 30), dt.date)
+    assert _day(dt.date(2026, 9, 30)) == dt.date(2026, 9, 30)
+    assert _day(None) is None
+
+
+def test_an_ofx_statements_period_and_balance_are_on_the_days_written():
+    """S14.9.3: a statement's period and its balance's day are the days the bank wrote, never
+    moved to the next by an evening's time in UTC."""
+    data = (FIX / "bank.ofx").read_bytes()
+    for tag, day in ((b"DTSTART", b"20260901"), (b"DTEND", b"20260930"), (b"DTASOF", b"20260930")):
+        data = data.replace(b"<%s>%s" % (tag, day), b"<%s>%s230000[-5:EST]" % (tag, day))
+    p = ofx.read(data)
+    assert (p.coveredFrom, p.coveredTo) == (dt.date(2026, 9, 1), dt.date(2026, 9, 30))
+    assert p.balances == [(dt.date(2026, 9, 30), D("5629.09"))]
+
+
+def test_rows_sharing_a_fitid_are_each_on_their_own_day():
+    """S14.9.3: a file may repeat a FITID; each such row keeps the day written on it, in the
+    file's order."""
+    data = (
+        (FIX / "bank.ofx")
+        .read_bytes()
+        .replace(
+            b"<DTPOSTED>20260903<TRNAMT>-142.18<FITID>20260903-1",
+            b"<DTPOSTED>20260903230000[-5:EST]<TRNAMT>-142.18<FITID>SAME",
+        )
+        .replace(
+            b"<DTPOSTED>20260910<TRNAMT>-1850.00<FITID>20260910-1",
+            b"<DTPOSTED>20260910230000[-5:EST]<TRNAMT>-1850.00<FITID>SAME",
+        )
+    )
+    p = ofx.read(data)
+    assert [(r.fitId, r.date) for r in p.rows] == [
+        ("20260901-1", dt.date(2026, 9, 1)),
+        ("SAME", dt.date(2026, 9, 3)),
+        ("SAME", dt.date(2026, 9, 10)),
+        ("20260915-1", dt.date(2026, 9, 15)),
+        ("20260930-1", dt.date(2026, 9, 30)),
+    ]
+
+
+def test_an_ofx_card_statement_is_read_as_a_cards():
+    """S1.3.2: a credit card's statement (CCSTMTRS) is a card's, read as a bank's is."""
+    data = (
+        (FIX / "bank.ofx")
+        .read_bytes()
+        .replace(b"<BANKMSGSRSV1><STMTTRNRS>", b"<CREDITCARDMSGSRSV1><CCSTMTTRNRS>")
+        .replace(b"</STMTTRNRS></BANKMSGSRSV1>", b"</CCSTMTTRNRS></CREDITCARDMSGSRSV1>")
+        .replace(b"<STMTRS>", b"<CCSTMTRS>")
+        .replace(b"</STMTRS>", b"</CCSTMTRS>")
+        .replace(
+            b"<BANKACCTFROM><BANKID>021000021<ACCTID>000123456789<ACCTTYPE>CHECKING</BANKACCTFROM>",
+            b"<CCACCTFROM><ACCTID>4111000011112222</CCACCTFROM>",
+        )
+    )
+    p = ofx.read(data)
+    assert (p.accountKind, p.accountNumber) == ("card", "4111000011112222")
+    assert [r.kind for r in p.rows] == [
+        "deposit",
+        "withdrawal",
+        "withdrawal",
+        "transfer",
+        "interest",
+    ]
+    assert p.balances == [(dt.date(2026, 9, 30), D("5629.09"))]
 
 
 def _broker(rows: bytes) -> list[Row]:
