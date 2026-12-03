@@ -118,3 +118,60 @@ Doubts:
 ## Split
 
 On Dec 3 the coordinator split this lane again: batches 40 to 43 (ui/giving, loans) moved to lane 12 (branch `h1-29-lane-12`, proofs on donclaudio777). This lane does 34 to 39.
+
+## Batch 35
+
+Files: `web/server/tests/test_giving_edges.py`, a new section "The year's figures (S7.9.4,
+S7.9.6, S8.9)": `test_the_plan_shown_carries_its_target_and_income_as_saved` (the screen's plan
+keeps its amount and typed income), `test_a_years_shares_come_largest_first` (three
+organisations whose order by name, by amount rising and by amount falling all differ),
+`test_a_donor_advised_fund_is_its_owners_worth_its_cash_and_shares_with_its_grants` (direct
+`giving.funds` in Jane's own session: a fund funded with cash and with 4 shares priced at
+$331.50, one granted from; an idle fund, pins `Decimal` for its nothings; a deleted fund; John's
+fund shared to her at Read, which her session sees and her giving doesn't count),
+`test_a_leap_years_pace_runs_over_its_366_days` (pins `Decimal`),
+`test_the_years_giving_by_month_is_a_running_total_counted_as_the_plan_counts` (a plan counting
+on grants; two gifts in January, a contribution and a grant in March, one on December 31), and
+`test_form_8283_is_for_deductible_goods_over_500_and_an_appraisal_for_an_item_over_5000` (goods
+of exactly $500 beside $600 cash and non-deductible goods, then an item of exactly $5,000 beside
+one of $5,000.01, the notes' full text). Imports `Donation` and `GivingPlan`. Nothing stubbed.
+
+Counts (38): killed 33, standing 1, queued 4, bug 0, still left 0.
+
+Standing:
+
+- `moolakata.giving.x_funds__mutmut_8`: standing: filter: `Account.deleted == false()`; `funds` is
+  only read in the caller's session (`get_giving`, `db.read(user=...)`), whose access view hides
+  a deleted account (the test's deleted fund isn't listed either way).
+
+Queued:
+
+- `moolakata.giving.x_tax_notes__mutmut_10`: equivalent: the goods' sum is only compared with
+  $500; started at int 0 it is the same number, and with no goods 0 > 500 is false either way.
+- `moolakata.giving.x_tax_notes__mutmut_24`: remove: the 'An item' fallback: a save refuses goods
+  without a description (`ui/giving.py`, description-missing), and only goods reach it.
+- `moolakata.giving.x_tax_notes__mutmut_25`: remove: the same.
+- `moolakata.giving.x_tax_notes__mutmut_26`: remove: the same.
+
+Also for the owner (coordinator's note 3), killed by a direct test of the rule:
+
+- `moolakata.giving.x_funds__mutmut_36`, `_41`, `_56`, `_57`, `_58`: remove: no caller reads
+  `Fund.grants` (`FundOut` has no grants); its rule, a fund's grants are the year's grants from
+  it, is pinned by `test_a_donor_advised_fund_is_its_owners_worth_its_cash_and_shares_with_its_grants`.
+- `moolakata.giving.x_funds__mutmut_45`, `_52`: through the API a Money field shows int 0 as
+  "0.00" alike; killed by pinning `Decimal` (note 9), not by anything a user sees.
+
+Tried each change before the proof against `test_giving_edges.py` and `test_giving.py`, on a
+copy of `src/` in the scratchpad (the unchanged copy passing first): the 33 killed, the 5 others
+survived. Copy deleted.
+
+Proof: `EpiphanySoft/MoolaKata:47092156897`: killed 33, survived 5 (the standing one and the 4
+queued). It took about 70 minutes.
+
+Doubts:
+
+- `funds_6` (the owner filter) is killed, not standing: the access view lets a fund shared at
+  Read through, so the owner filter is what keeps someone else's fund off one's Giving screen
+  (S7.9.1: sharing never reads the money of those it is shared with).
+- The trial left Jane's deleted fund in the funds test as a statement of the rule though it
+  can't tell `funds_8` apart in her session; drop it if it reads as a test of nothing.
