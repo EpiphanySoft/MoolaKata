@@ -2,13 +2,17 @@
 organisation and a donation at its field with its code and words, shares valued at the day's
 price, shares into a fund, and the pace of a year past or to come."""
 
+import datetime as dt
+from decimal import Decimal
+
 import pytest
 from conftest import make_user, sign_in
 from edits import _save, change, create, giving_plan, make, new_id, plain, remove, saved, share
 from test_accounts import add, new_account
 from test_giving import T0, _cat, org
 
-from moolakata import clock
+from moolakata import clock, giving
+from moolakata.store.entities.giving import Organisation
 
 
 @pytest.fixture
@@ -387,8 +391,6 @@ def test_read_as_the_server_a_years_gifts_leave_out_what_is_deleted(server, jane
     """The tax panels and the pledge alert read donations as the server, where no access view
     hides a deleted row (S8.9, S7.9.5): a deleted donation, organisation or account counts for
     nothing there, as it doesn't for its owner."""
-    from moolakata import giving
-
     uid = _uid(jane)
     bank = new_account(jane, name="Checking")
     card = new_account(jane, name="Old savings", type="savings")
@@ -417,10 +419,6 @@ def test_read_as_the_server_a_years_gifts_leave_out_what_is_deleted(server, jane
 
 def test_no_income_is_a_decimal_nothing(server, jane):
     """Income worked out from no transactions is Decimal 0, as every sum of money is."""
-    from decimal import Decimal
-
-    from moolakata import giving
-
     with server.db.read(unscoped="test") as s:
         earned = giving.income(s, None, [_uid(jane)], 2026)
     assert earned == 0 and type(earned) is Decimal
@@ -428,10 +426,6 @@ def test_no_income_is_a_decimal_nothing(server, jane):
 
 def test_a_users_giving_plans_come_newest_first(server, jane):
     """The plans a user reads are listed newest year first, whatever order they were made in."""
-    import datetime as dt
-
-    from moolakata import giving
-
     for i, year in enumerate((2024, 2025, 2026)):
         # Made a second apart, so the order they were made in is their ids' order too.
         clock.fix(T0 + dt.timedelta(seconds=i))
@@ -439,3 +433,111 @@ def test_a_users_giving_plans_come_newest_first(server, jane):
     uid = _uid(jane)
     with server.db.read(user=uid) as s:
         assert [p.year for p, _ in giving.plans(s, uid)] == [2026, 2025, 2024]
+
+
+def test_a_split_transaction_is_its_parts_each_in_its_own_category(server, jane):
+    """S7.3.1: a transaction counts in its category, and a split one through its parts, each
+    in its own (it has none of its own)."""
+    bank = new_account(jane, name="Checking")
+    salary, interest = _cat(jane, "Salary"), _cat(jane, "Interest")
+    whole = add(jane, bank["id"], "70.00", "2026-03-01", categoryId=salary)
+    split = add(jane, bank["id"], "100.00", "2026-03-02", splits=[
+        {"categoryId": salary, "amount": "60.00"},
+        {"categoryId": interest, "amount": "40.00"},
+    ])  # fmt: skip
+    year = (dt.date(2026, 1, 1), dt.date(2026, 12, 31))
+    with server.db.read(unscoped="test") as s:
+        got = giving.parts(s, [bank["id"]], *year, {salary, interest})
+        rows = sorted((p.transaction.id, p.categoryId, p.amount) for p in got)
+    assert rows == sorted([
+        (whole["id"], salary, 70),
+        (split["id"], salary, 60),
+        (split["id"], interest, 40),
+    ])  # fmt: skip
+
+
+def test_a_years_income_counts_a_split_by_its_live_parts_within_the_year(jane):
+    """S7.3.1, S7.9.1: a split transaction's income is its parts', on the year's days only,
+    and a part since taken out counts nothing (the income is worked out as the server, where
+    no access view hides it)."""
+    bank = new_account(jane, name="Checking")
+    salary, interest = _cat(jane, "Salary"), _cat(jane, "Interest")
+
+    def split(amount, day, wage, bonus):
+        parts = [{"categoryId": salary, "amount": wage}, {"categoryId": interest, "amount": bonus}]
+        return add(jane, bank["id"], amount, day, splits=parts)
+
+    split("50.00", "2025-12-31", "30.00", "20.00")
+    paid = split("1000.00", "2026-02-02", "600.00", "400.00")
+    assert jane.get("/ui/api/giving").json()["income"] == "1000.00"
+    wage, bonus = (
+        next(p for p in paid["splits"] if p["categoryId"] == c) for c in (salary, interest)
+    )
+    ops = [
+        {"op": "update", "entity": "Split", "id": wage["id"], "version": wage["version"],
+         "fields": {"amount": "1000.00"}},
+        {"op": "delete", "entity": "Split", "id": bonus["id"], "version": bonus["version"]},
+    ]  # fmt: skip
+    r = jane.post("/ui/api/save", json={"ops": ops})
+    assert r.status_code == 200, r.text
+    assert jane.get("/ui/api/giving").json()["income"] == "1000.00"
+
+
+def test_a_percentage_target_is_that_share_of_the_income_to_the_dollar(jane):
+    """S7.9.2: 15% of $10,003 is $1,500.45, a target of $1,500."""
+    saved(giving_plan(jane, 2026, percent="15", incomeBasis="gross", income="10003"))
+    assert jane.get("/ui/api/giving").json()["target"] == "1500.00"
+
+
+# ---- Pledges (S7.9.5) ----
+
+
+def _pledge(every: str, since: dt.date, amount: str = "100") -> Organisation:
+    """An organisation's pledge as its save leaves it: an amount, its period, and the first day
+    of the period it was set in."""
+    return Organisation(id="Orgzn_food", ownerId="Usr_jane", name="Food Bank",
+                        pledge=Decimal(amount), pledgeEvery=every, pledgeFrom=since)  # fmt: skip
+
+
+def _gave(o: Organisation, day: dt.date, amount: str) -> giving.Gift:
+    return giving.Gift(None, day, "cash", Decimal(amount), o, o.name, None, False)
+
+
+@pytest.mark.parametrize(
+    ("every", "first"), [("month", dt.date(2026, 5, 1)), ("year", dt.date(2026, 1, 1))]
+)
+def test_a_pledges_period_begins_on_the_first_of_its_month_or_year(every, first):
+    for day in (dt.date(2026, 5, 1), dt.date(2026, 5, 17), dt.date(2026, 5, 31)):
+        assert giving.period_of(every, day) == first
+
+
+def test_this_periods_pledge_is_short_what_was_given_from_its_first_day():
+    """S7.9.5, S7.9.6: what is still to give of this month's pledge counts the gifts from its
+    1st on, not those before; given in full, nothing is short."""
+    food = _pledge("month", dt.date(2026, 1, 1))
+    gifts = [_gave(food, dt.date(2026, 2, 28), "15"), _gave(food, dt.date(2026, 3, 1), "40")]
+    assert giving.pledge_short(food, gifts, dt.date(2026, 3, 20)) == 60
+    more = [*gifts, _gave(food, dt.date(2026, 3, 20), "75")]
+    short = giving.pledge_short(food, more, dt.date(2026, 3, 20))
+    assert short == 0 and type(short) is Decimal
+
+
+def test_a_monthly_pledge_falls_due_each_25th_across_the_new_year_oldest_paid_first():
+    """S7.9.5: a monthly pledge set in November is due from each month's 25th, December's and
+    then January's; what was given from its first day on pays the oldest first."""
+    food = _pledge("month", dt.date(2025, 11, 1))
+    months = [dt.date(2025, 11, 1), dt.date(2025, 12, 1), dt.date(2026, 1, 1), dt.date(2026, 2, 1)]
+    assert giving.pledge_unmet(food, [], dt.date(2026, 2, 24)) == months[:3]
+    assert giving.pledge_unmet(food, [], dt.date(2026, 2, 25)) == months
+    # $250 given on the day it was set pays November and December, and not a part of January.
+    paid = [_gave(food, dt.date(2025, 11, 1), "250")]
+    assert giving.pledge_unmet(food, paid, dt.date(2026, 2, 25)) == months[2:]
+
+
+def test_a_yearly_pledge_falls_due_each_december_1():
+    """S7.9.5: a yearly pledge is due from December 1 of the year it was set in and of each
+    year after."""
+    library = _pledge("year", dt.date(2024, 1, 1), "300")
+    years = [dt.date(2024, 1, 1), dt.date(2025, 1, 1), dt.date(2026, 1, 1)]
+    assert giving.pledge_unmet(library, [], dt.date(2026, 11, 30)) == years[:2]
+    assert giving.pledge_unmet(library, [], dt.date(2026, 12, 1)) == years
