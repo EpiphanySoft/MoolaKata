@@ -678,3 +678,38 @@ Doubts:
    comes (`PersonRecord.name` is a required `str`), so the `or ""` itself could go
    (`body.name.strip()`): not queued, since the change is killed, but the owner may want it
    in the area PR.
+
+## Batch 44
+
+Files: `web/server/tests/test_people_saves.py` (new, kept apart from lane 6's
+`test_people_edges.py`: a person added under a name already here, ignoring case, is refused
+at the name with its code and words, the same birth year included, and a different birth year
+saves unasked; a direct test of `refuse_clash` reading its Problem whole for a person the caller
+sees and one kept private from them: status, code, words, the error at `name`, and the person it
+carries).
+
+Counts (36): killed 36, standing 0, queued 0, bug 0, still left 0.
+
+Note 3: through its only callers (`_person_create`, `_person_update`, by the draft save) only
+the refusal's status (409) and its `errors` are read: the save (`ui/save.py`, `attempt`) answers
+`save-refused`, "Nothing was saved." with the errors, and the dialog reads who it would be from
+`/persons/clash` (gifts.js), never the Problem's `extra`. The save test alone kills 7 (`_4`,
+`_24`, `_29`, `_41`, `_43`, `_47`, `_48`); the other 29 (the top-level code `_22` `_32` `_33`,
+words `_23` `_35`-`_40`, `seen` `_11` `_14` `_15` `_20`, and `extra` `_25` `_30` `_51`-`_63`)
+are killed by the direct test only. `remove:` them (raise `refuse("name", "person-exists",
+f"{other.name} is already here.", 409)`, dropping `seen` and `extra`, the clash route saying the
+rest), or keep them for the Problem's shape.
+
+Stand-ins: none (the direct test's `Caller` is John's real user with no session, as
+`test_giving.py` builds one). All 36 were tried locally first against a scratch copy, with the
+same result.
+
+Proof: `dongryphon/MoolaKata:47060072626` (success): killed 36, survived 0.
+
+Doubts:
+1. S10.10.3 says a name already here "shows that person instead", and **A different person**
+   adds the new one once both birth years differ; the code (and the dialog's `/persons/clash`
+   query, which sends the birth year) refuses only a person not told apart, so a different
+   birth year saves without **A different person**. The test pins that, as code and dialog
+   agree; if the owner reads S10.10.3 as refusing every name match unless the box is ticked,
+   the test's last save becomes a 409 and `_4` is the fix.
