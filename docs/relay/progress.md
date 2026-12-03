@@ -392,3 +392,29 @@ Doubts:
 - The once-a-week test plants `reactivationAskedAt` and keeps the clock fixed rather than moving it, so the three cases run in one test; the request's time is asserted unchanged (a week less a second) or set now (never asked, a week to the second).
 - The rename test calls `rename` directly; `test_sign_in_edges.py` already covers the refusal's code through both routes, so this adds only the words and the birth-year rule.
 - This session's background-task notices came at once with no output (the commands still running), so waits were done in the foreground in spans under three minutes, on the helper's PID; no process-list loop.
+
+## Batch 19
+
+Files: `web/server/tests/test_users.py` (a new section at its end, "a group made, called directly": `_activity_ids` and `_new_activity` (the activity rows written since, every field) and four tests in unscoped sessions, as the group save route runs: `test_a_new_group_takes_its_trimmed_name_its_members_once_and_is_logged_once_as_the_admins` (calling `create_group` with no id: its `Group` prefix, the name trimmed, a member named twice held once, the one activity row's every field, no `group.members` row), `test_a_group_named_blank_is_refused_at_its_name_and_made_nowhere` (`""`: refused at `name`, nothing logged), `test_a_group_name_another_group_holds_in_any_case_is_refused_at_its_name_saying_so` (the refusal's status, code, words and field) and `test_a_deleted_groups_name_is_free_for_a_new_group`). Nothing stubbed.
+
+Counts (33): killed 31, standing 0, queued 2, bug 0, still left 0.
+
+Killed by the proof: every survivor of `create_group` but mutmut_29 and 32 (3: a blank name refused, not read as some name; 23-26: an id made with the `Group` prefix; 37, 38: the members not logged a second time; 41-45, 49-59: the `group.created` row's kind, actor, subject, admins' flag and member count) and of `_group_name_taken` (6: a deleted group's name is free; 16-28: the refusal's field and words).
+
+Also queued, not counted (killed above, by note 3):
+
+- `moolakata.auth.users.x_create_group__mutmut_23` to 26: remove: `group_id or ids.new_id("Group")`; the one caller (the group save route, `_group_create` in ui/users.py) always passes the draft's record id, so the default id is made only by a direct call; killed by a direct test of the id's kind (schema.md §2).
+- `moolakata.auth.users.x__group_name_taken__mutmut_6`: remove: `Group.deleted == false()`; no group is ever deleted (the save's delete is refused, "A group stays; make it inactive.", `_group_delete` in ui/users.py), so the filter is reached only by a direct test marking one deleted; killed by that test of the soft-delete rule (schema.md §4.1).
+
+Queued:
+
+- `moolakata.auth.users.x_create_group__mutmut_29`: equivalent: `set_members(s, None, ...)`; `by` is read only to mark removed members deleted, and a group just made has none to remove.
+- `moolakata.auth.users.x_create_group__mutmut_32`: equivalent: `record=None` in place of `record=False`; `set_members` reads it only for its truth, and both are false.
+
+Proof: MojoKata/MoolaKata:47043835224, success: killed 31, survived 2 (the two queued above). Its one mutate job, auth.n-1 (33 changes), about 53 minutes (11:56 PM to 12:49 AM); the run 11:36 PM to 12:49 AM, its first 19 minutes queued for runners. First started as EpiphanySoft/MoolaKata:47041363473 (11:16 PM), queued behind the rest round there; cancelled at the coordinator's word (11:36 PM, before any mutate job ran) and the branch pushed to MojoKata/MoolaKata h1-29-lane-4 to prove there. Also pushed to EpiphanySoft/MoolaKata h1-29-lane-4.
+
+Doubts:
+
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 31 killed by the new tests alone, mutmut_29 and 32 survived; the scratch copy is deleted.
+- The blank-name test pins `""`: the route's `GroupRecord.name` is a plain `str`, so `""` reaches `create_group` (a name of spaces is already pinned through the route by `test_a_groups_name_is_checked_at_its_field_and_its_own_in_another_case_is_free`).
+- Case-blind group names are pinned as the code has them (and as `test_groups` already pins through the route); S10.1.8 doesn't say it in words.
