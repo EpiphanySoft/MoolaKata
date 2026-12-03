@@ -595,3 +595,34 @@ Doubts:
 ## Batch 24 follow-up
 
 A row of a trade history that names an instrument and a quantity, whose action names none of `ACTIONS`' words (`Journal`, `Cash in Lieu`, a broker's own word) or is blank, is a **bug**: `bug:` it is read as a cash deposit or withdrawal by its amount's sign, its symbol dropped (`security=None`), so the shares it moved never reach the account's lots, without a word. S1.3.2: for an account that holds instruments the action is the column that says what a row does, and shares moved in or out move no cash; here the shares are dropped and any amount is taken as cash moved. R3.11's spirit: nothing is guessed silently; the importer already refuses, naming the row, an option's row whose action doesn't say whether it opens or closes (S3.2.1), and a share's row is the same case. Right: the file is refused, naming the row and its action (for example "Row 2: XYZ's action Journal doesn't say what it does with the shares ... Record it on Positions, or fix the file's action"). Scoped to rows with a quantity: a row naming an instrument with no quantity (batch 24's `Journal,XYZ,-0.01`, a `Cash in Lieu` written without one) moves only cash, which the sign reads right, though its symbol is still dropped; refusing those too is the owner's alternative (then batch 24's test's third row moves to this test's side). Test: `test_a_row_moving_shares_whose_action_names_no_kind_is_refused_naming_it` in `web/server/tests/test_importers.py`, parametrized over `Journal` of 10 shares, `Cash in Lieu` of 0.5 for 12.34, and a blank action of 5 shares, `xfail(strict=True, reason="mutation bug: ...")`, each failing today (read as a $0 withdrawal or a 12.34 deposit, no security). Worth checking with the fix: Schwab's `Spin-off`, `Stock Merger`, `Mandatory Reorg` and `Long Term Cap Gain` name none of the words either.
+
+## Batch 26
+
+Files: `web/server/tests/test_importers.py` (tests `test_a_file_is_ofx_by_its_header_or_its_ofx_tag_in_its_first_2048_bytes`, `test_an_ofx_dates_day_is_its_first_eight_digits_as_written`, `test_an_ofxtools_time_is_read_as_its_day`, `test_an_ofx_statements_period_and_balance_are_on_the_days_written` (evening DTSTART, DTEND and DTASOF), `test_rows_sharing_a_fitid_are_each_on_their_own_day` (two rows of one FITID, evening times), `test_an_ofx_card_statement_is_read_as_a_cards` (bank.ofx rewritten as a CCSTMTRS); `test_an_ofx_file_of_no_statement_or_of_several_is_refused` now asserts both refusals' whole text). No stubs.
+
+Counts (38): killed 30, standing 0, queued 7, bug 1, still left 0. Every outcome here is **proof pending** (see Proof): the counts are from local tries.
+
+Queued (moolakata/importers/ofx.py):
+
+- `x_looks_like_ofx__mutmut_6`: equivalent: `decode("latin-1")` without `"replace"`; latin-1 decodes every byte, so no error handler is ever used.
+- `x_looks_like_ofx__mutmut_9`: equivalent: `"LATIN-1"`; codec names are looked up case-blind, the same codec.
+- `x_looks_like_ofx__mutmut_10`: equivalent: `"XXreplaceXX"`; the error handler is looked up only on an error, and latin-1 never has one (same as `_6`).
+- `x_looks_like_ofx__mutmut_11`: equivalent: `"REPLACE"`; same reason as `_10`.
+- `x__raw__mutmut_3`: equivalent: `text or "XXXX"`; a missing text reads `XXXX`, four characters and no digits, refused as no date as `""` is.
+- `xǁRawDatesǁat__mutmut_4`: remove: `_day(None)` for the fallback; ofxtools refuses a file whose date at each of these paths (period, balance's day, as-of) is missing or doesn't start with YYYYMMDD (its `DT_REGEX`), so `_raw` always reads it and `at`'s fallback to ofxtools' date is reached by nothing.
+- `x_read__mutmut_35`: remove: `getattr(st.account, "acctid", )`; every statement's account aggregate (BANKACCTFROM, CCACCTFROM, INVACCTFROM) has `acctid` (ofxtools requires it), so the default None is never used.
+
+Bug:
+
+- `xǁRawDatesǁrow__mutmut_11`: bug: the batch 25 bug (a FITID written with an entity, `C&amp;1`, misses its raw date and falls back to ofxtools' UTC day, S14.9.3); `_day(None)` in `row`'s fallback has the effect of batch 25's `x__inv_row__mutmut_20`/`_38` (None as `converted`), and only that case reaches it. Test: `test_a_rows_date_is_the_one_written_whatever_its_fitid_holds` (batch 25, `xfail(strict=True)`). Once fixed, the fallback is never reached for a row: a `remove:`.
+
+Also for the owner (counted killed, notes item 3): `x__day__mutmut_1` and `_2` are killed by the direct test of `_day` (a datetime's day; a day or None kept), but `_day`'s `else value` is reached by nothing: every caller passes ofxtools' datetime (`_occ_of` returns before a missing expiry, and the fallbacks are as above). `remove:` the `else` branch, if wanted. Through `_occ_of`, `_day` changes nothing either: `occ` formats `%y%m%d`, the same for the datetime.
+
+Proof: `EpiphanySoft/MoolaKata:47000623397`, unfinished at 7:50 PM (the coordinator's limit): every job but one done; `mutate importers.n-1 (38 changes)` still in its `mutmut over moolakata/importers/ofx.py` step, so all 38 are **proof pending (EpiphanySoft/MoolaKata:47000623397, mutate importers.n-1)**. Expected: 30 killed, 8 surviving (exactly the 7 queued and the bug's `row__mutmut_11`). The run is left running for the coordinator to read.
+
+Doubts:
+
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly `looks_like_ofx` `_6`, `_9`, `_10`, `_11`, `_raw` `_3`, `RawDates.row` `_11`, `RawDates.at` `_4` and `read` `_35` survived, the rest killed. `RawDates.__init__` `_7`, `_8`, `_29`, `_30` (INVTRAN, DTTRADE) are killed by batch 25's `test_an_ofx_brokers_trades_are_read_whole` (its evening DTTRADE), counted killed here.
+- `looks_like_ofx`'s 2048-byte bound is pinned (a tag ending at byte 2048 counts, one ending at 2049 doesn't), as batch 21's CSV sniffing bounds were.
+- An option's expiry in `_occ_of` is ofxtools' UTC day (`_day(s.dtexpire)`), not the day written: an OPTINFO whose DTEXPIRE has an evening time and a zone west of UTC names the next day's contract. Not a survivor of this batch; the owner may count it with batch 25's bug (S14.9.3), since `RawDates` covers transactions and the statement's own dates only.
+- The existing tests cite S1.3.1 for OFX reading (`test_an_ofx_file_of_no_statement_or_of_several_is_refused` and others); the file import is S1.3.2 (S1.3's item 2). Mine cite S1.3.2; the old ones are left as they were.
