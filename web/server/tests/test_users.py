@@ -81,6 +81,29 @@ def test_wrong_passwords_lock_the_address_and_only_slow_the_username(client, ser
     assert r.status_code == 200, r.text
 
 
+def test_failed_sign_ins_are_logged_for_admins_about_the_user_named_and_lock_by_settings_figures(
+    client, server
+):
+    """S13.7.5.1 and S16.3: each failure is an entry for the admins, about the user it named
+    (none for a login naming nobody); the one reaching Settings' figure locks the address for
+    Settings' minutes, here 3 failures for an hour, and is logged as the lockout."""
+    john = make_user(server, "john")
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "lockoutFailures", 3, None)
+        settings.put(s, "lockoutMinutes", 60, None)
+    before = _activity_ids(server)
+    for login in ("john", "nobody", "john"):
+        r = client.post("/ui/api/session", json={"login": login, "password": "wrong"})
+        assert r.status_code == 401 and r.json()["code"] == "bad-credentials", login
+    assert _new_activity(server, before) == [
+        ("signin.failed", None, "user", john.id, john.id, True, "{}"),
+        ("signin.failed", None, None, None, None, True, "{}"),
+        ("signin.locked", None, "user", john.id, john.id, True, "{}"),
+    ]
+    r = client.post("/ui/api/session", json={"login": "john", "password": PW})
+    assert r.status_code == 429 and 59 * 60 < int(r.headers["retry-after"]) <= 60 * 60 + 1
+
+
 def test_sign_out_ends_every_session_of_the_user(server):
     make_user(server, "bart")
     a, b = sign_in(server, "bart"), sign_in(server, "bart")

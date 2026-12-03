@@ -130,3 +130,41 @@ def test_a_password_change_or_reset_stops_every_token(server, jane):
         assert tokens.find(s, secret) is None
     assert jane.get("/ui/api/profile/tokens").json()["items"] == []
     assert "access token revoked" in mails(server)[-1].get_content()
+
+
+def test_a_chosen_item_its_user_can_no_longer_see_is_listed_unnamed(server, jane):
+    """S10.9.1: a token keeps the items chosen for it; one the user can no longer see (here an
+    account since removed) is still listed, by kind and id, its name shown as "—"."""
+    kept = new_account(jane, name="Brokerage", type="brokerage")
+    gone = new_account(jane, name="Old checking", type="checking")
+    items = [{"kind": "account", "id": a["id"]} for a in (kept, gone)]
+    made = make(jane, "Token", name="Chosen", scope="chosen", items=items)
+    assert made.status_code == 200, made.text
+    assert remove(jane, "Acct", gone, confirm=True).status_code == 200
+    (listed,) = jane.get("/ui/api/profile/tokens").json()["items"]
+    assert listed["items"] == [
+        {"kind": "account", "id": kept["id"], "name": "Brokerage"},
+        {"kind": "account", "id": gone["id"], "name": "—"},
+    ]
+
+
+def test_a_token_is_expired_from_its_expirys_instant_on(server, jane):
+    """S10.9.1: every expiry counts from its instant on, so a token is expired at the very
+    moment it expires, and not a second before."""
+    from moolakata.store.entities.users import AccessToken
+
+    at = clock.now().replace(microsecond=0)
+    names = {"at its instant": at, "a second after now": at + dt.timedelta(seconds=1)}
+    for name, expires in names.items():
+        t = make(jane, "Token", name=name).json()
+        with server.db.tx(unscoped="test") as s:
+            s.get(AccessToken, t["id"]).expiresAt = expires
+    clock.fix(at)
+    try:
+        listed = jane.get("/ui/api/profile/tokens").json()["items"]
+    finally:
+        clock.fix(None)
+    assert {t["name"]: t["expired"] for t in listed} == {
+        "at its instant": True,
+        "a second after now": False,
+    }
