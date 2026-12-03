@@ -272,3 +272,41 @@ Doubts:
 1. x__bare__mutmut_9, 16, 23 and x_may_join__mutmut_21 are of the standing filter kind (`deleted == false()` restated by GiftPlan's, GiftPerson's, Relationship's and User's access views in the caller's session), but I killed them with calls in an unscoped session (`_bare` direct; `may_join` once more beside the API's), stating that whatever session asks, a removed row names no one and a removed user is never offered. If the coordinator prefers these listed as "standing: filter", the unscoped calls can go.
 2. A wrong answer seen while building the test, not a survivor's (so not counted as `bug:`): `_bare` runs in the caller's session, so it misses rows the caller can't read. In the test's data the admin, asked for Jane's "Bart Doe", is offered both the bare remote user and the one whose own person Jane's gift plan names (the admin doesn't read her plan); joining that one would mark a person her gift plan names deleted (`join`). Jane herself is offered only the bare one. The rule (S10.10.1, `_bare`'s "nothing here names yet") reads as needing `_bare` to read as the server. Worth an issue; no test pins it here.
 3. The new person of an invited user takes the inviter as its creator (`ownerId`, shown as `createdBy`); pinned as S10.10.2's "its creator", though S10.10.1 doesn't say who adds a new user's person.
+
+## Batch 40 follow-up
+
+1. Batch 40's kills of the standing filter kind stay killed (their unscoped calls state that whatever session asks, a removed row names no one and a removed user is never offered), and are also queued (notes item 3):
+   - x__bare__mutmut_9, 16, 23: `remove:` `GiftPlan.deleted == false()`, `GiftPerson.deleted == false()`, `Relationship.deleted == false()` in `_bare`: its one caller, `may_join`, runs in the caller's session, whose access views already leave removed rows out. They become needed, not removable, if `_bare` is made to read as the server (the bug below).
+   - x_may_join__mutmut_21: `remove:` `User.deleted == false()` in `may_join`: its callers (`ui/people.py` `_rows`, `join`) run in the caller's session, whose User view already leaves removed users out.
+2. Batch 40's doubt 2 is a bug. S10.10.1 joins a remote user to a person by replacing the remote user's own person, which `join` then marks deleted; `may_join` and `_bare` ("a person nothing here names yet") offer only a remote user whose own person nothing here names, so the join never removes a person a gift plan, gift or relationship still names. But `_bare` asks in the caller's session, and S10.2 / S10.3 let an admin (who changes any person, S10.10.2) or a person's creator read only what is shared with them: a gift plan of Jane's naming the remote user's person is unseen, so `_bare` says bare, the remote user is offered, and joining removes a person Jane's live plan names (her plan then names a removed person; she did nothing). Whether something here names a person is an integrity question for the server, like `same_name` (S10.10.3, read as the server) and `join`'s own `as_server`; the answer must not depend on who asks. Fixing it means `_bare` reads as the server (then batch 40's `deleted == false()` filters are the only ones, see 1). The only thing an asker could learn from the fix is one bit (that something they can't read names a remote user's person), the same kind S10.10.3's clash already tells.
+   - `bug:` `may_join`'s `_bare` reads in the caller's session, so an admin (or a person's creator) is offered, and can join, a remote user whose own person a gift plan they can't read names; the join removes that person. Test `test_people_edges.py::test_a_remote_user_whose_person_anything_here_names_is_offered_to_no_one` (`xfail(strict=True)`; it fails at the admin's offer, which holds both remote users).
+
+## Batch 41
+
+40 survivors in `moolakata/people/__init__.py` `join` (7), `birth_year` (1), `visible` (8), `names` (3), `get` (13), `same_name` (4), `ended_on` (3) and `may_confirm` (1).
+
+Files: `web/server/tests/test_people_edges.py`: `test_a_user_not_offered_is_never_joined` also pins the refusal's words; helper `_ids` (users' ids by username) and new tests `test_a_user_reads_the_households_people_by_name_and_owns_those_they_may_change` (S10.10.2; `people.visible` direct: by name, *owner* of herself and those she added, *read* of John and his public person, his private one left out), `test_a_person_unseen_is_not_found_and_one_seen_but_not_theirs_is_read_only` (S10.10.2; `people.get` in an unscoped session: a private person of Jane's and an id of no one are 404 not-found "Not found" to John, Jane's public one 403 person-read-only with its words when he'd change it, read when he'd read it), `test_a_users_birth_year_is_their_persons_and_no_user_has_none` (S10.10.1), `test_a_joined_remote_users_own_person_is_removed_by_whoever_joined_them` (S10.10.1; the API's join, then the remote user's person is Jane's Bart and its own removed with `deletedById` Jane), `test_one_person_once_reads_everyone_of_the_name_but_the_removed_whoever_asks` (S10.10.3; `people.same_name` direct: case and spaces ignored, a private person found with whole `Named` records, a removed one left out, `exclude` honoured), `test_an_admin_confirms_a_marriage_for_people_who_arent_users` (S10.10.4; through the API: confirmed at once between two non-users, waiting for either of two users), `test_a_marriage_or_couple_ends_at_its_end_or_either_ones_death_whichever_is_first` (S10.10.4.2; `people.ended_on` with stored deaths, either side, couple and spouse, a divorce before, a friend); plus batch 40's bug test (below). Rows written straight through test sessions; no stubs.
+
+Counts: killed 33, standing 0, queued 7, bug 0, still left 0 (40).
+
+Killed: x_join__mutmut_10, 17, 18, 19, 37; x_birth_year__mutmut_7; x_visible__mutmut_1, 2, 3, 4, 5, 6, 10, 14; x_get__mutmut_14, 22, 23, 28, 29, 30, 31, 32, 39, 40, 45, 46, 47; x_same_name__mutmut_4, 11; x_ended_on__mutmut_7, 8, 12; x_may_confirm__mutmut_20. All tried on a scratch copy before the proof (note 1): each failed the file's tests, the unchanged copy passing. x_get__mutmut_14 is of the standing access-check kind (`if perms is not None` restating the session's scoping), killed by the unscoped call.
+
+Also queued for killed ones (note 3):
+
+- x_visible__mutmut_1 to 6: `remove:` (or `shape:`) the *owner* / *read* label: `visible`'s one caller, `taxes.dependents.candidates`, drops it; `visible` could return the people alone.
+- x_visible__mutmut_10, 14: `remove:` `order_by=Person.name`: `candidates` sorts the whole list again (relatives first, descendants oldest first, the rest by name).
+- x_birth_year__mutmut_7: `remove:` `if p`: both callers (`ui.profile` for a spouse user, `taxes.panels` for an account's owner) pass a user that exists, whose person every reader sees (a user's person is never private).
+- x_same_name__mutmut_11: `remove:` `Named.ownerId`: nothing reads it; `clash`'s callers read `creator`, and `ask_to_share` reads `Person.ownerId` itself.
+
+Queued:
+
+- x_join__mutmut_24, 25: `equivalent:` unread text: the `as_server` reason.
+- x_names__mutmut_14, 15, 16: `equivalent:` unread text: the `unscoped` reason.
+- x_same_name__mutmut_32, 33: `equivalent:` unread text: the `unscoped` reason.
+
+Proof: donclaudio777/MoolaKata:47016216145, killed 33, survived 7 (the 7 queued above).
+
+Doubts:
+
+1. `ended_on` ends a *couple* at a death as it does a marriage; S10.10.4.2 names only a marriage. Pinned as the code has it (the test's docstring says "a marriage, and a couple"); if a couple shouldn't end at a death, that's the owner's.
+2. Batch 40's bug test went in this batch's commit (`test_a_remote_user_whose_person_anything_here_names_is_offered_to_no_one`, xfail strict), recorded under "Batch 40 follow-up" above; it isn't one of batch 41's survivors.
