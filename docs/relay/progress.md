@@ -914,4 +914,4 @@ Doubts:
    elsewhere (403 `share-read-only` at `giftPlanId`, "You can read this giftplan but not change
    it.": "giftplan" reads as a class name, not words); not in this batch, not pinned.
 3. Holiday-kind fields sent with another kind (and the reverse) are taken and dropped rather
-   than refused; pinned as the code's rule (a form sends them when the kind is switched).
+   than refused; pinned as the code's rule (whether the form ever sends them is not checked).
