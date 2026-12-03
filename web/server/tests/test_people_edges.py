@@ -605,7 +605,7 @@ def test_a_relationships_refusals_are_all_given_the_first_its_problems_own(db):
 @pytest.mark.xfail(
     strict=True,
     reason="mutation bug: a relationship ending the day it begins is let through, though it "
-    "holds on no day and its refusal says it ends after it begins",
+    "holds on no day and its refusal says it ends after it begins (See GH #744)",
 )
 def test_a_relationship_ends_after_the_day_it_begins(db):
     """S10.10.4: a relationship holds from its start up to, not on, its end, so one ending
@@ -712,3 +712,76 @@ def test_the_tree_never_names_a_deleted_person_or_ego_themself(db):
             "Mum": ("mother", True),
             "Pal": ("Godmother", True),
         }
+
+
+def test_the_tree_on_a_day_counts_what_begins_that_day_and_not_what_ends_that_day(db):
+    """S10.10.5 as of a day (R3.10), S10.10.4: a relationship holds from its start up to, not
+    on, its end. On the day Ann is adopted, marries Bo and befriends Pal, they are her mother,
+    husband and friend; her colleague Col, whose relationship ends that day, isn't, and Fut,
+    a friend from the day after, isn't yet. The day before, only Col is."""
+    day = dt.date(2020, 6, 1)
+    with db.tx(unscoped="test") as s:
+        ids = _people(s, ("Ann", "female"), ("Mum", "female"), ("Bo", "male"),
+                      ("Pal", "female"), ("Col", "male"), ("Fut", "female"))  # fmt: skip
+        _rel(s, ids["Mum"], ids["Ann"], "child", fromDate=day)
+        _rel(s, ids["Ann"], ids["Bo"], "spouse", fromDate=day)
+        _rel(s, ids["Ann"], ids["Pal"], "friend", fromDate=day)
+        _rel(s, ids["Ann"], ids["Col"], "colleague", fromDate=dt.date(2010, 1, 1), toDate=day)
+        _rel(s, ids["Ann"], ids["Fut"], "friend", fromDate=day + dt.timedelta(days=1))
+        assert _tree(s, ids["Ann"], day) == {"Mum": "mother", "Bo": "husband", "Pal": "friend"}
+        assert _tree(s, ids["Ann"], day - dt.timedelta(days=1)) == {"Col": "colleague"}
+
+
+def test_a_marriage_a_death_ended_first_leaves_a_widow_and_one_a_divorce_did_an_ex(db):
+    """S10.10.4.2, S10.10.5: a marriage ends on a spouse's death; from that very day the
+    survivor is the widow(er) and the one who died still the husband or wife. A marriage
+    whose end date is on or after the death was ended by the death, not a divorce (as
+    S8.14.1 files it jointly until the death); one ended before the death was a divorce: an
+    ex."""
+    died = dt.date(2010, 3, 1)
+    later = dt.date(2020, 1, 1)
+    with db.tx(unscoped="test") as s:
+        pairs = (("Ann", "female"), ("Bo", "male"), ("Cy", "male"), ("Di", "female"))
+        pairs += (("Ed", "male"), ("Fay", "female"), ("Gus", "male"), ("Hal", "male"))
+        ids = _people(s, *pairs)
+        for name, on in (("Bo", died), ("Di", died), ("Fay", died), ("Hal", died)):
+            s.get(Person, ids[name]).diedOn = on
+        start = dt.date(2000, 1, 1)
+        _rel(s, ids["Ann"], ids["Bo"], "spouse", fromDate=start)
+        _rel(s, ids["Cy"], ids["Di"], "spouse", fromDate=start, toDate=dt.date(2015, 1, 1))
+        _rel(s, ids["Ed"], ids["Fay"], "spouse", fromDate=start, toDate=died)
+        _rel(s, ids["Gus"], ids["Hal"], "spouse", fromDate=start, toDate=dt.date(2008, 1, 1))
+        s.flush()
+        assert _tree(s, ids["Ann"], died - dt.timedelta(days=1)) == {"Bo": "husband"}
+        assert _tree(s, ids["Ann"], died) == {"Bo": "husband"}
+        assert _tree(s, ids["Bo"], died) == {"Ann": "widow"}
+        assert _tree(s, ids["Cy"], later) == {"Di": "wife"}
+        assert _tree(s, ids["Di"], later) == {"Cy": "widower"}
+        assert _tree(s, ids["Ed"], later) == {"Fay": "wife"}
+        assert _tree(s, ids["Gus"], later) == {"Hal": "ex-husband"}
+
+
+def test_children_born_days_apart_in_one_month_are_listed_oldest_first(db):
+    """S10.10.7: a person's children are listed oldest first, by the day where the month is
+    the same: Zed, born two days before Ann, comes first, though Ann's name comes first; Mo,
+    whose day isn't known, comes after both."""
+    with db.tx(unscoped="test") as s:
+        ids = _people(s, ("Mum", "female"), ("Ann", "female"), ("Zed", "male"), ("Mo", "male"))
+        for name, d in (("Ann", 5), ("Zed", 3), ("Mo", None)):
+            p = s.get(Person, ids[name])
+            p.birthYear, p.birthMonth, p.birthDay = 2012, 3, d
+            _rel(s, ids["Mum"], ids[name], "child")
+        named = tree.relations(s, ids["Mum"], dt.date(2026, 1, 1))
+        assert [(s.get(Person, r.personId).name, r.word) for r in named] == [
+            ("Zed", "son"),
+            ("Ann", "daughter"),
+            ("Mo", "son"),
+        ]
+
+
+def test_a_relations_word_is_in_the_other_persons_sex_and_great_for_each_generation_past():
+    """S10.10.5: the word follows the person's sex, and an ancestor or descendant past the
+    grandparents takes a great- for each generation further; with no generations named, none."""
+    assert tree.word("parent", "female") == "mother"
+    assert tree.word("grandchild", "male") == "grandson"
+    assert tree.word("grandparent", "female", 2) == "great-great-grandmother"
