@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import make_user, sign_in
-from edits import attach, change, edit, remove, saved, share
+from edits import attach, change, drop, edit, remove, saved, share
 from PIL import Image
 from test_accounts import add, new_account
 from test_reader_worker import huge_png
@@ -234,6 +234,96 @@ def test_how_alike_two_payees_are_counts_the_shorters_words(a, b, alike):
     assert receipts._alike(a, b) == alike
 
 
+def kept_with(server, receipt_id: str) -> int:
+    with server.db.read(unscoped="test") as s:
+        return receipts.kept_with(s, receipt_id)
+
+
+def user_id(server, username: str) -> str:
+    from moolakata.store.entities.users import User
+
+    with server.db.read(unscoped="test") as s:
+        return s.query(User).filter_by(username=username).one().id
+
+
+def test_a_file_read_in_many_chunks_is_given_back_whole(server, jane):
+    """S9.2: streamed in the chunks it was written in, and joined as they were."""
+    from moolakata.keys.files import CHUNK
+
+    data = png((1, 1, 2)) + bytes(range(256)) * (CHUNK // 256 * 2 + 1)
+    rid = upload(jane, data).json()["id"]
+    with server.db.read(unscoped="test") as s:
+        r = s.get(Receipt, rid)
+        s.expunge(r)
+    assert len(list(receipts.read_file(server, r))) == 3
+    assert receipts.whole(server, r) == data
+
+
+def test_the_same_file_again_is_the_owners_live_receipt_never_a_deleted_one(server, jane):
+    """S9.2, S9.7: recorded in the server's own session, as the connector keeps a statement:
+    the owner's live receipt of the file is given back as theirs already; once it is deleted,
+    the file again is a new receipt."""
+    data, me = png((7, 1, 7)), user_id(server, "jane")
+    first = upload(jane, data).json()["id"]
+    with receipts.prepared(server, me, "again.png", data) as p, server.db.tx(unscoped="test") as s:
+        got = receipts.record(s, server, me, p)
+        assert (got.receipt.id, got.existing) == (first, True)
+    assert drop(jane, "Rcpt", f"/ui/api/receipts/{first}").status_code == 200
+    with receipts.prepared(server, me, "again.png", data) as p, server.db.tx(unscoped="test") as s:
+        got = receipts.record(s, server, me, p)
+        assert got.receipt.id != first and got.existing is False
+
+
+def test_a_recorded_file_is_kept_from_the_sweep_until_its_row_is_committed(server, jane):
+    """S9.7, S14.6: once recorded, the file is held until its row commits, even past the block
+    that wrote it; after, only a row naming it keeps it."""
+    me = user_id(server, "jane")
+    store = server.files.of(server.config.receipts_dir)
+    with server.db.tx(unscoped="test") as s:
+        with receipts.prepared(server, me, "r.png", png((5, 5, 5))) as p:
+            receipts.record(s, server, me, p)
+        name = receipts.file_path(server.config.receipts_dir, p.fileId).name
+        assert store.sweep(set, (".mkr",), grace=-1) == []
+    assert [n for n, _ in store.sweep(set, (".mkr",), grace=-1)] == [name]
+
+
+def test_a_receipt_is_on_only_the_tax_documents_that_name_it(server, jane):
+    """S9.3: a tax document holds the receipt it names, and no other: that one can't be
+    deleted and names the document; its neighbour, on nothing, is deleted."""
+    from moolakata.ids import new_id
+    from moolakata.store.entities.taxes import TaxBook, TaxDocument
+
+    on = upload(jane, png((2, 2, 8))).json()["id"]
+    off = upload(jane, png((8, 2, 2))).json()["id"]
+    with server.db.tx(unscoped="test") as s:
+        book = TaxBook(id=new_id("TaxBk"), ownerId=user_id(server, "jane"), year=2026)
+        s.add(book)
+        s.flush()
+        s.add(TaxDocument(id=new_id("TxDoc"), bookId=book.id, direction="received",
+                          form="1099-INT", receiptId=on))  # fmt: skip
+    assert jane.get(f"/ui/api/receipts/{off}").json()["links"] == []
+    assert drop(jane, "Rcpt", f"/ui/api/receipts/{off}").status_code == 200
+    labels = [x["label"] for x in jane.get(f"/ui/api/receipts/{on}").json()["links"]]
+    assert labels == ["1099-INT in the 2026 tax book"]
+    refused(drop(jane, "Rcpt", f"/ui/api/receipts/{on}"), None, "receipt-linked",
+            "Detach it from everything first: a receipt is deleted only when nothing links "
+            "to it.", 409)  # fmt: skip
+
+
+def test_a_file_of_no_receipts_type_is_refused_by_its_name_at_the_file(jane):
+    """S9.1, S9.4: the type is read from the content, whatever the name says."""
+    r = upload(jane, b"MZ\x90\x00 not a receipt", name="receipt.pdf")
+    words = "receipt.pdf: only PDF, JPEG, PNG, WebP and HEIC files can be receipts."
+    refused(r, "file", "type-not-allowed", words, 415)
+
+
+def test_a_receipts_name_is_its_files_own_cut_at_200_or_receipt_when_it_has_none(jane):
+    """S9.2: the original name, without the folders it came from."""
+    long = upload(jane, png((3, 3, 1)), name="scans/" + "n" * 250 + ".png").json()
+    assert long["fileName"] == "n" * 200
+    assert upload(jane, png((3, 3, 2)), name="/").json()["fileName"] == "receipt"
+
+
 # ---------- the routes (ui/receipts.py) ----------
 
 
@@ -249,7 +339,7 @@ def test_a_receipt_names_what_it_is_kept_with_leaving_out_what_was_deleted(serve
     from moolakata.ids import new_id
     from moolakata.store.entities.accounts import Account, Transaction
     from moolakata.store.entities.assets import Item
-    from moolakata.store.entities.education import Gift
+    from moolakata.store.entities.education import Gift, QualifiedExpense
     from moolakata.store.entities.giving import Donation, Organisation
     from moolakata.store.entities.taxes import TaxBook, TaxDocument
     from moolakata.store.entities.users import User
@@ -271,24 +361,31 @@ def test_a_receipt_names_what_it_is_kept_with_leaving_out_what_was_deleted(serve
             for kw in ({"organisationId": red.id}, {"description": "Food bank"}, {})
         ]
         book = TaxBook(id=new_id("TaxBk"), ownerId=me, year=2026)
+        books = QualifiedExpense(id=new_id("QExpn"), accountId=acct["id"], date=day, year=2026,
+                                 kind="books", amount=cash, description="Books")  # fmt: skip
         doc = TaxDocument(id=new_id("TxDoc"), bookId=book.id, direction="received",
                           form="W-2", receiptId=rid)  # fmt: skip
         s.add_all([red, gift, book])
         s.flush()
-        s.add_all([*gifts, doc])
+        s.add_all([*gifts, doc, books])
         kinds = [("transaction", t["id"]), ("item", watch["id"]), ("item", ring["id"]),
-                 ("account", statement["id"]), ("gift", gift.id)]  # fmt: skip
+                 ("account", statement["id"]), ("gift", gift.id),
+                 ("expense", books.id)]  # fmt: skip
         kinds += [("donation", d.id) for d in gifts]
         for kind, item_id in kinds:
             # The account's is a statement, as an import keeps one (S1.3.3).
             s.add(ReceiptLink(id=new_id("RcLnk"), receiptId=rid, kind=kind, itemId=item_id,
                               statement=kind == "account"))  # fmt: skip
+    # Kept with each of the nine links, of every kind; a tax document holds a receipt by its
+    # own field, not a link.
+    assert kept_with(server, rid) == 9
     labels = [x["label"] for x in jane.get(f"/ui/api/receipts/{rid}").json()["links"]]
     assert sorted(labels) == sorted([
         "Corner Store",
         "Watch in Collectables",
         "Ring in Collectables",
         "The statement of Old checking",
+        "Books in Checking",
         "The gift Scarf",
         "The donation to Red Cross",
         "The donation to Food bank",
@@ -298,13 +395,16 @@ def test_a_receipt_names_what_it_is_kept_with_leaving_out_what_was_deleted(serve
     with server.db.tx(unscoped="test") as s:
         for row in (s.get(Transaction, t["id"]), s.get(Item, watch["id"]), s.get(Gift, gift.id),
                     s.get(Account, statement["id"]), s.get(TaxBook, book.id),
+                    s.get(QualifiedExpense, books.id),
                     *(s.get(Donation, d.id) for d in gifts)):  # fmt: skip
             row.mark_deleted(None)
     labels = [x["label"] for x in jane.get(f"/ui/api/receipts/{rid}").json()["links"]]
     assert labels == ["Ring in Collectables"]
+    assert kept_with(server, rid) == 1
     with server.db.tx(unscoped="test") as s:
         s.get(Account, coll["id"]).mark_deleted(None)
     assert jane.get(f"/ui/api/receipts/{rid}").json()["links"] == []
+    assert kept_with(server, rid) == 0
 
 
 def test_an_upload_and_a_read_again_are_queued_for_the_reader(server, jane, monkeypatch):
