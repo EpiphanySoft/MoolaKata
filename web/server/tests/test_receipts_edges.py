@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import make_user, sign_in
-from edits import attach, change, drop, edit, remove, saved, share
+from edits import attach, change, detach, drop, edit, remove, saved, share
 from PIL import Image
 from test_accounts import add, new_account
 from test_reader_worker import huge_png
@@ -493,3 +493,101 @@ def test_a_transactions_receipts_are_listed_for_who_reads_it(server, jane):
     saved(attach(jane, rid, t["id"]))
     got = jane.get(f"/ui/api/transactions/{t['id']}/receipts").json()["items"]
     assert [x["id"] for x in got] == [rid]
+
+
+def test_a_receipt_the_user_doesnt_read_is_not_found_in_any_session(server, jane):
+    """S9.6: to someone it isn't shared with, a receipt is not there, never saying whether it
+    exists; in the server's own session too, where only the access view tells."""
+    rid = upload(jane, png((4, 4, 1))).json()["id"]
+    make_user(server, "john")
+    r = sign_in(server, "john").get(f"/ui/api/receipts/{rid}")
+    assert (r.status_code, r.json()["code"], r.json()["detail"]) == (404, "not-found", "Not found")
+    with server.db.read(unscoped="test") as s, pytest.raises(Problem) as e:
+        receipts.get(s, user_id(server, "john"), rid)
+    assert (e.value.status, e.value.code, e.value.detail) == (404, "not-found", "Not found")
+
+
+def test_only_a_receipts_owner_deletes_it_not_who_changes_it_through_what_its_kept_with(
+    server, jane
+):
+    """S9.6: John may change Jane's receipt through her account shared with him to write, and
+    only she deletes it; to a reader the same."""
+    acct = new_account(jane)
+    t = add(jane, acct["id"], "-42.18", "2026-10-02")
+    rid = upload(jane, png((6, 1, 1))).json()["id"]
+    saved(attach(jane, rid, t["id"]))
+    make_user(server, "john")
+    john = sign_in(server, "john")
+    users = {
+        u["displayName"]: u["id"]
+        for u in jane.get(f"/ui/api/shares/account/{acct['id']}").json()["users"]
+    }
+    words = "Only the receipt's owner can do this."
+    for level in ("write", "read"):
+        assert share(jane, "account", acct["id"], users={users["John"]: level}).status_code == 200
+        assert john.get(f"/ui/api/receipts/{rid}").json()["access"]["writable"] == (
+            level == "write"
+        )
+        refused(drop(john, "Rcpt", f"/ui/api/receipts/{rid}"), None, "owner-only", words, 403)
+
+
+def test_a_receipt_shared_to_read_is_attached_to_nothing_refused_where_its_named(server, jane):
+    """S9.6: John reads Jane's receipt and attaches it to nothing of his: not by a link, nor as
+    his own tax document's file, refused at the field naming the receipt."""
+    from edits import make
+    from test_taxbooks import book
+
+    acct = new_account(jane)
+    t = add(jane, acct["id"], "-42.18", "2026-10-02")
+    rid = upload(jane, png((6, 2, 1))).json()["id"]
+    saved(attach(jane, rid, t["id"]))
+    john = john_reads(server, jane, acct["id"])
+    words = "That receipt is shared with you to read: it can't be attached to anything else."
+    his = add(john, new_account(john, name="John's")["id"], "-42.18", "2026-10-02")
+    refused(attach(john, rid, his["id"]), "receiptId", "receipt-read-only", words, 403)
+    taxes = book(john, 2026, [user_id(server, "john")])
+    r = make(john, "TxDoc", bookId=taxes["id"], form="W-2", receiptId=rid)
+    refused(r, "receiptId", "receipt-read-only", words, 403)
+
+
+def test_a_link_to_an_item_or_a_donation_is_taken_away_by_who_changes_it(server, jane):
+    """S9.3: a link is taken away by whoever may change what it names, of each kind."""
+    from test_assets import item
+    from test_giving import donate, org
+
+    coll = new_account(jane, name="Collectables", type="collectables")
+    watch = item(jane, coll["id"], name="Watch")
+    given = donate(jane, date="2026-04-01", kind="cash",
+                   organisationId=org(jane, "Food Bank")["id"], amount="50")  # fmt: skip
+    rid = upload(jane, png((6, 3, 1))).json()["id"]
+    for kind, item_id in (("item", watch["id"]), ("donation", given["id"])):
+        saved(attach(jane, rid, item_id, kind=kind))
+        assert detach(jane, rid, item_id).status_code == 200
+    assert jane.get(f"/ui/api/receipts/{rid}").json()["links"] == []
+
+
+def test_a_links_account_is_the_live_one_its_live_transaction_is_in(server, jane):
+    """The account a link's transaction is in, while both are there; none for a transaction
+    deleted, one in an account deleted, or nothing at all."""
+    from moolakata.store.entities.accounts import Account, Transaction
+
+    acct, other = new_account(jane), new_account(jane, name="Savings")
+    t = add(jane, acct["id"], "-42.18", "2026-10-02")
+    gone = add(jane, acct["id"], "-9.00", "2026-10-02")
+    held = add(jane, other["id"], "-5.00", "2026-10-02")
+    rid = upload(jane, png((6, 4, 1))).json()["id"]
+    with server.db.tx(unscoped="test") as s:
+        s.get(Transaction, gone["id"]).mark_deleted(None)
+        s.get(Account, other["id"]).mark_deleted(None)
+
+    def account_of(item_id):
+        with server.db.read(unscoped="test") as s:
+            a = receipts._account_of(
+                s, ReceiptLink(receiptId=rid, kind="transaction", itemId=item_id)
+            )
+            return None if a is None else a.id
+
+    assert account_of(t["id"]) == acct["id"]
+    assert account_of(gone["id"]) is None
+    assert account_of(held["id"]) is None
+    assert account_of("Txn_00000000000000000000000000") is None
