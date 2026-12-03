@@ -788,3 +788,169 @@ def test_an_occasion_isnt_dated_before_the_year_it_begins(jane):
     )
     up = jane.get("/ui/api/gifts/upcoming").json()["items"]
     assert [(u["label"], u["date"], u["turns"]) for u in up] == []
+
+
+def test_a_years_spending_by_occasion_counts_what_was_bought_or_given_shared_out(jane):
+    """S7.8.4: a year's spending counts the gifts bought or given with a cost, never ideas,
+    planned or received ones, nor one with no cost; a gift for two people is split between
+    them; by occasion, birthdays together, the wedding anniversary with a plan's occasions
+    (anniversaries and other dates), each holiday by its name, and a gift with no occasion
+    (counted in its purchase's year) as other."""
+    lisa = person(jane, occasions=[{"kind": "custom", "name": "First job", "month": 9, "day": 1}])
+    bob = person(jane, name="Bob Lee", sex="male")
+    lid, bid = lisa["id"], bob["id"]
+    first_job = lisa["plan"]["occasions"][0]["id"]
+    card = new_account(jane, name="Card", type="credit-card")
+    t = add(jane, card["id"], "-12.00", "2026-04-02", payee="Michaels")
+    # Gifts that don't count before and after those that do, whatever order they're read in.
+    for who, status, cost, key in (
+        ([lid], "planned", "100", "birthday"),
+        ([lid], "bought", None, "birthday"),
+        ([lid, bid], "given", "10", "birthday"),
+        ([lid], "given", "15", "wedding"),
+        ([lid], "given", "25", f"occasion:{first_job}"),
+        ([lid], "given", "45", "holiday:christmas"),
+        ([lid], "given", "5", "holiday:festivus"),
+        ([bid], "received", "102", "birthday"),
+    ):
+        gift(jane, people=who, status=status, cost=cost, occasion=key, occasionYear=2026)
+    gift(jane, people=[lid], status="bought", cost="12", transactionId=t["id"])
+    gift(jane, people=[bid], status="idea", cost="101")
+    sp = jane.get("/ui/api/gifts/spending?year=2026").json()
+    assert [(x["person"]["name"], x["spent"]) for x in sp["byPerson"]] == [
+        ("Bob Lee", "5.00"),
+        ("Lisa Doe", "107.00"),
+    ]
+    assert sp["byOccasion"] == [
+        {"label": "Christmas", "amount": "45.00"},
+        {"label": "Anniversaries and other dates", "amount": "40.00"},
+        {"label": "Other", "amount": "12.00"},
+        {"label": "Birthdays", "amount": "10.00"},
+        {"label": "An occasion", "amount": "5.00"},
+    ]
+    assert sp["byYear"] == [{"label": "2026", "amount": "112.00"}]
+
+
+def test_money_given_is_the_users_own_cash_gifts_to_a_person_together(server, jane):
+    """S7.8.7: the money a user gives a person in a year is their own cash gifts to them, added
+    together: never a gift that isn't money, nor another user's cash gift in a plan shared
+    with them."""
+    make_user(server, "bart", sex="male")
+    bart = sign_in(server, "bart")
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    lisa = person(jane)
+    his = make(bart, "GfPln", personId=lisa["id"])
+    assert his.status_code == 200, his.text
+    assert share(bart, "gift-plan", his.json()["id"], users={jane_id: "read"}).status_code == 200
+    gift(bart, people=[lisa["id"]], description="His cash", status="given", cash=True,
+         cost="3000", occasion="birthday", occasionYear=2026)  # fmt: skip
+    for desc, cash, cost in (("Cash", True, "10000"), ("Car", False, "5000"),
+                             ("More cash", True, "9500")):  # fmt: skip
+        gift(jane, people=[lisa["id"]], description=desc, status="given", cash=cash, cost=cost,
+             occasion="birthday", occasionYear=2026)  # fmt: skip
+    sp = jane.get("/ui/api/gifts/spending?year=2026").json()
+    assert sp["byPerson"][0]["spent"] == "27500.00", "his gift is spent on her as she reads it"
+    assert sp["flagged"] == [
+        {
+            "person": {"id": lisa["id"], "name": "Lisa Doe", "deleted": False},
+            "given": "19500.00",
+            "exclusion": "19000.00",
+        }
+    ]
+
+
+def test_a_529_counts_for_its_owner_alone_and_not_once_deleted(server, jane):
+    """S7.8.7, S8.11: 529 contributions count as money given by the 529's owner: never by a
+    user it is shared with, and never once the account is deleted, also read as the server,
+    as the tax panels read it."""
+    from moolakata import gifts
+
+    def given_in_march(c, account_id):
+        r = make(c, "Cntrb", accountId=account_id, date="2026-03-01", amount="20000")
+        assert r.status_code == 200, r.text
+
+    make_user(server, "bart", sex="male")
+    bart = sign_in(server, "bart")
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    lisa = person(jane)
+    his = new_account(bart, name="Bart's 529", type="529")
+    saved(plan529(bart, his["id"], beneficiaryId=lisa["id"]))
+    given_in_march(bart, his["id"])
+    assert share(bart, "account", his["id"], users={jane_id: "read"}).status_code == 200
+    assert [f["given"] for f in bart.get("/ui/api/gifts/spending?year=2026").json()["flagged"]] == [
+        "20000.00"
+    ]
+    assert jane.get("/ui/api/gifts/spending?year=2026").json()["flagged"] == []
+    mine = new_account(jane, name="Jane's 529", type="529")
+    saved(plan529(jane, mine["id"], beneficiaryId=lisa["id"]))
+    given_in_march(jane, mine["id"])
+    with server.db.read(unscoped="test: as the tax panels read it") as s:
+        assert [amt for _, amt, _ in gifts.spending(s, jane_id, 2026).flagged] == [20000]
+    saved(remove(jane, "Acct", jane.get(f"/ui/api/accounts/{mine['id']}").json()))
+    assert jane.get("/ui/api/gifts/spending?year=2026").json()["flagged"] == []
+    with server.db.read(unscoped="test: as the tax panels read it") as s:
+        assert gifts.spending(s, jane_id, 2026).flagged == []
+
+
+def test_a_gifts_occasion_is_one_of_its_owners_dates_for_its_people(server, jane):
+    """S7.8.1: a gift's occasion is a date of its owner's plans for the people it is for: a
+    key naming another person's occasion, or another user's plan's for the same person
+    (shared with the owner), reads as an occasion, not by that one's name; the owner's own
+    is read by its name, for whoever reads the gift."""
+    make_user(server, "bart", sex="male")
+    bart = sign_in(server, "bart")
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    lisa = person(jane, occasions=[{"kind": "custom", "name": "Recital", "month": 5, "day": 2}])
+    show = {"kind": "custom", "name": "Show", "month": 6, "day": 3}
+    bob = person(jane, name="Bob Lee", sex="male", occasions=[show])
+    bday = {"kind": "custom", "name": "Bart's day", "month": 7, "day": 4}
+    his = make(bart, "GfPln", personId=lisa["id"], occasions=[bday])
+    assert his.status_code == 200, his.text
+    his = his.json()
+    assert share(bart, "gift-plan", his["id"], users={jane_id: "read"}).status_code == 200
+    [recital], [show], [barts] = (
+        [o["id"] for o in x["occasions"]] for x in (lisa["plan"], bob["plan"], his)
+    )
+    gift(bart, people=[lisa["id"]], description="His", occasion=f"occasion:{barts}",
+         occasionYear=2026)  # fmt: skip
+    for desc, key in (("Hers", recital), ("Bob's", show), ("Bart's", barts)):
+        gift(jane, people=[lisa["id"]], description=desc, occasion=f"occasion:{key}",
+             occasionYear=2026)  # fmt: skip
+    got = {g["description"]: g["occasionLabel"] for g in jane.get("/ui/api/gifts").json()["items"]}
+    assert got == {
+        "His": "Bart's day",
+        "Hers": "Recital",
+        "Bob's": "An occasion",
+        "Bart's": "An occasion",
+    }
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a shared plan's gift paid from an account its reader can't see "
+    "counts in no year for that reader",
+)
+def test_a_shared_plans_gift_counts_in_its_purchases_year_for_every_reader(server, jane):
+    """S7.8.4, S7.8.5, S11.3.1: a plan is shared with its gifts, and a gift counts in the same
+    year for each who reads it: one with no occasion in its purchase's year, which the gift
+    shows its reader even when the account it was paid from isn't shared with them (named
+    *an account not shared*)."""
+    make_user(server, "bart", sex="male")
+    bart = sign_in(server, "bart")
+    bart_id = bart.get("/ui/api/session").json()["user"]["id"]
+    lisa = person(jane)
+    assert share(jane, "gift-plan", lisa["plan"]["id"], users={bart_id: "read"}).status_code == 200
+    card = new_account(jane, name="Card", type="credit-card")
+    t = add(jane, card["id"], "-35.00", "2026-04-02", payee="Michaels")
+    gift(jane, people=[lisa["id"]], status="bought", cost="35", transactionId=t["id"])
+    [seen] = bart.get("/ui/api/gifts").json()["items"]
+    assert (seen["paid"]["accountName"], seen["paid"]["date"]) == (
+        "an account not shared",
+        "2026-04-02",
+    )
+    got = {}
+    for who, c in (("jane", jane), ("bart", bart)):
+        sp = c.get("/ui/api/gifts/spending?year=2026").json()
+        got[who] = (sp["byYear"], sp["byPerson"][0]["spent"])
+    counted = ([{"label": "2026", "amount": "35.00"}], "35.00")
+    assert got == {"jane": counted, "bart": counted}
