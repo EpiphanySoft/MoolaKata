@@ -507,3 +507,31 @@ Doubts:
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 89 killed by the new tests alone, the four queued survived; the scratch copy is deleted.
 - `test_profile_refuses_each_field_at_its_own` (through the route) already had some refusals; the new ones are called directly, covering only the bounds and words it lacked.
 - The birth-day-alone case first gives the person a birthday of 11 April, so sending the day alone (12) is what the save's `sent` would hold for a change of day.
+
+## Batch 21 follow-up
+
+The coordinator read batch 21's proof (MojoKata/MoolaKata:47064583444) once it ended: killed 38, survived 2 (`moolakata.auth.users.x_set_members__mutmut_80` and `_82`, the two queued). Its 38 still left, proof pending, are killed: batch 21's counts are killed 38, standing 0, queued 2, bug 0, still left 0.
+
+## Batch 24
+
+Files: `web/server/tests/test_bitcoin_dates.py` (where Profile's time zone from a date is tested: the zone-invalid words added to `test_since_when_is_refused_blank_or_in_the_future`; time-zone-kept's field, code and words, for a change and a delete, in `test_a_time_zone_from_a_date_is_replaced_never_changed_and_its_users_alone`; and three tests at its end: `test_since_when_takes_each_date_on_its_bounds` (1 January 1900, and Tokyo's Mar 2, whose 00:00 is the file's fixed now exactly), `test_a_blank_time_zone_is_refused_at_its_field_never_read_as_auto` (the bug below, xfail strict) and `test_a_time_zone_entry_is_editable_only_live_and_by_its_own_user` (calling `profile._zone_editable` in an unscoped session: an entry a correction replaced, another user's, an unknown id: the 404's status, code and words; the live own entry returned)) and `web/server/tests/test_auth_edges.py` (`test_password_asks_count_against_the_address_they_come_from_with_the_words_shown`, after the stubbed throttle test: the server's real `password_asks` window filled for 127.0.0.1, the test client's address, then one ask refused 429 with rate-limited's words and a Retry-After within the window, the refused ask not counted). Nothing stubbed.
+
+Counts (25): killed 18, standing 0, queued 0, bug 2, still left 5 (all proof pending, below).
+
+Killed by the proof: every survivor of `_zone_create` but mutmut_9 and 10 (19, 28-30: zone-invalid's words; 45: 1 January 1900 taken; 63: a date whose start is this very moment taken), `_zone_editable` (6: a replaced entry or another user's not editable; 11, 12, 17-21: the 404's code and words) and `_zone_kept` (2, 8-10: its words).
+
+Bug:
+
+- `moolakata.ui.profile.x__zone_create__mutmut_9`: bug: a blank time zone (`timeZone: ""`) is read as Auto (`body.timeZone or "auto"`), not refused (R3.11: a blank is never taken as the default; the browser sends `auto` for Auto). Test: `test_a_blank_time_zone_is_refused_at_its_field_never_read_as_auto` (test_bitcoin_dates.py), xfail strict: a blank refused at `timeZone` as zone-invalid, "Choose a time zone from the list.".
+- `moolakata.ui.profile.x__zone_create__mutmut_10`: bug: the same (`"AUTO"` in place of `"auto"`), the same test.
+
+Still left, proof pending (MojoKata/MoolaKata:47102363956, its job auth.n-2 (5 changes), started 7:01 AM, still running at 7:49 AM). Every one was killed by the new test on a scratch copy of the module (note 1; the unchanged copy passed), so each is expected killed by `test_password_asks_count_against_the_address_they_come_from_with_the_words_shown`: `moolakata.ui.session.x__counted__mutmut_1` (the address counted, not "-" for every caller), `x__throttle__mutmut_2` (the ask counted against the caller's address, not None), `x__throttle__mutmut_6`, `_9`, `_10` (rate-limited's words: "Too many attempts. Try again in a moment.").
+
+Proof: MojoKata/MoolaKata:47102363956, not finished: auth.n-1 (profile.py, 20 changes) success, 20 killed (read from its `mutation-auth.n-1` artifact while the run went on: mutmut_9 and 10 among them, failed by the bug's xfail test passing strictly); auth.n-2 (session.py, 5 changes) still in progress at 7:49 AM; left running, not cancelled, at the coordinator's word (the helper waiting on it is stopped: `prove.py MojoKata/MoolaKata h1-29-lane-4 docs/relay/batch-24.names --run 47102363956` reads it when it ends). The run queued from 6:06 to 7:07 AM before its first job. Also pushed to EpiphanySoft/MoolaKata h1-29-lane-4.
+
+Doubts:
+
+- mutmut_9 and 10 show killed in the proof, but only because the bug's strict xfail test passes on them (a blank refused as zone-invalid); counted as bug, not killed. If the owner instead wants a blank refused with a code of its own (say `zone-required`), the test's code and words change, and these two would then survive until the fix. If the owner rules the blank a shape the browser never sends, it is a `shape:` (refuse it at the model) rather than a default to keep.
+- `_zone_editable` mutmut_6 restates a scoped session's view only for another user's entry; for the user's own replaced entry it is the only guard (the view is per user, not per live row, as far as I read `Seen.per_user`), so a route test would also catch it; the direct unscoped test covers both.
+- The throttle test fills the server's real window directly (`password_asks.hit("127.0.0.1")`, as many as its limit) instead of making 30 asks through the route, to stay fast; it relies on the test client calling from conftest's `LOOPBACK`.
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): all 25 failed the new tests; the scratch copy is deleted.
