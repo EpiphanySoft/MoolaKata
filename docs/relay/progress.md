@@ -483,3 +483,27 @@ Doubts:
 
 1. The two wash-sale tests take about 1.1 s each (six trades through the API; batch's peer `test_wash_sales_count_the_spouse_on_the_day_of_the_sale` takes 0.8 s). Both directions of trades are needed: each spouse's loss is stored under its own user, so only both show a skipped user. Counted killed, not `slow:`; say if the owner's one-second bar means queue them.
 2. `test_a_relationship_is_entered_once_per_pair_relation_and_start` lets a couple marry twice (two spouse rows, different starts, not overlapping) and a pair be friend and colleague at once: pinned as the code has it, S10.10.4 doesn't say either way.
+
+## Batch 48
+
+41 survivors in `moolakata/ui/people.py` `_relationship_update` (9), `_relationship_delete` (2), `_person_create` (8), `_person_editable` (3), `_person_current` (1), `_person_update` (13), `_person_delete` (5) (S10.10.1 to S10.10.4, S3.8: a person's or relationship's draft save).
+
+Files: `web/server/tests/test_people_edges.py`: new tests `test_a_new_person_of_a_name_here_is_added_once_both_birth_years_tell_them_apart` (Ruth Doe 1950 here: "ruth doe" 1960 added without `differentPerson`; `differentPerson` with no year refused at birthYear, code and words), `test_a_person_renamed_to_a_name_here_is_refused_unless_both_birth_years_tell_them_apart` (Lisa renamed Ruth Doe refused 409 at the name with its words; with birth year 1960, saved), `test_a_removed_person_or_relationship_names_who_removed_it` (`deletedById` of a removed person and relationship, read unscoped), `test_a_marriage_changed_is_confirmed_again_and_one_saved_unchanged_stays_confirmed` (an admin's save of Jane's marriage with its same start keeps it confirmed; a changed start waits for Jane and John). `web/server/tests/test_people.py`: `edit` imported; helper `_janes_loss_and_johns_buy` (the three trades `test_wash_sales_count_the_spouse_on_the_day_of_the_sale` had inline, which now uses it); new tests `test_a_relationship_changed_into_a_marriage_works_out_the_spouses_wash_sales` (friend changed to spouse: Jane's loss washed), `test_a_spouses_death_recorded_or_taken_back_works_out_the_wash_sales_again` (an admin records John's death before the sale: the loss stands; taken back: washed again); the words of both `person-is-user` refusals now asserted in `test_only_the_person_their_creator_or_an_admin_changes_them` and `test_a_person_who_is_a_user_is_never_made_private`. All through the API; no stubs.
+
+Counts: killed 35, standing 0, queued 6, bug 0, still left 0 (41).
+
+Killed: x__relationship_update__mutmut_3, 12, 13, 14, 15, 19, 23, 28, 29; x__relationship_delete__mutmut_1, 5; x__person_create__mutmut_8, 31, 32, 39, 40, 41, 42, 43; x__person_update__mutmut_9, 11, 13, 33, 41, 42, 43, 60, 61, 65, 78; x__person_delete__mutmut_7, 13, 14, 15, 18. All tried on a scratch copy before the proof (note 1), the unchanged copy passing and imported from the copy; the 6 below survived there too, against both files whole. x__relationship_update__mutmut_28 and x__relationship_delete__mutmut_5 were already caught by batch 47's wash-sale tests.
+
+Queued:
+
+- x__person_editable__mutmut_4, 9, 10: `equivalent:` `people.get`'s `need` is only compared with "read", so None, "XXownerXX" and "OWNER" ask for a person the caller may change just as "owner" does (`shape:` too: `need` could be a boolean).
+- x__person_current__mutmut_26: `equivalent:` `differentPerson` in an update's current values: `_person_update` never reads it, it matters only to a create (`remove:` too: `PersonRecord` defaults it to False).
+- x__person_update__mutmut_80, 82: `equivalent:` a death's rewash given every live relationship instead of the person's: it works out again the wash sales of other married users too, each the same as it was.
+
+Proof: EpiphanySoft/MoolaKata:47129271248, killed 35, survived 6 (the 6 queued above). Its one mutate job (41 changes) ran 9:10 AM to 9:42 AM (32 minutes); the whole run, from 8:39 AM, took 63 minutes. Also pushed to donclaudio777/MoolaKata and MojoKata/MoolaKata `h1-29-lane-6`.
+
+Doubts:
+
+1. S10.10.3 reads "Adding a person whose name matches one already here … shows that person instead"; the code adds one whose birth year differs from theirs (both given) without asking for *a different person*, and lets a rename to such a name through (the clash check and `/persons/clash` both take the birth year, so it looks meant). Pinned as the code has it; the requirement's words may want "a name and birth year".
+2. The death test takes about 1.4 s on the shared machine (five saves and reads of positions; its peers 1.1 to 1.5 s). Counted killed, not `slow:`.
+3. A user's person's death is recorded by an admin through the Persn save; S10.10.1 doesn't say who records a user's death. Used as the code allows.
