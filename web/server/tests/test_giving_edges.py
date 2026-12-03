@@ -12,7 +12,11 @@ from test_accounts import add, new_account
 from test_giving import T0, _cat, org
 
 from moolakata import clock, giving
+from moolakata.errors import Problem
 from moolakata.store.entities.giving import Donation, GivingPlan, Organisation
+from moolakata.store.entities.users import User
+from moolakata.ui import giving as giving_ui
+from moolakata.ui.deps import Caller
 
 
 @pytest.fixture
@@ -109,8 +113,13 @@ def test_the_pace_of_a_year_past_is_its_target_and_of_one_to_come_nothing(jane):
 
 
 def test_a_plan_chosen_that_isnt_there_is_not_found(jane):
-    r = jane.get("/ui/api/giving", params={"plan": new_id("GvPln")})
-    assert (r.status_code, r.json()["code"]) == (404, "not-found")
+    for path in ("/ui/api/giving", "/ui/api/giving/organisations", "/ui/api/giving/donations"):
+        r = jane.get(path, params={"plan": new_id("GvPln")})
+        assert (r.status_code, r.json()["code"], r.json()["detail"]) == (
+            404,
+            "not-found",
+            "Not found",
+        )
 
 
 # ---- Organisations (S7.9.5) ----
@@ -674,3 +683,106 @@ def test_form_8283_is_for_deductible_goods_over_500_and_an_appraisal_for_an_item
         "Goods given this year come to over $500: Form 8283 goes with the return.",
         "A painting to Goodwill is over $5,000: it needs a qualified appraisal.",
     ]
+
+
+# ---- The plan's checks and the organisations listed (S7.9.1, S7.9.5) ----
+
+
+def test_a_plan_takes_any_target_and_typed_income_more_than_zero(jane):
+    """S7.9.1: a percentage, an amount and a typed income are refused at zero and taken
+    from the least above it: 1 is taken."""
+    p = saved(_new_plan(jane, year=2026, percent="1", incomeBasis="gross", income="1"))
+    assert (p["percent"], p["income"]) == ("1.00", "1.00")
+    p = saved(change(jane, "GvPln", p, targetKind="amount", amount="1"))
+    assert (p["targetKind"], p["amount"]) == ("amount", "1.00")
+
+
+def test_a_refused_plan_or_organisation_is_its_first_refusals_code_and_words():
+    """A refusal of several fields answers, as a whole, with the first one's code and words,
+    each at its field beside it (R3.7), as every refusal does."""
+    plan = giving_ui.GivingPlanRecord(year=2026, targetKind="amount", incomeBasis="gross")
+    with pytest.raises(Problem) as e:
+        giving_ui._plan_checked(plan)
+    assert (e.value.status, e.value.code, e.value.detail) == (
+        422,
+        "amount-invalid",
+        "More than zero.",
+    )
+    assert [x.code for x in e.value.errors] == ["amount-invalid", "income-missing"]
+    with pytest.raises(Problem) as e:
+        giving_ui._org_values(giving_ui.OrganisationIn(name=" ", ein="1"))
+    assert (e.value.status, e.value.code, e.value.detail) == (
+        422,
+        "name-missing",
+        "The organisation's name.",
+    )
+    assert [x.code for x in e.value.errors] == ["name-missing", "ein-invalid"]
+
+
+def _listed(c, **params) -> list[dict]:
+    keys = ("name", "ein", "deductible", "causes", "pledge", "pledgeEvery", "notes", "given")
+    items = c.get("/ui/api/giving/organisations", params=params).json()["items"]
+    return [{k: o[k] for k in keys} for o in items]
+
+
+def test_organisations_are_listed_by_name_case_aside_each_as_saved_with_this_years_giving(jane):
+    """S7.9.5: without a plan, one's own organisations, in alphabetical order whatever the
+    case of their names (a bracket sorts before the letters, as in any list), each as saved
+    with what was given to it this year: every gift to it added up, and nothing for money put
+    into a donor-advised fund, though the contribution names it."""
+    local = org(jane, "[Local] Food Bank", ein="36-2167053", deductible=False,
+                causes=["Hunger"], pledge="25", pledgeEvery="month",
+                notes="Pledge card in the desk.")  # fmt: skip
+    org(jane, "animal Rescue")
+    zoo = org(jane, "Zoo Friends")
+    fund = new_account(jane, name="Giving fund", type="daf")
+    for day, amount in (("2026-02-01", "100"), ("2026-03-01", "50.25"), ("2025-12-31", "7")):
+        made(make(jane, "Dnatn", date=day, kind="cash", organisationId=zoo["id"], amount=amount))
+    made(make(jane, "Dnatn", date="2026-04-01", kind="daf-contribution", dafAccountId=fund["id"],
+              organisationId=zoo["id"], amount="1000"))  # fmt: skip
+    made(make(jane, "Dnatn", date="2026-05-01", kind="cash", organisationId=local["id"],
+              amount="25"))  # fmt: skip
+    assert _listed(jane) == [
+        {"name": "[Local] Food Bank", "ein": "36-2167053", "deductible": False,
+         "causes": ["Hunger"], "pledge": "25.00", "pledgeEvery": "month",
+         "notes": "Pledge card in the desk.", "given": "25.00"},
+        {"name": "animal Rescue", "ein": None, "deductible": True, "causes": [], "pledge": None,
+         "pledgeEvery": None, "notes": None, "given": "0.00"},
+        {"name": "Zoo Friends", "ein": None, "deductible": True, "causes": [], "pledge": None,
+         "pledgeEvery": None, "notes": None, "given": "150.25"},
+    ]  # fmt: skip
+
+
+def test_a_plan_shared_from_another_year_lists_its_owners_organisations(server, jane):
+    """S7.9.1: a plan chosen, of whatever year, shows its owner's organisations."""
+    john, john_id = _john(server)
+    hers = saved(giving_plan(jane, 2025, percent="10"))
+    share(jane, "giving-plan", hers["id"], users={john_id: "read"})
+    org(jane, "Parish")
+    org(john, "Night Shelter")
+    assert [o["name"] for o in _listed(john, plan=hers["id"])] == ["Parish"]
+    assert [o["name"] for o in _listed(john)] == ["Night Shelter"]
+
+
+def test_an_organisation_of_a_plan_shared_to_read_is_not_changed_even_read_as_the_server(
+    server, jane
+):
+    """S10.3.2: John reads Jane's plan and its organisations; only a writer of it changes one.
+    Checked again on the record, so it holds in a session no access view scopes."""
+    _, john_id = _john(server)
+    hers = saved(giving_plan(jane, 2026, percent="10"))
+    parish = org(jane, "Parish")
+    share(jane, "giving-plan", hers["id"], users={john_id: "read"})
+    with server.db.read(unscoped="test: only the check") as s:
+        him = Caller(s.get(User, john_id), None, False)
+        with pytest.raises(Problem) as e:
+            giving_ui._writable_org(s, him, parish["id"])
+        assert (e.value.status, e.value.code, e.value.detail) == (
+            403,
+            "share-read-only",
+            "You can read this organisation but not change it.",
+        )
+    share(jane, "giving-plan", hers["id"], users={john_id: "write"})
+    with server.db.read(unscoped="test: only the check") as s:
+        him = Caller(s.get(User, john_id), None, False)
+        assert giving_ui._writable_org(s, him, parish["id"]).id == parish["id"]
