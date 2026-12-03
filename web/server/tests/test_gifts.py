@@ -1687,3 +1687,67 @@ def test_a_gift_plan_shared_to_change_is_refused_deletion_as_its_owners(server, 
     assert r.status_code == 403, r.text
     words = r.json()["errors"][0]["message"]
     assert "owner" in words and "to read" not in words, words
+
+
+def test_a_new_gift_is_an_entry_of_whoever_saved_it_and_keeps_its_receipts_linked_by_them(
+    server, jane
+):
+    """S7.8, S9.6, S10.8: a gift made is one Activity entry, made and owned by whoever saved it
+    ("Jane saved a gift"); a receipt kept with it in that first save is linked to the gift,
+    by them, and read back with it."""
+    from sqlalchemy import func, select
+
+    from moolakata.store.entities.core import Activity
+    from moolakata.store.entities.receipts import ReceiptLink
+
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    lisa = person(jane)
+    up = jane.post(
+        "/ui/api/receipts", files={"file": ("r.pdf", b"%PDF-1.4 r", "application/pdf")}
+    ).json()
+    g = gift(jane, people=[lisa["id"]], status="given", cost="40.00", receiptIds=[up["id"]])
+    assert [d["id"] for d in g["documents"]] == [up["id"]]
+    [link] = jane.get(f"/ui/api/receipts/{up['id']}").json()["links"]
+    assert (link["kind"], link["label"]) == ("gift", "The gift Watercolour set")
+    with server.db.read(unscoped="test: the entries and links a new gift made") as s:
+        # Read by their words in any case, so one under another kind is still found.
+        rows = s.scalars(select(Activity).where(func.lower(Activity.kind).contains("gift.saved")))
+        got = [(a.kind, a.actorId, a.ownerId) for a in rows]
+        links = [(x.kind, x.itemId, x.linkedById) for x in s.scalars(select(ReceiptLink))]
+    assert got == [("gift.saved", jane_id, jane_id)]
+    assert links == [("gift", g["id"], jane_id)]
+    items = jane.get("/ui/api/activity").json()["items"]
+    assert [x["text"] for x in items if "gift" in x["text"]] == ["Jane saved a gift"]
+
+
+def test_a_purchase_linked_when_a_gift_is_changed_is_categorised_recorded_and_kept_on_read(
+    server, jane
+):
+    """S7.8.4, S10.8: a purchase linked to a gift already made goes under Gifts and is one
+    entry about its account, by whoever linked it; a later change keeping that purchase asks
+    nothing more of its account (read is enough) and records nothing more."""
+    from sqlalchemy import func, select
+
+    from moolakata.store.entities.core import Activity
+
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    john_id = make_user(server, "john", sex="male").id
+    john = sign_in(server, "john")
+    card = new_account(jane, name="Card", type="credit-card")
+    t = add(jane, card["id"], "-35.00", "2026-10-09", payee="Michaels")
+    assert share(jane, "account", card["id"], users={john_id: "write"}).status_code == 200
+    ann = person(john, name="Ann Roe")
+    g = gift(john, people=[ann["id"]], description="Paints")
+    g = saved(change(john, "Gift", g, transactionId=t["id"]))
+    assert g["paid"]["transactionId"] == t["id"]
+    items = jane.get("/ui/api/transactions", params={"account": card["id"]}).json()["items"]
+    cats = {c["id"]: c["name"] for c in jane.get("/ui/api/categories").json()["items"]}
+    assert [cats.get(x["categoryId"]) for x in items if x["id"] == t["id"]] == ["Gifts"]
+    assert share(jane, "account", card["id"], users={john_id: "read"}).status_code == 200
+    g = saved(change(john, "Gift", g, description="Oil paints"))
+    assert (g["description"], g["paid"]["transactionId"]) == ("Oil paints", t["id"])
+    with server.db.read(unscoped="test: the entries a link made") as s:
+        linked = func.lower(Activity.kind).contains("purchase-linked")
+        rows = s.scalars(select(Activity).where(linked)).all()
+        got = [(a.kind, a.actorId, a.subjectKind, a.subjectId, a.ownerId) for a in rows]
+    assert got == [("gift.purchase-linked", john_id, "account", card["id"], jane_id)]
