@@ -393,3 +393,44 @@ Doubts:
   tries on a scratch copy of the package (PYTHONPATH, `web/VERSION`, `docs` and `web/ui`
   linked; the unchanged copy passed first and the import came from the copy), deleted after:
   26 killed, the 7 queued survived.
+
+## Batch 42
+
+Files: `web/server/tests/test_receipts_ui.py` (three tests added).
+
+Counts (35): killed 34, standing 0, queued 1, bug 0, still left 0.
+
+Killed: `x__link_create__mutmut_27` (the link names John, who attached it: `linkedById`, a
+who-column, notes item 13a); `_39`, `_40`, `_48`–`_51`, `_55`–`_61` (S10.8: John attaching his
+receipt to a transaction of Jane's account, shared with him to write, puts "John attached a
+receipt to a transaction in Checking" in both their Activity, kind `receipt.attached`, about the
+account; once Jane deletes the account, the entry is still hers, which only its owner gives: she
+no longer reads the account); `_64`, `_68`–`_78` (one save attaching two receipts tells the
+saver's screens of each, `receipt` with its id, to the saver alone); `_8`, `_9`, `_16`, `_17`
+(a link of kind item naming a transaction's id: 422 at `itemId`, `id-invalid`, "Not an id of
+Item."); `x__link_update__mutmut_2`, `_8`–`_10` (a link changed: 422, no field,
+`link-unchanged`, "A link is made or taken away, never changed.").
+
+Queued:
+
+- `moolakata.ui.receipts.x__disposition__mutmut_3`: equivalent: `filename*=utf-8''` for
+  `UTF-8''`: an RFC 8187 charset name is read without regard to case, so no browser names
+  the file differently.
+
+Proof: `donclaudio777/MoolaKata:47131880081` (the coordinator's instruction, in place of
+EpiphanySoft), run success: killed 34, survived 1 (the one queued).
+
+Doubts:
+
+- The owner's kills (`_51`, `_57`) rest on Activity keeping an entry for the account's owner
+  after the account is deleted: while it is there she reads it, and the view's subject arm
+  shows her the entry anyway. S10.8 names the owner among the people concerned; if the owner
+  means an entry about a deleted account to go with it, those two become `equivalent:`.
+- The `link-unchanged` message is one no screen sends for (the dialog only makes and takes
+  links away); pinned as a refusal's words per the brief's hint.
+- Stand-in: the live stream's `publish` recorded (`monkeypatch`, as `test_categories.py`
+  does), the save's own `saved` event left out of the assertion as the save's rule. Otherwise
+  real users, an account, a share, transactions, uploads, links and the account's delete
+  through the routes. Local tries on a scratch copy of the package (PYTHONPATH, `web/VERSION`,
+  `docs` and `web/ui` linked; the unchanged copy passed first and the import came from the
+  copy), deleted after: 34 killed, the queued one survived.
