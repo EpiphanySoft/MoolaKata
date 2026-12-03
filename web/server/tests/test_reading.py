@@ -39,19 +39,22 @@ def test_total(lines, total):
 
 
 @pytest.mark.parametrize(
-    ("line", "day"),
+    ("line", "day", "confidence"),
     [
-        ("10/09/2026", dt.date(2026, 10, 9)),
-        ("2026-10-09", dt.date(2026, 10, 9)),
-        ("09 OCT 26", dt.date(2026, 10, 9)),
-        ("Oct 9, 2026", dt.date(2026, 10, 9)),
-        ("OCT 9,2026", dt.date(2026, 10, 9)),
-        ("DATE: 10-09-26 14:02", dt.date(2026, 10, 9)),
-        ("09/25/202614:32", dt.date(2026, 9, 25)),  # the time run into the date
+        ("10/09/2026", dt.date(2026, 10, 9), 90),
+        ("2026-10-09", dt.date(2026, 10, 9), 90),
+        ("09 OCT 26", dt.date(2026, 10, 9), 90),  # a month named, its year in two digits
+        ("Oct 9, 2026", dt.date(2026, 10, 9), 90),
+        ("OCT 9,2026", dt.date(2026, 10, 9), 90),
+        ("DATE: 10-09-26 14:02", dt.date(2026, 10, 9), 75),  # all numbers, two for the year
+        ("09/25/202614:32", dt.date(2026, 9, 25), 90),  # the time run into the date
     ],
 )
-def test_date_formats(line, day):
-    assert fields([line]).date.value == day
+def test_date_formats_and_how_sure_each_is(line, day, confidence):
+    """A date with its month named or its year in four digits is surer than one all in
+    numbers with a two-digit year, which could be read another way."""
+    got = fields([line]).date
+    assert (got.value, got.confidence) == (day, confidence)
 
 
 @pytest.mark.parametrize(
@@ -60,11 +63,23 @@ def test_date_formats(line, day):
         (["TOTAL", "THANK YOU", "LATTE 5.75"], "5.75", 55),  # a label with no amount near it
         (["TOTAL", "THANK YOU"], None, None),
         (["TOTAL:", "$19.92"], "19.92", 92),  # its amount on the next line
+        (["LATTE 5.75", "TOTAL"], "5.75", 55),  # a label on the last line, nothing after it
     ],
 )
 def test_a_total_label_with_no_amount_falls_back_to_the_largest(lines, total, confidence):
     got = fields(lines).total
     assert (got and (str(got.value), got.confidence)) == (total and (total, confidence))
+
+
+def test_an_amount_the_recognizer_split_is_joined_and_the_rest_of_the_line_kept():
+    """S9.8.2.4: `14 2.18` is 142.18."""
+    assert parser.join_split_amounts("TOTAL 14 2.18") == "TOTAL 142.18"
+    assert parser.join_split_amounts("LATTE 5.75") == "LATTE 5.75"
+
+
+def test_a_line_naming_a_total_or_pre_tax_is_never_the_tax_whatever_its_case():
+    f = fields(["TOTAL INCL TAX 19.92", "PRE-TAX 18.40", "Sales Tax 1.52"])
+    assert (f.tax.value, f.tax.confidence) == (Decimal("1.52"), 85)
 
 
 def test_a_tax_line_with_no_amount_is_passed_over():
@@ -84,6 +99,33 @@ def test_a_tax_line_with_no_amount_is_passed_over():
 def test_a_date_that_cant_be_is_passed_over(line):
     assert fields([line]).date is None
     assert fields([line, "10/09/2026"]).date.value == dt.date(2026, 10, 9), "the next one"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "12 FOO 26 09 OCT 26",  # no month by that name
+        "02/30/2026 10/09/2026",  # no such day
+        "12/31/2026 10/09/2026",  # in the future
+        "01/05/2022 10/09/2026",  # over three years before today
+    ],
+)
+def test_a_date_passed_over_leaves_the_next_one_on_its_line(line):
+    """Each date a line holds is tried in turn, the second in the same format as the first."""
+    assert fields([line]).date.value == dt.date(2026, 10, 9)
+
+
+def test_a_date_of_today_or_of_the_accounts_opening_is_read():
+    """S9.8.2.5.2: not in the future and not before the account's opening, so either day
+    itself is read."""
+    assert fields(["10/13/2026"]).date.value == TODAY
+    opened = dt.date(2026, 10, 1)
+    assert parser.parse(["10/01/2026"], TODAY, not_before=opened).date.value == opened
+
+
+def test_a_date_up_to_3_times_366_days_old_is_read_and_a_day_older_is_not():
+    assert fields(["10/11/2023"]).date.value == dt.date(2023, 10, 11)  # 1,098 days before
+    assert fields(["10/10/2023"]).date is None  # 1,099
 
 
 def test_an_address_line_is_never_the_merchant():
@@ -111,7 +153,8 @@ def test_merchant_card_and_tax():
         ]
     )
     assert f.merchant.value == "Blue Bottle Coffee"
-    assert f.card.value == "1123" and f.tax.value == Decimal("0.52")
+    assert (f.card.value, f.card.confidence) == ("1123", 88)
+    assert (f.tax.value, f.tax.confidence) == (Decimal("0.52"), 85)
     assert fields(["Paid with card ending in 4821"]).card.value == "4821"
 
 
@@ -212,9 +255,24 @@ def test_what_the_reader_cant_open_is_refused_in_words_safe_to_show():
 
 
 def test_a_blank_image_reads_no_lines():
-    """An image with nothing written on it: the engine finds no box, and no line is read."""
+    """An image with nothing written on it: the engine finds no box, and no line is read. The
+    read names its engine (S9.8.5)."""
     r = ocr.read(_png(Image.new("RGB", (120, 160), (255, 255, 255))), "image/png")
-    assert (r.lines, r.method) == ([], "ocr")
+    assert (r.lines, r.method, r.engine) == ([], "ocr", ocr.engine_name())
+
+
+def test_an_image_of_40_million_pixels_is_opened_and_one_more_is_refused():
+    """S9.8.4.3: the cap refuses what is larger than 40 million pixels. Heads with no pixels
+    behind them: one at the cap is opened (and then found broken), never refused for its
+    size."""
+    from test_reader_worker import huge_png
+
+    with pytest.raises(ocr.ReadError) as e:
+        ocr.read(huge_png(8_000, 5_000), "image/png")
+    assert str(e.value) == "the image can't be opened (OSError)"
+    with pytest.warns(Image.DecompressionBombWarning), pytest.raises(ocr.ReadError) as e:
+        ocr.read(huge_png(40_000_001, 1), "image/png")
+    assert str(e.value) == "the image is larger than 40 million pixels"
 
 
 def test_the_engine_switches_onnxruntime_telemetry_off(monkeypatch):
