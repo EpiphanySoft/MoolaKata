@@ -192,7 +192,8 @@ two gifts and one of the year before to one, a fund contribution naming it, none
 plan), `test_an_organisation_of_a_plan_shared_to_read_is_not_changed_even_read_as_the_server`
 (direct `_writable_org` in an unscoped session, at read and at write). Nothing stubbed.
 
-Counts (40): killed 31, standing 0, queued 9, bug 0, still left 0.
+Counts (40): killed 29, standing 0, queued 11, bug 0, still left 0 (corrected in batch 37: see the
+follow-up below).
 
 `_writable_org_5` (the `writable` permission) is the access check that restates the session's
 scoping, tested in an unscoped session: killed.
@@ -208,6 +209,8 @@ Queued:
 - `moolakata.ui.giving.x__orgs_view__mutmut_13`: remove: `giving.givers` never reads its session `s`.
 - `moolakata.ui.giving.x__writable_org__mutmut_6`: equivalent: without its name `access.need` says the entity's own, "organisation", the same words.
 - `moolakata.ui.giving.x__writable_org__mutmut_12`: equivalent: the same.
+- `moolakata.ui.giving.x__given_to__mutmut_11`: shape: the owner decided (Dec 3) a fund contribution names no organisation, refused at create and change; then `g.kind != "daf-contribution"` in `_given_to` restates it.
+- `moolakata.ui.giving.x__given_to__mutmut_12`: shape: the same.
 
 Also for the owner (coordinator's note 3), killed by a direct test of the rule:
 
@@ -232,3 +235,59 @@ Doubts:
 - `_orgs_view_41` (sorting by `.upper()`) is killed only by a name with a character between `Z`
   and `a` (a bracket); the test states "a bracket sorts before the letters", the order `.lower()`
   gives.
+
+Follow-up (batch 37, Dec 3): the owner decided a fund contribution may not name an organisation
+(refused at create and change). `_given_to_11` and `_12` move from killed to queued `shape:`
+(above). `test_organisations_are_listed_by_name_case_aside_each_as_saved_with_this_years_giving`
+pins much else (the order, every field, a gift of the year before), so it stays, without its
+fund contribution naming the Zoo and the docstring's clause about it; `_given_to_10` (`==`) is
+still killed by it (no gift to an organisation would count). Tried on a scratch copy: `_10`
+killed, `_11` and `_12` survived. The proof's 31 killed are now 29 killed and 2 queued.
+
+## Batch 37
+
+Files: `web/server/tests/test_giving_edges.py`: batch 36's follow-up (above); imports
+`Transaction`; a new section "A donation as listed, and what recording one makes (S7.9.1, S7.9.3,
+S7.9.4)": `test_a_donation_is_listed_as_saved_and_counted_as_the_plan_counts` (a plan counting a
+fund when it grants; goods with a description and notes, shares from a lot, a contribution, a
+grant, and a Giving transaction alone, whose access is its transaction's and has no id or
+version), `test_recording_a_transaction_as_cash_files_it_under_giving_unless_it_is_split` (a
+split one keeps its parts; an uncategorised one beside it, and one whose parts were all taken
+out, are filed under Giving),
+`test_what_a_donation_pays_is_made_by_its_recorder_and_paid_to_whom_it_was_given` (John writes
+Jane's plan: a cash gift, a contribution and a grant; each transaction's payee, and
+`createdById` read from the rows, as other tests read it),
+`test_a_donation_into_anothers_plan_draws_only_on_the_owners_accounts_the_writer_changes` (his
+own account, one of hers he can't see, one that isn't there: the same field, code and words),
+`test_ones_own_donation_draws_only_on_an_account_one_may_change` (an account shared to her at
+Read: 403, share-read-only, its words). Nothing stubbed.
+
+Counts (30): killed 27, standing 1, queued 2, bug 0, still left 0.
+
+Standing:
+
+- `moolakata.ui.giving.x__split__mutmut_5`: standing: filter: `Split.deleted == false()`; `_split` runs only in the save's session (`db.tx(user=...)`), where Split's access view (child of its transaction) hides a deleted part; tried with a transaction whose parts were all deleted, it survives.
+
+Queued:
+
+- `moolakata.ui.giving.x_donations_view__mutmut_11`: remove: `giving.givers` never reads its session `s` (as batch 36's `_orgs_view_13`).
+- `moolakata.ui.giving.x__giving_category__mutmut_9`: remove: `if cat` is never false: the shipped Giving category is added at every start (`ensure_categories`), and the query has no deleted filter, so even one an admin deleted is found.
+
+Also for the owner: `_txn_8` and `_15` (`createdById`) are killed by reading the rows; nothing in
+the app reads a transaction's `createdById` today.
+
+Tried each change before the proof against `test_giving_edges.py` and `test_giving.py`, on a
+copy of `src/` in the scratchpad (the unchanged copy passing first): the 27 killed, the 3 others
+survived. Copy deleted.
+
+Proof: `MojoKata/MoolaKata:47116585625` (pushed there as `h1-29-lane-9`, also to EpiphanySoft):
+killed 27, survived 3 (the standing one and the 2 queued). About 47 minutes.
+
+Doubts:
+
+- `_giving_category` finds the shipped Giving category even once an admin has deleted it (no
+  `deleted` filter; categories are everyone's, so no access view hides it), so a recorded
+  transaction would be filed under a deleted category. No survivor shows it wrong; for the
+  owner to weigh (a deleted shipped category may be impossible in practice: deleting one in use
+  is refused).
+- The listing test's `quantity` is "2.0" as the API answers it for shares (as the holdings do).
