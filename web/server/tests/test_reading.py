@@ -242,17 +242,65 @@ def test_the_engine_loads_the_checked_models_from_their_paths_on_2_threads(monke
 
 
 def test_an_image_is_read_grey_its_long_side_drawn_down_to_2000_never_up():
-    """S9.8.2: greyscale, and a long side past 2,000 pixels drawn down to it with Lanczos, the
-    other side in proportion; a smaller image is read at its own size."""
-    wide = Image.new("RGB", (4000, 1000), (200, 30, 30))
-    for x in range(0, 4000, 6):  # stripes, which each way of resampling draws differently
-        wide.paste((20, 20, 20), (x, 0, x + 3, 1000))
-    got = ocr._prepare(wide)
-    assert (got.mode, got.size) == ("L", (2000, 500))
-    want = wide.convert("L").resize((2000, 500), Image.Resampling.LANCZOS)
-    assert got.tobytes() == want.tobytes()
+    """S9.8.2: greyscale, and a long side past 2,000 pixels drawn down to it, the other side in
+    proportion; a smaller image is read at its own size. One colour throughout, so the picture
+    drawn down is that colour's grey whichever way it is resampled (no rule names a filter)."""
+    red = (200, 30, 30)
+    grey = Image.new("RGB", (1, 1), red).convert("L").getpixel((0, 0))
+    got = ocr._prepare(Image.new("RGB", (4000, 1000), red))
+    assert (got.mode, got.size, got.getextrema()) == ("L", (2000, 500), (grey, grey))
     for size in ((2000, 1200), (1000, 1500)):
-        assert ocr._prepare(Image.new("RGB", size, (200, 30, 30))).size == size
+        assert ocr._prepare(Image.new("RGB", size, red)).size == size
+
+
+def _word(x: int, top: int, bottom: int) -> list[list[int]]:
+    """A word's box as the engine gives it: four corners, from its top left, clockwise."""
+    return [[x, top], [x + 60, top], [x + 60, bottom], [x, bottom]]
+
+
+@pytest.mark.parametrize(
+    ("words", "lines"),
+    [
+        (
+            # The engine's own order is not the reading order; a line's words sit a little
+            # higher or lower than each other, the left one here the lower.
+            [
+                ("TOTAL", _word(10, 100, 120)),
+                ("KROGER", _word(10, 20, 60)),
+                ("12.34", _word(200, 95, 115)),
+                ("#0421", _word(150, 22, 56)),
+            ],
+            ["KROGER #0421", "TOTAL 12.34"],
+        ),
+        (
+            # Middles at 110, 120 and 121, each word 20 high: the second, half that from the
+            # line's first, is on its line; the third, a pixel further, starts the next.
+            [
+                ("ON", _word(10, 100, 120)),
+                ("EDGE", _word(100, 110, 130)),
+                ("BELOW", _word(200, 111, 131)),
+            ],
+            ["ON EDGE", "BELOW"],
+        ),
+    ],
+    ids=["two lines", "half a line's height"],
+)
+def test_words_whose_middles_are_within_half_a_lines_height_make_a_line_read_left_to_right(
+    words, lines
+):
+    """S9.8.2: words into lines, top to bottom: a word whose middle is within half the height
+    of the taller of it and its line's first word is on that line; a line's words are read
+    left to right and joined by a space."""
+    assert ocr.in_order([b for _, b in words], [t for t, _ in words]) == lines
+
+
+def test_images_are_read_in_turn_one_with_nothing_on_it_passed_over():
+    """Each image's lines follow the one before's; a blank one adds none and ends nothing."""
+    blank = Image.new("RGB", (200, 100), "white")
+    assert ocr._ocr([blank, draw(["TOTAL 12.34"]), draw(["VISA 1123"])]) == [
+        "TOTAL 12.34",
+        "VISA 1123",
+    ]
 
 
 def _png(img: Image.Image) -> bytes:
@@ -427,6 +475,53 @@ def test_the_total_is_checked_against_the_scan_of_its_page(ocr_calls):
     ocr_calls.clear()
     assert ocr.read(pdf(LETTER), "application/pdf", check=True).check is None
     assert ocr_calls == []
+
+
+# Exactly 20 characters, and 19: a text layer's least (S9.8.2.1).
+TWENTY, NINETEEN = "AMOUNT DUE $1,153.58", "AMOUNT DUE 1,153.58"
+
+
+def test_a_text_layer_of_20_characters_is_read_and_one_of_19_is_not(ocr_calls):
+    """S9.8.2.1, S1.3.3.6: a page with at least 20 characters in its text layer is read from
+    it, with no OCR; fewer, it is read by OCR, and a PDF with no such page has no text layer.
+    The text is drawn invisible, so OCR finds nothing on the page."""
+    assert ocr.text_layer(text_pdf([TWENTY])) == [TWENTY]
+    assert ocr.text_layer(text_pdf([NINETEEN])) is None
+    r = ocr.read(pdf({"text": [TWENTY], "hidden": True}), "application/pdf")
+    assert (r.lines, r.method, ocr_calls) == ([TWENTY], "text", [])
+    r = ocr.read(pdf({"text": [NINETEEN], "hidden": True}), "application/pdf")
+    assert (r.lines, r.method, ocr_calls) == ([], "ocr", [1])
+
+
+def test_the_scanned_page_cap_counts_each_page_read_by_ocr_and_names_the_engine(ocr_calls):
+    """S9.8.2.2: of three scanned pages and a cap of 2, the first two are read; a PDF read by
+    OCR alone names the engine that read it."""
+    r = ocr.read(pdf({}, {}, {}), "application/pdf", 2)
+    assert (r.lines, r.method, r.engine, len(ocr_calls)) == ([], "ocr", ocr.engine_name(), 2)
+
+
+def test_the_total_is_checked_on_the_page_whose_own_total_it_is(ocr_calls):
+    """S9.8.2.1.1: an earlier page naming the same amount, not as its total, is not the one
+    read by OCR again. The earlier page's text is drawn invisible: read by OCR, it gives
+    nothing."""
+    summary = {"text": ["Previous 153.58", "Payments 900.00"], "hidden": True}
+    r = ocr.read(
+        pdf(summary, {**INVOICE, "scan": INVOICE["text"], "hidden": True}),
+        "application/pdf",
+        check=True,
+    )
+    assert r.check == {"text": "153.58", "scan": "153.58", "agrees": True}
+
+
+def test_a_total_whose_amount_starts_the_next_page_is_checked_on_that_page(ocr_calls):
+    """S9.8.2.1.1: no page's own total is the one read, so the page with its amount is read by
+    OCR; drawn invisible, that finds no total there. The total is still checked when another
+    page was read by OCR (the method both)."""
+    label = {"text": ["THE CORNER STORE", "TOTAL"], "hidden": True}
+    amount = {"text": ["153.58", "Points 900.00"], "hidden": True}
+    r = ocr.read(pdf(label, amount, {}), "application/pdf", check=True)
+    assert r.method == "both" and len(ocr_calls) == 2, "the blank page, then the amount's"
+    assert r.check == {"text": "153.58", "scan": None, "agrees": False}
 
 
 class _Process:
@@ -1008,6 +1103,26 @@ def test_a_pdf_page_is_drawn_within_the_pixel_cap():
 
     page = ocr._rendered(Page())
     assert (14400 * page.scale) ** 2 <= ocr.MAX_PIXELS * 1.0001
+
+
+@pytest.mark.parametrize(
+    ("points", "pixels"),
+    [((612, 792), (2550, 3300)), ((2000, 2000), (6325, 6325))],
+    ids=["a letter page, at 300 DPI", "a page past the cap, drawn at it"],
+)
+def test_a_pdf_page_is_drawn_at_300_dpi_or_down_to_the_pixel_cap(points, pixels):
+    """S9.8.2, S9.8.4.3: a page is drawn at 300 DPI (a point is 1/72 inch); one that would pass
+    40 million pixels is drawn at 40 million instead (2000 points square: 6,325 pixels a
+    side). pdfium rounds a part pixel up, so a side may be one more."""
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument.new()
+    try:
+        doc.new_page(*points)
+        drawn = ocr._rendered(doc[0]).size
+    finally:
+        doc.close()
+    assert all(0 <= got - want <= 1 for got, want in zip(drawn, pixels, strict=True)), drawn
 
 
 def test_an_upload_is_held_in_memory(bare_client):
