@@ -613,6 +613,124 @@ def test_a_statement_of_several_accounts_saved_with_parts_left_out(server, jane)
         assert s.query(Receipt).count() == 1, "kept once, by the save that kept a part"
 
 
+def test_a_statements_part_is_refused_as_it_is_decided_without_an_account_it_may_write(server):
+    """S1.3.3.5, S9.6: a part of a statement of several accounts is checked as it is decided:
+    refused at its account when none is chosen, or when the person only reads the one chosen;
+    a part refused is not taken as decided."""
+    from test_statements import _shared
+
+    _, jane, savings, _ = _shared(server, allow="read", owner="john", sharer="jane",
+                                  name="Savings", type="savings", institution="UMB Bank",
+                                  mask="9030")  # fmt: skip
+    checking = new_account(jane, name="Free Checking", institution="UMB Bank", mask="4821")
+    review = _import(jane, checking["id"], text_pdf(COMBINED.splitlines()))["result"]
+    part = review["parts"][1]
+    url = f"/ui/api/imports/{review['uploadId']}/statement"
+    r = jane.post(url, json=_body(part, part=1))
+    assert _refused(r) == (422, "accountId", "account-missing", "The account this part goes to.")
+    r = jane.post(url, json=_body(part, part=1, accountId=savings["id"]))
+    assert _refused(r) == (
+        403,
+        None,
+        "share-read-only",
+        "You can read this account but not change it.",
+    )
+    assert imports._held[review["uploadId"]].decisions == {}
+
+
+def test_a_statements_parts_are_saved_with_the_last_counting_each_line_already_there_once(
+    server, jane, monkeypatch
+):
+    """S1.3.3.5, S1.3.3.3, S13.8.7: a part decided answers with the parts still to decide;
+    the last decided saves every part to its account, a line already in the account counting
+    towards the part's closing balance though the person unticked it, never added again (both
+    as each part is decided and as all are saved). The answer names each part's account, what
+    it added and left out, the parts left out, the receipt and the account the statement was
+    uploaded to; the upload is let go and the person's live stream told of each account
+    filled."""
+    from sqlalchemy import select
+    from test_accounts import add
+
+    from moolakata.store.entities.accounts import Transaction
+
+    checking = new_account(jane, name="Free Checking", institution="UMB Bank", mask="4821")
+    savings = new_account(jane, name="Savings", type="savings", institution="UMB Bank", mask="1111")
+    me = checking["ownerId"]
+    add(jane, checking["id"], "2000.00", day="2026-09-15")
+    review = _import(jane, checking["id"], text_pdf(COMBINED.splitlines()))["result"]
+    parts = review["parts"]
+    told = []
+    monkeypatch.setattr(server.events, "publish", lambda *a, **kw: told.append((a, kw)))
+    url = f"/ui/api/imports/{review['uploadId']}/statement"
+    first = _body(parts[0], part=0, accountId=checking["id"])
+    assert (first["rows"][0]["date"], first["rows"][0]["amount"]) == ("2026-09-15", "2000.00")
+    first["rows"][0]["include"] = False
+    r = jane.post(url, json=first)
+    assert r.status_code == 200, r.text
+    decided = r.json()
+    assert decided["result"] == {"part": 0, "remaining": [1]}
+    r = jane.post(url, json=_body(parts[1], part=1, accountId=savings["id"]))
+    assert r.status_code == 200, r.text
+    job = r.json()
+    receipt = job["result"]["receiptId"]
+    assert receipt and job["result"] == {
+        "parts": [
+            {"part": 0, "accountId": checking["id"], "added": 1, "leftOut": []},
+            {"part": 1, "accountId": savings["id"], "added": 2, "leftOut": []},
+        ],
+        "leftOut": [],
+        "receiptId": receipt,
+        "accountId": checking["id"],
+    }
+    assert review["uploadId"] not in imports._held
+    assert told == [
+        (("job", {"id": decided["id"], "state": "done"}), {"users": [me]}),
+        (("job", {"id": job["id"], "state": "done"}), {"users": [me]}),
+        (("import", {"accountId": checking["id"]}), {"users": [me]}),
+        (("import", {"accountId": savings["id"]}), {"users": [me]}),
+    ]
+    with server.db.read(unscoped="test") as s:
+        there = s.scalars(
+            select(Transaction)
+            .where(Transaction.accountId == checking["id"])
+            .order_by(Transaction.date)
+        ).all()
+    assert [(str(x.date), str(x.amount)) for x in there] == [
+        ("2026-09-15", "2000.00"),
+        ("2026-09-20", "-1500.00"),
+    ]
+
+
+def test_a_statement_whose_upload_is_let_go_as_its_parts_are_saved_is_still_saved(server, jane):
+    """S1.3.3.5, S13.8.1: an upload let go elsewhere (another tab's Cancel) while its parts are
+    being saved is gone already when the save lets go of it; the save still answers, done."""
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    from moolakata.store.entities.accounts import Import
+
+    checking = new_account(jane, name="Free Checking", institution="UMB Bank", mask="4821")
+    review = _import(jane, checking["id"], text_pdf(COMBINED.splitlines()))["result"]
+    held = review["uploadId"]
+    url = f"/ui/api/imports/{held}/statement"
+    r = jane.post(url, json=_body(review["parts"][1], part=1, leftOut=True))
+    assert r.status_code == 200, r.text
+
+    def let_go(s, *_):
+        # The person's Cancel elsewhere, landing as the import is written.
+        if any(isinstance(x, Import) for x in s.new):
+            assert jane.delete(f"/ui/api/imports/{held}").status_code == 200
+
+    event.listen(Session, "before_flush", let_go)
+    try:
+        r = jane.post(url, json=_body(review["parts"][0], part=0, accountId=checking["id"]))
+    finally:
+        event.remove(Session, "before_flush", let_go)
+    assert r.status_code == 200, r.text
+    assert (r.json()["state"], r.json()["result"]["parts"][0]["added"]) == ("done", 2)
+    assert held not in imports._held
+
+
 def test_a_statement_kept_with_reading_off_is_kept_unread(server, jane, admin_client):
     """S1.3.3.6: with statement reading off, a statement is still kept, by its name alone."""
     from edits import save_settings
