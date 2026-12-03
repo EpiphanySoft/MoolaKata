@@ -659,7 +659,7 @@ Doubts:
 
 Files: `web/server/tests/test_importers.py` (helpers `_seclist`, a broker's OFX file of the securities given, `_secinfo` and `_optinfo`; tests `test_an_ofx_brokers_securities_are_read_whole_by_their_kind_id_name_and_ticker` (a stock with a padded lower-case ticker, a stock with an ISIN id, no ticker and "Money Market" in its name, a money market fund named in capitals, a plain fund, a bond, an other; each `Security` whole), `test_an_ofx_option_is_named_by_its_occ_ticker_its_name_or_its_terms_in_that_order` (an OCC ticker with no underlying, an OCC dated name with no underlying, a put by its terms, terms on an underlying without a ticker, a strike of 0), `test_an_ofx_contract_of_0_shares_gives_no_shares_a_contract`, `test_an_ofx_brokers_period_balance_and_positions_are_on_the_days_written` (evening DTASOF, DTSTART and DTEND beyond the rows, a position priced the day before, a second position; `Position`s whole)). No stubs.
 
-Counts (39): killed 29, standing 0, queued 10, bug 0, still left 0.
+Counts (39): killed 28, standing 0, queued 10, bug 1, still left 0 (`_55` moved from killed to bug: see Batch 28 follow-up).
 
 Queued (moolakata/importers/ofx.py):
 
@@ -676,3 +676,33 @@ Doubts:
 - `x__securities__mutmut_55` is killed by pinning a SHPERCTRCT of 0 as no multiplier (the contract then takes 100, `ledger.py`'s `sec.multiplier or 100`), as the code has it. R3.11's spirit may rather refuse the file (a 0 read as the default), which would make this a `bug:`; the mutant's 0 is refused by the reader's pipe check (`a count`), so the code and the mutant differ only in that. A negative SHPERCTRCT already reaches the pipe and is refused there.
 - Reached by nothing, not survivors of this batch (`remove:` candidates for the area PR): `_occ_of`'s `s.opttype not in ("CALL", "PUT")` and `not s.dtexpire` (ofxtools requires OPTTYPE, one of the two, and DTEXPIRE), and line 166's `info.secname and` (SECNAME required).
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly the 10 queued survived, the rest killed.
+
+## Batch 28 follow-up
+
+Per the coordinator, batch 28's doubt 1 is decided as a bug (R3.11: a 0 is refused, never read as a default), issue [#736](https://github.com/MojoKata/MoolaKata/issues/736):
+
+- `x__securities__mutmut_55` (line 175): bug: an option whose SHPERCTRCT is 0 is read with no multiplier, so the ledger gives its contract 100 shares (`sec.multiplier or 100`); right: the file is refused, naming the security (#736). Test: `test_an_ofx_contract_of_0_shares_is_refused_naming_its_security` (batch 28's `test_an_ofx_contract_of_0_shares_gives_no_shares_a_contract`, turned to `xfail(strict=True, reason="mutation bug: ... (#736)")`), failing today on no refusal; the mutant (0 kept, refused only at the pipe's count check) fails it too, so it survives until the fix. Batch 28's counts: killed 28, bug 1.
+
+Batch 28's doubt 2, reached by nothing (not survivors of batch 28; for the area PR):
+
+- `_occ_of` (line 189): remove: `s.opttype not in ("CALL", "PUT")`; ofxtools requires OPTINFO's OPTTYPE and refuses any value but CALL or PUT.
+- `_occ_of` (line 189): remove: `not s.dtexpire`; ofxtools requires OPTINFO's DTEXPIRE.
+- `_securities` (line 166): remove: `info.secname and`; ofxtools requires SECINFO's SECNAME.
+
+## Batch 29
+
+Files: `web/server/tests/test_importers.py` (tests `test_a_reinvestments_income_row_is_its_dividend_on_its_day_security_and_memo` (a DIV and an INTEREST reinvestment with memos, on two days; rows whole), `test_a_parsed_files_every_field_crosses_the_pipe_as_it_was` (every field of a `ParsedFile` set, the account number and kind included; `from_json(to_json(p)) == p`), `test_a_field_exactly_at_its_bound_crosses_the_pipe` (a kind of 30, a memo of 500, an amount of 40 characters, a multiplier of 1 and of 10,000); `test_an_option_is_named_by_its_occ_ticker_however_written` gains `02/29/00` (2000, a leap year), `01/21/2000`, and `01/21/0000` (no year 0, so none); the refusals' table gains a memo of 501; and the Batch 28 follow-up's xfail test). No stubs.
+
+Counts (26): killed 25, standing 0, queued 1, bug 0, still left 0.
+
+Queued (moolakata/importers/parsed.py):
+
+- `x_occ_symbol__mutmut_6` (line 26): equivalent: `text or "XXXX"`; a missing text reads `XXXX`, which none of the three forms matches (no digits, no space, no `-`), so it is no option as `""` is.
+
+Proof: `EpiphanySoft/MoolaKata:47035676802`, killed 25, survived 1 (exactly the 1 queued), in about an hour.
+
+Doubts:
+
+- `occ_symbol`'s `+ 2000` only matters for whether the day exists: the OCC ticker writes the year as two digits, and 2000 is a multiple of 400, so leap years agree; only year 0 tells the forms apart (`00` is 2000, `0000` is none). Pinned as that rule.
+- A reinvestment whose income type is INTEREST or MISC reads as an ordinary dividend (`dividendType or "ordinary"`), pinned as the code has it (S2.5: a reinvestment is a dividend plus a buy). A reinvested interest (a sweep or money market) the broker calls interest may rather be income of kind `interest`; the owner's to weigh, not a survivor.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly `x_occ_symbol__mutmut_6` survived, the rest killed; batch 28's `x__securities__mutmut_55` survives the new xfail test, as a bug's mutant should.
