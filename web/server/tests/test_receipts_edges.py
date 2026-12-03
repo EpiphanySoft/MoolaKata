@@ -289,7 +289,7 @@ def test_a_recorded_file_is_kept_from_the_sweep_until_its_row_is_committed(serve
 
 def test_a_receipt_is_on_only_the_tax_documents_that_name_it(server, jane):
     """S9.3: a tax document holds the receipt it names, and no other: that one can't be
-    deleted and names the document; its neighbour, on nothing, is deleted."""
+    deleted and names the document; its neighbour, on nothing, is deleted, naming who did."""
     from moolakata.ids import new_id
     from moolakata.store.entities.taxes import TaxBook, TaxDocument
 
@@ -303,6 +303,9 @@ def test_a_receipt_is_on_only_the_tax_documents_that_name_it(server, jane):
                           form="1099-INT", receiptId=on))  # fmt: skip
     assert jane.get(f"/ui/api/receipts/{off}").json()["links"] == []
     assert drop(jane, "Rcpt", f"/ui/api/receipts/{off}").status_code == 200
+    with server.db.read(unscoped="test") as s:
+        r = s.get(Receipt, off)
+        assert (r.deleted, r.deletedById) == (True, user_id(server, "jane"))
     labels = [x["label"] for x in jane.get(f"/ui/api/receipts/{on}").json()["links"]]
     assert labels == ["1099-INT in the 2026 tax book"]
     refused(drop(jane, "Rcpt", f"/ui/api/receipts/{on}"), None, "receipt-linked",
@@ -670,3 +673,75 @@ def test_a_receipt_is_kept_on_an_account_or_its_item_only_by_who_changes_the_acc
                 "share-read-only",
                 "You can read this account but not change it.",
             )
+
+
+def keep(c, g, add_, remove_):
+    """A gift with receipts kept with it and taken off, as its draft saves them."""
+    return saved(change(c, "Gift", g, receiptIds={"add": add_, "remove": remove_}))
+
+
+def test_a_receipt_shared_to_read_is_kept_with_none_of_the_readers_gifts_or_donations(server, jane):
+    """S9.6: John reads Jane's receipt and keeps it with no gift or donation of his, refused at
+    the field naming the receipts."""
+    from edits import make
+    from test_gifts import gift, person
+    from test_giving import org
+
+    acct = new_account(jane)
+    t = add(jane, acct["id"], "-42.18", "2026-10-02")
+    rid = upload(jane, png((8, 3, 1))).json()["id"]
+    saved(attach(jane, rid, t["id"]))
+    john = john_reads(server, jane, acct["id"])
+    words = "That receipt is shared with you to read: it can't be attached to anything else."
+    g = gift(john, people=[person(john)["id"]], status="given", cost="40.00")
+    r = change(john, "Gift", g, receiptIds={"add": [rid], "remove": []})
+    refused(r, "receiptIds", "receipt-read-only", words, 403)
+    r = make(john, "Dnatn", date="2026-04-01", kind="cash", amount="50",
+             organisationId=org(john, "Food Bank")["id"], receiptIds=[rid])  # fmt: skip
+    refused(r, "receiptIds", "receipt-read-only", words, 403)
+
+
+def test_a_receipt_taken_off_a_gift_is_that_receipts_link_to_that_gift_alone(server, jane):
+    """S7.8.1, S9.6: a receipt taken off one gift stays on another, and another receipt stays
+    on the first; each gift lists its own; each link names who kept it there and, taken off,
+    who took it."""
+    from test_gifts import gift, person
+
+    lisa = person(jane)["id"]
+    g1, g2 = (gift(jane, people=[lisa], description=d) for d in ("Scarf", "Book"))
+    a, b = (upload(jane, png(c)).json()["id"] for c in ((8, 4, 1), (8, 5, 2)))
+    g1, g2 = keep(jane, g1, [a, b], []), keep(jane, g2, [a, b], [])
+    # Taken off in both orders, so a link found by fewer than all three keys is the wrong one
+    # in one of them, whichever the database lists first.
+    g2 = keep(jane, g2, [], [a])
+    g1 = keep(jane, g1, [], [b])
+    assert [d["id"] for d in g1["documents"]] == [a]
+    assert [d["id"] for d in g2["documents"]] == [b]
+    me = user_id(server, "jane")
+    with server.db.read(unscoped="test") as s:
+        rows = s.query(ReceiptLink).filter(ReceiptLink.receiptId.in_([a, b])).all()
+        assert {(x.receiptId, x.itemId): (x.kind, x.linkedById, x.deletedById) for x in rows} == {
+            (a, g1["id"]): ("gift", me, None),
+            (a, g2["id"]): ("gift", me, me),
+            (b, g1["id"]): ("gift", me, me),
+            (b, g2["id"]): ("gift", me, None),
+        }
+
+
+def test_a_gifts_documents_are_listed_in_the_order_they_were_uploaded(server, jane):
+    """Oldest upload first, whatever order they were kept with the gift in and the rows were
+    written in."""
+    import datetime as dt
+
+    from test_gifts import gift, person
+
+    g = gift(jane, people=[person(jane)["id"]], status="given", cost="40.00")
+    a, b, c = (upload(jane, png(x)).json()["id"] for x in ((8, 6, 1), (8, 6, 2), (8, 6, 3)))
+    for rid in (b, c, a):
+        g = keep(jane, g, [rid], [])
+    day = dt.datetime(2026, 10, 2, 9, tzinfo=dt.UTC)
+    with server.db.tx(unscoped="test") as s:
+        for rid, minutes in ((c, 0), (a, 1), (b, 2)):
+            s.get(Receipt, rid).createdAt = day + dt.timedelta(minutes=minutes)
+    [g] = [x for x in jane.get("/ui/api/gifts").json()["items"] if x["id"] == g["id"]]
+    assert [d["id"] for d in g["documents"]] == [c, a, b]
