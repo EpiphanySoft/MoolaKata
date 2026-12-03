@@ -7,12 +7,15 @@ import datetime as dt
 import pytest
 from conftest import make_user, sign_in
 from edits import change, make, new_id, remove, saved
+from sqlalchemy import select
 from test_people import T0, add, me, relate
 
-from moolakata import clock, people
+from moolakata import clock, people, settings
 from moolakata.errors import Problem
 from moolakata.people import tree
-from moolakata.store.entities.education import Person, Relationship
+from moolakata.store.entities.education import Gift, GiftPerson, GiftPlan, Person, Relationship
+from moolakata.store.entities.links import Link
+from moolakata.store.entities.users import User
 
 
 @pytest.fixture
@@ -107,6 +110,113 @@ def test_a_user_not_offered_is_never_joined(db):
         with pytest.raises(Problem) as e:
             people.join(s, "Usr_nobody", p, object())
     assert (e.value.status, e.value.code) == (409, "cannot-join")
+
+
+def _user(s, name: str, username: str, person_id: str | None = None, remote: bool = True):
+    """A user by this name, of a linked server unless `remote` is false, with a person of
+    its own (no creator, as a linked server's user is given) unless one is named."""
+    link = None
+    if remote:
+        link = Link(id=new_id("Link"), state="active", role="inviter")
+        s.add(link)
+        s.flush()
+    u = User(id=new_id("User"), personId=person_id or people.make(s, name, "male").id,
+             username=username, displayName=name, linkId=link and link.id,
+             remoteId=link and username, alertEmails="none")  # fmt: skip
+    s.add(u)
+    s.flush()
+    return u
+
+
+def test_a_person_is_offered_the_remote_users_of_their_name_whose_own_person_is_bare(
+    server, two, admin_client
+):
+    """S10.10.1: someone who may change a person who isn't a user is offered the linked
+    servers' live users of that name whose person is still their own, added by no one and
+    named by nothing here; never a local user, a removed one, one already joined to another
+    person (seen or not) or one whose person a gift plan names. No one is offered for a
+    person who is a user, nor to someone who can't change the person."""
+    jane, john = two
+    bart = add(jane, "Bart Doe", "male", birthYear=1980)["id"]
+    with server.db.tx(unscoped="test") as s:
+        jane_id, john_id = (
+            s.scalars(select(User.id).where(User.username == n)).one() for n in ("jane", "john")
+        )
+        offered = _user(s, "Bart Doe", "bart1")
+        _user(s, "Bart Doe", "bart2").mark_deleted(None)
+        named = _user(s, "Bart Doe", "bart3")
+        s.add(GiftPlan(id=new_id("GfPln"), ownerId=jane_id, personId=named.personId))
+        for private in (False, True):
+            theirs = people.make(s, "Bart Doe", "male", john_id, 1970 + private)
+            theirs.private = private
+            _user(s, "Bart Doe", f"bart{4 + private}", theirs.id)
+        local = _user(s, "Bart Doe", "bartdoe", remote=False)
+        local_person, offered_id = local.personId, offered.id
+    assert [u["id"] for u in jane.get(f"/ui/api/persons/{bart}").json()["sameAs"]] == [offered_id]
+    assert john.get(f"/ui/api/persons/{bart}").json()["sameAs"] == [], "John can't change Bart"
+    assert admin_client.get(f"/ui/api/persons/{local_person}").json()["sameAs"] == []
+    # Whatever session asks, as the server does: a removed user is never offered.
+    with server.db.tx(unscoped="test") as s:
+        assert [u.id for u in people.may_join(s, jane_id, s.get(Person, bart))] == [offered_id]
+
+
+def test_a_person_is_bare_until_a_live_gift_plan_gift_or_relationship_names_them(server, two):
+    """S10.10.1: a remote user's own person is joined away only while nothing here names it:
+    a gift plan for them, a gift to or from them, or a relationship on either side. A removed
+    one, or one naming someone else, leaves them bare."""
+    with server.db.tx(unscoped="test") as s:
+        jane = s.scalars(select(User).where(User.username == "jane")).one()
+
+        def named_by(kind: str, person_id: str, removed: bool = False) -> None:
+            if kind == "plan":
+                row = GiftPlan(id=new_id("GfPln"), ownerId=jane.id, personId=person_id)
+            elif kind == "gift":
+                gift = Gift(id=new_id("Gift"), ownerId=jane.id, description="Scarf")
+                s.add(gift)
+                s.flush()
+                row = GiftPerson(giftId=gift.id, personId=person_id, createdAt=clock.now())
+            else:
+                # A child runs from the parent, so either side can be the person's.
+                ends = (person_id, people.make(s, "Pat Doe", "female").id)
+                first, second = ends if kind == "first" else ends[::-1]
+                row = Relationship(
+                    id=new_id("Rltn"), person1Id=first, person2Id=second, relation="child"
+                )
+            if removed:
+                row.mark_deleted(jane.id)
+            s.add(row)
+            s.flush()
+
+        kinds = ("plan", "gift", "first", "second")
+        sam, bare = (people.make(s, n, "male").id for n in ("Sam Doe", "Bart Doe"))
+        for kind in kinds:
+            named_by(kind, sam)
+            named_by(kind, bare, removed=True)
+        assert people._bare(s, bare)
+        for kind in kinds:
+            person = people.make(s, "Bart Doe", "male").id
+            named_by(kind, person)
+            assert not people._bare(s, person), kind
+
+
+def test_a_new_user_named_as_a_user_here_is_a_person_of_their_own_added_by_their_inviter(
+    server, two, admin_client
+):
+    """S10.10.1: a new local user becomes a person here of their name only if that person
+    isn't a user; named as a user here, they are a new person, whose creator (S10.10.2) is
+    whoever invited them."""
+    jane, _ = two
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "publicUrl", "https://money.home.lan", None)
+    jane2 = make(admin_client, "User", displayName="Jane", username="jane2",
+                 email="jane2@home.lan", sex="female")  # fmt: skip
+    assert jane2.status_code == 200, jane2.text
+    with server.db.read(unscoped="test") as s:
+        person = s.get(User, jane2.json()["id"]).personId
+    assert person != me(jane)
+    row = admin_client.get(f"/ui/api/persons/{person}").json()
+    admin = admin_client.get("/ui/api/session").json()["user"]["displayName"]
+    assert (row["name"], row["createdBy"]) == ("Jane", admin)
 
 
 def test_asking_to_share_a_person_already_seen_or_not_there(two):
