@@ -7,7 +7,20 @@ from decimal import Decimal
 
 import pytest
 from conftest import make_user, sign_in
-from edits import _save, change, create, giving_plan, make, new_id, plain, remove, saved, share
+from edits import (
+    _save,
+    asked,
+    change,
+    create,
+    edit,
+    giving_plan,
+    make,
+    new_id,
+    plain,
+    remove,
+    saved,
+    share,
+)
 from test_accounts import add, new_account
 from test_giving import T0, _cat, org
 
@@ -934,3 +947,113 @@ def test_ones_own_donation_draws_only_on_an_account_one_may_change(server, jane)
         "share-read-only",
         "You can read this account but not change it.",
     )
+
+
+# ---- Shares given (S7.9.3, S2.2, S2.3) ----
+
+
+def _bought(c, name="Brokerage"):
+    brk = new_account(c, name=name, type="brokerage")
+    buy = add(c, brk["id"], "-1000.00", "2024-01-05", kind="buy", symbol="VTI", quantity="10",
+              price="100")  # fmt: skip
+    (lot,) = c.get(f"/ui/api/accounts/{brk['id']}/holdings").json()["holdings"][0]["lots"]
+    return brk, buy, lot
+
+
+def test_shares_given_are_more_than_none_and_up_to_what_their_lot_still_holds(jane):
+    """S7.9.3, R3.11: the shares given from a lot are more than none, left out or not, and no
+    more than it holds that day: one share, then the nine left, and none once it is given
+    away whole."""
+    food = org(jane, "Food Bank")
+    brk, _, lot = _bought(jane)
+    shares = {"date": "2026-10-01", "kind": "securities", "organisationId": food["id"],
+              "fromAccountId": brk["id"], "lotId": lot["lotId"], "amount": "300"}  # fmt: skip
+    for qty in (None, "0", "10.5"):
+        refused(make(jane, "Dnatn", **shares, quantity=qty), "quantity", "quantity-invalid",
+                "Up to what the lot still holds.")  # fmt: skip
+    for qty in ("1", "9"):
+        assert made(make(jane, "Dnatn", **shares, quantity=qty))["quantity"] == f"{qty}.0"
+    refused(make(jane, "Dnatn", **shares, quantity="1"), "quantity", "quantity-invalid",
+            "Up to what the lot still holds.")  # fmt: skip
+
+
+def test_shares_given_leave_as_shares_out_to_whom_they_were_given_by_the_method_of_their_day(
+    jane,
+):
+    """S7.9.3, S2.3: shares given leave their account as a transfer out of no money, paid to
+    the organisation; the gift keeps the method it was made by, so once its lot is picked
+    away (its buy typed again as fewer shares) it takes its lots first in, whatever the
+    account's method has become."""
+    food = org(jane, "Food Bank")
+    brk, buy, lot = _bought(jane)
+    d = made(make(jane, "Dnatn", date="2026-10-01", kind="securities", organisationId=food["id"],
+                  fromAccountId=brk["id"], lotId=lot["lotId"], quantity="2",
+                  amount="600"))  # fmt: skip
+    out = jane.get(f"/ui/api/transactions/{d['transactionId']}").json()
+    keys = ("kind", "amount", "payee", "symbol", "quantity", "transferId")
+    assert {k: out[k] for k in keys} == {
+        "kind": "transfer-out", "amount": "0.00", "payee": "Food Bank", "symbol": "VTI",
+        "quantity": "-2.0", "transferId": None,
+    }  # fmt: skip
+    saved(edit(jane, "Acct", f"/ui/api/accounts/{brk['id']}", lotMethod="lifo"))
+    r = edit(jane, "Txn", f"/ui/api/transactions/{buy['id']}", quantity="1", amount="-100.00")
+    assert asked(r) == ["picks-dropped"]
+    assert r.json()["asks"][0]["message"] == (
+        "The sale of 2 VTI on Oct 1, 2026 picks lots of this trade: its picks go, and it takes"
+        " its lots first in, first out."
+    )
+
+
+def _basis_missing(c) -> list[tuple]:
+    attention = c.get("/ui/api/dashboard").json()["attention"]
+    return [(a["text"], a["count"]) for a in attention if a["kind"] == "basis-missing"]
+
+
+def test_shares_into_a_fund_arrive_as_shares_in_from_their_account_with_the_lots_basis(jane):
+    """S7.9.3, S2.2: shares put into a donor-advised fund arrive as a transfer in of no money
+    from the account they left, paired with its transfer out, their lot's share of its basis
+    with them; shares from a lot without a basis arrive without one, and each lot without a
+    basis is one the dashboard asks for (S12.11)."""
+    fund = new_account(jane, name="Giving fund", type="daf")
+    brk, _, lot = _bought(jane)
+    d = made(make(jane, "Dnatn", date="2026-10-01", kind="daf-contribution",
+                  dafAccountId=fund["id"], fromAccountId=brk["id"], lotId=lot["lotId"],
+                  quantity="4", amount="1320"))  # fmt: skip
+    out = jane.get(f"/ui/api/transactions/{d['transactionId']}").json()
+    into = jane.get(f"/ui/api/transactions/{out['transferId']}").json()
+    keys = ("accountId", "kind", "amount", "payee", "symbol", "quantity", "costBasis",
+            "transferId")  # fmt: skip
+    assert {k: into[k] for k in keys} == {
+        "accountId": fund["id"], "kind": "transfer-in", "amount": "0.00", "payee": "Brokerage",
+        "symbol": "VTI", "quantity": "4.0", "costBasis": "400.00", "transferId": out["id"],
+    }  # fmt: skip
+    assert _basis_missing(jane) == []
+    # Shares moved in with no basis typed: the lot has none, and the fund's share of it none.
+    other = new_account(jane, name="Old broker", type="brokerage")
+    add(jane, other["id"], "0.00", "2026-02-02", kind="transfer-in", symbol="KO", quantity="5")
+    (bare,) = jane.get(f"/ui/api/accounts/{other['id']}/holdings").json()["holdings"][0]["lots"]
+    d = made(make(jane, "Dnatn", date="2026-10-01", kind="daf-contribution",
+                  dafAccountId=fund["id"], fromAccountId=other["id"], lotId=bare["lotId"],
+                  quantity="2", amount="140"))  # fmt: skip
+    assert (d["basis"], d["amount"]) == (None, "140.00")
+    out = jane.get(f"/ui/api/transactions/{d['transactionId']}").json()
+    assert jane.get(f"/ui/api/transactions/{out['transferId']}").json()["costBasis"] is None
+    assert _basis_missing(jane) == [("2 lots without a cost basis", 2)]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a gift of shares to an organisation takes and keeps a donor-advised"
+    " fund, a field its kind doesn't have (R3.11, GH #755)",
+)
+def test_a_gift_of_shares_to_an_organisation_names_no_fund(jane):
+    """R3.11 (GH #755): a save sending a field its kind doesn't have is refused at that field;
+    shares given to an organisation (S7.9.3) go to it, not into a donor-advised fund."""
+    food = org(jane, "Food Bank")
+    fund = new_account(jane, name="Giving fund", type="daf")
+    brk, _, lot = _bought(jane)
+    r = make(jane, "Dnatn", date="2026-10-01", kind="securities", organisationId=food["id"],
+             dafAccountId=fund["id"], fromAccountId=brk["id"], lotId=lot["lotId"],
+             quantity="2", amount="600")  # fmt: skip
+    assert r.status_code == 422, r.text
+    assert r.json()["errors"][0]["field"] == "dafAccountId"
