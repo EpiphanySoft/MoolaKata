@@ -998,7 +998,8 @@ def statement(server, monkeypatch):
     """A statement's import run here, to its end, as the pool runs it: its job, and what the
     reader's worker was asked (the time it has, the pages it may scan, whose file it is) with
     the job's state and progress as it was asked. The worker still reads it: this only watches
-    its boundary, and, given a `method`, says it read the file that way (a photo's OCR)."""
+    its boundary, and, given a `method`, says it read the file that way (a photo's OCR); given
+    `keep`, it runs as a statement to keep (S1.3.3.6)."""
     from moolakata.receipts import reading
 
     now = {"asked": [], "method": None}
@@ -1014,15 +1015,62 @@ def statement(server, monkeypatch):
 
     monkeypatch.setattr(reading, "Worker", Watched)
 
-    def statement(user_id: str, account_id: str, text: str, method: str | None = None):
+    def statement(
+        user_id: str, account_id: str, text: str, method: str | None = None, keep: bool = False
+    ):
         now["job"], now["asked"], now["method"] = server.jobs.create("import", user_id), [], method
         data = text_pdf(text.splitlines())
-        imports._run_statement(
-            server, now["job"], account_id, user_id, data, "s.pdf", "application/pdf"
-        )
+        if keep:
+            # To keep, as the upload's route runs it with Settings' reading on.
+            imports._run_keep(
+                server, now["job"], account_id, user_id, data, "s.pdf", "application/pdf", True
+            )
+        else:
+            imports._run_statement(
+                server, now["job"], account_id, user_id, data, "s.pdf", "application/pdf"
+            )
         return now["job"], now["asked"]
 
     return statement
+
+
+def test_a_statement_to_keep_is_read_for_its_period_and_kept_as_it_was_read(
+    server, jane, statement
+):
+    """S1.3.3.6: a statement to keep is read in a worker as one to import is, its job running
+    while it is; the job's answer is what the person checks before keeping it: the period and
+    institution read, that it was read, its file's name and the account it goes on. Kept, its
+    receipt holds the text as the reader read it (here a scan's OCR), and its import is listed
+    under the file's name."""
+    from moolakata.receipts import ocr, reading
+
+    a = new_account(jane, institution="UMB Bank")
+    me = a["ownerId"]
+    job, asked = statement(me, a["id"], UMB, method="ocr", keep=True)
+    assert asked == [(reading.STATEMENT_TIME_LIMIT, ocr.STATEMENT_PAGES, me, "running", 0.1)]
+    assert (job.state, job.progress, job.error) == ("done", 1.0, None)
+    found = job.result
+    assert found == {
+        "keep": True,
+        "uploadId": found["uploadId"],
+        "fileName": "s.pdf",
+        "read": True,
+        "periodStart": "2026-09-01",
+        "periodEnd": "2026-09-30",
+        "institution": "UMB Bank, n.a.",
+        "accountId": a["id"],
+    }
+    r = jane.post(
+        f"/ui/api/imports/{found['uploadId']}/keep",
+        json={"periodStart": "2026-09-01", "periodEnd": "2026-09-30"},
+    )
+    assert r.status_code == 200, r.text
+    rc = jane.get(f"/ui/api/receipts/{r.json()['result']['receiptId']}").json()
+    # The reader gives each line with its runs of spaces as one.
+    read = "\n".join(" ".join(x.split()) for x in UMB.splitlines())
+    assert (rc["readStatus"], rc["readMethod"], rc["text"]) == ("read", "ocr", read)
+    listed = jane.get(f"/ui/api/accounts/{a['id']}/imports").json()["items"]
+    assert [(x["format"], x["fileName"]) for x in listed] == [("kept", "s.pdf")]
 
 
 def _held_as(held: imports.Held) -> tuple:
