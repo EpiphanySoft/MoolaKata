@@ -355,6 +355,43 @@ def test_asking_to_share_a_person_already_seen_or_not_there(two):
         problem(john.post(f"/ui/api/persons/{pid}/ask-to-share"), 404, "not-found", "Not found")
 
 
+def test_a_new_person_of_a_name_here_is_added_once_both_birth_years_tell_them_apart(two):
+    """S10.10.3: a name already here is a different person only once both have birth years
+    and they differ, then added as it is; *a different person* without them is refused at the
+    year with what tells them apart."""
+    jane, _ = two
+    add(jane, "Ruth Doe", birthYear=1950)
+    assert add(jane, "ruth doe", birthYear=1960)["birthYear"] == 1960
+    refused(make(jane, "Persn", name="Ruth Doe", sex="female", differentPerson=True),
+            "birthYear", "not-told-apart",
+            "Give both birth years, different ones, to tell them apart.")  # fmt: skip
+
+
+def test_a_person_renamed_to_a_name_here_is_refused_unless_both_birth_years_tell_them_apart(two):
+    """S10.10.3: renaming a person to the name of someone else here is refused at the name,
+    the same as adding them; a birth year differing from theirs tells the two apart."""
+    jane, _ = two
+    add(jane, "Ruth Doe", birthYear=1950)
+    lisa = add(jane, "Lisa Doe")
+    refused(change(jane, "Persn", lisa, name="Ruth Doe"), "name", "person-exists",
+            "Ruth Doe is already here.", 409)  # fmt: skip
+    ruth = saved(change(jane, "Persn", lisa, name="Ruth Doe", birthYear=1960))
+    assert (ruth["id"], ruth["name"], ruth["birthYear"]) == (lisa["id"], "Ruth Doe", 1960)
+
+
+def test_a_removed_person_or_relationship_names_who_removed_it(server, two):
+    """S10.8: what is removed keeps who removed it."""
+    jane, _ = two
+    uid = jane.get("/ui/api/session").json()["user"]["id"]
+    lisa = add(jane, "Lisa Doe")
+    pal = relate(jane, me(jane), add(jane, "Bart Doe", "male")["id"], "friend")
+    assert remove(jane, "Persn", lisa).status_code == 200
+    assert remove(jane, "Rltn", pal).status_code == 200
+    with server.db.read(unscoped="test") as s:
+        gone = [s.get(Person, lisa["id"]), s.get(Relationship, pal["id"])]
+        assert [(x.deleted, x.deletedById) for x in gone] == [(True, uid), (True, uid)]
+
+
 # ---- Relationships (S10.10.4) ----
 
 
@@ -449,6 +486,23 @@ def test_saving_a_relationship_is_in_its_makers_activity(two):
     got = [(x["kind"], x["actorId"], x["text"])
            for x in jane.get("/ui/api/activity").json()["items"]]  # fmt: skip
     assert ("relationship.saved", uid, "Jane saved a relationship") in got
+
+
+def test_a_marriage_changed_is_confirmed_again_and_one_saved_unchanged_stays_confirmed(
+    two, admin_client
+):
+    """S10.10.4: a marriage changed in its people, relation or dates waits again for either
+    spouse, unless whoever changed it confirms a side; an admin's save that changes none of
+    them keeps it confirmed."""
+    jane, john = two
+    wed = relate(jane, me(jane), me(john), "spouse", fromDate="2009-06-14")
+    kept = saved(change(admin_client, "Rltn", wed, fromDate="2009-06-14"))
+    assert (kept["confirmed"], kept["waitingFor"]) == (True, [])
+    moved = saved(change(admin_client, "Rltn", kept, fromDate="2009-06-15"))
+    assert (moved["confirmed"], sorted(w["name"] for w in moved["waitingFor"])) == (
+        False,
+        ["Jane", "John"],
+    )
 
 
 def test_only_a_marriage_is_confirmed_and_by_its_other_spouse(two):

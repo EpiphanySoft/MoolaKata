@@ -7,7 +7,7 @@ import datetime as dt
 
 import pytest
 from conftest import make_user, sign_in
-from edits import change, make, remove, saved, share
+from edits import change, edit, make, remove, saved, share
 from test_accounts import new_account
 from test_positions import trade
 
@@ -142,7 +142,10 @@ def test_only_the_person_their_creator_or_an_admin_changes_them(server, two):
     # A user's own person is theirs; it can't be deleted while they are a user.
     mine = jane.get("/ui/api/profile").json()["personId"]
     r = remove(jane, "Persn", jane.get(f"/ui/api/persons/{mine}").json())
-    assert r.status_code == 422 and r.json()["errors"][0]["code"] == "person-is-user"
+    assert r.status_code == 422
+    assert [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]] == [
+        (None, "person-is-user", "A user's person stays; make the user inactive.")
+    ]
 
 
 def test_relationships_are_added_by_those_in_them_and_kept_sound(server, two):
@@ -325,13 +328,13 @@ def test_a_death_keeps_the_in_laws_and_step_family_a_divorce_ends(db):
         assert "Xma" not in remarried, "a divorce ends the in-laws through it"
 
 
-def test_wash_sales_count_the_spouse_on_the_day_of_the_sale(server, two):
-    jane, john = two
-    a, b = me(jane), me(john)
+def _janes_loss_and_johns_buy(jane, john):
+    """Jane sells at a 500 loss on 2026-06-01 and John buys the same on 2026-06-10: her
+    loss's realized amount (S3.8)."""
     mine = new_account(jane, name="Jane's brokerage", type="brokerage")
     his = new_account(john, name="John's brokerage", type="brokerage")
     trade(jane, mine["id"], "2025-03-01", "buy", "10", "200", "AAPL")
-    trade(jane, mine["id"], "2026-06-01", "sell", "10", "150", "AAPL")  # a 500 loss
+    trade(jane, mine["id"], "2026-06-01", "sell", "10", "150", "AAPL")
     trade(john, his["id"], "2026-06-10", "buy", "10", "155", "AAPL")
 
     def realized():
@@ -339,6 +342,13 @@ def test_wash_sales_count_the_spouse_on_the_day_of_the_sale(server, two):
         return next(r for r in v["closed"] if r["symbol"] == "AAPL")["realized"]
 
     assert realized() == "-500.00", "not married: John's buy is his own"
+    return realized
+
+
+def test_wash_sales_count_the_spouse_on_the_day_of_the_sale(server, two):
+    jane, john = two
+    a, b = me(jane), me(john)
+    realized = _janes_loss_and_johns_buy(jane, john)
     # Jane enters it, so her side confirms it: it counts (S10.10.4).
     made = relate(jane, a, b, "spouse", fromDate="2026-07-01")
     assert made["confirmed"] is True and made["waitingFor"] == []
@@ -395,6 +405,30 @@ def test_a_marriage_changed_to_another_spouse_works_out_the_one_left_outs_wash_s
     assert realized() == ["0.00", "0.00"]
     assert saved(change(jane, "Rltn", wed, person2Id=lisa["id"]))["relation"] == "spouse"
     assert realized() == ["-500.00", "-500.00"], "Jane married Lisa instead"
+
+
+def test_a_relationship_changed_into_a_marriage_works_out_the_spouses_wash_sales(two):
+    """S3.8, S10.10.4: a friend's relationship changed into a marriage makes the two spouses,
+    so their wash sales are worked out again."""
+    jane, john = two
+    realized = _janes_loss_and_johns_buy(jane, john)
+    pal = relate(jane, me(jane), me(john), "friend")
+    assert saved(change(jane, "Rltn", pal, relation="spouse", fromDate="2009-06-14"))["confirmed"]
+    assert realized() == "0.00", "married on the day of the sale"
+
+
+def test_a_spouses_death_recorded_or_taken_back_works_out_the_wash_sales_again(two, admin_client):
+    """S3.8, S10.10.4.2: a death ends a marriage on that day, so a death recorded before the
+    sale leaves the loss standing, and taking it back washes it again."""
+    jane, john = two
+    realized = _janes_loss_and_johns_buy(jane, john)
+    relate(jane, me(jane), me(john), "spouse", fromDate="2009-06-14")
+    assert realized() == "0.00"
+    path = f"/ui/api/persons/{me(john)}"
+    assert saved(edit(admin_client, "Persn", path, diedOn="2026-05-15"))["diedOn"] == "2026-05-15"
+    assert realized() == "-500.00", "widowed before the sale"
+    assert saved(edit(admin_client, "Persn", path, diedOn=None))["diedOn"] is None
+    assert realized() == "0.00", "the death taken back: married on the day of the sale"
 
 
 def test_a_marriage_counts_once_either_spouse_confirms_it(server, two, admin_client):
@@ -495,8 +529,8 @@ def test_a_person_who_is_a_user_is_never_made_private(server, two, admin_client)
     for c, pid in ((admin_client, bob["id"]), (john, me(john))):
         r = change(c, "Persn", c.get(f"/ui/api/persons/{pid}").json(), private=True)
         assert r.status_code == 422, r.text
-        assert [(e["field"], e["code"]) for e in r.json()["errors"]] == [
-            ("private", "person-is-user")
+        assert [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]] == [
+            ("private", "person-is-user", "A user is seen by the whole household.")
         ]
     assert not jane.get(f"/ui/api/persons/{bob['id']}").json()["private"]
 
