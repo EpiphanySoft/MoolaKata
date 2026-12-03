@@ -352,3 +352,22 @@ Doubts:
 - `svc: Services | None = None`: the one caller (the confirm route) always passes services, so the `svc is not None` half of the guard is reached only one way; the default could be removed (not a survivor here: mutmut_48 was killed by the notice test).
 - A user with no address (`old` None) isn't reached through S10.1.1 (every user has an email), so no test states it.
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): all 33 killed by the new tests alone; the scratch copy is deleted.
+
+## Batch 17
+
+Files: `web/server/tests/test_users.py` (a new section at its end, "switching a user off and on, called directly": `test_switching_a_user_off_ends_their_sessions_alone_and_is_the_admins_doing_about_them` (two sessions of the user and one of another made with `sessions.create`: the user's ended and their hashes returned, the other's kept, `active` off, the activity row's every field, nothing mailed) and `test_switching_a_user_on_ends_nothing_mails_them_and_is_the_admins_doing_about_them` (returns `[]`, `active` on and the reactivation request cleared, the activity row's every field, the email's address, subject and every word)), in unscoped sessions as the route runs. Nothing stubbed: `server.services`' mailer writes to the test server's mail folder.
+
+Counts (30): killed 30, standing 0, queued 0, bug 0, still left 0.
+
+Killed by the proof: every survivor of `set_active` (1: nothing ended returns `[]`; 9, 11: the user's own sessions end and are returned; 16-32: the `user.deactivated` row's kind, actor, subject, owner and admins' flag; 38-54: the `user.reactivated` row's; 70: the email's "You can sign in as before.").
+
+Also queued, not counted (killed above, by note 3):
+
+- `moolakata.auth.users.x_set_active__mutmut_1`: shape: the one caller (the user save route) reads the result only for its truth (`if ended:`), so `None` and `[]` act alike there; killed by a direct test of the docstring's rule (returns the ended ones: none when switched on). A result typed and read as the list it is, or a bool, would make the two impossible to confuse.
+
+Proof: MojoKata/MoolaKata:47016112839, success: killed 30, survived 0. Its one mutate job, auth.n-1, about 48 minutes (8:34 to 9:22 PM); the run 7:59 to 9:22 PM, about 30 minutes of it in the plan job.
+
+Doubts:
+
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): all 30 killed by the two new tests alone; the scratch copy is deleted.
+- `test_auth_edges.py::test_reactivation_tells_the_user_by_email` covers reactivation through the route with a partial body check; the new test pins the whole email, so the older one's checks overlap (left as is).
