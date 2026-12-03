@@ -243,7 +243,8 @@ def test_a_joined_remote_users_own_person_is_removed_by_whoever_joined_them(serv
 @pytest.mark.xfail(
     strict=True,
     reason="mutation bug: may_join asks _bare in the caller's session, so a remote user whose "
-    "person a gift plan the caller can't read names is offered, and joining removes that person",
+    "person a gift plan the caller can't read names is offered, and joining removes that person "
+    "(See GH #737)",
 )
 def test_a_remote_user_whose_person_anything_here_names_is_offered_to_no_one(
     server, two, admin_client
@@ -446,6 +447,123 @@ def test_a_user_with_no_person_has_no_spouse_and_files_alone(db):
         assert people.spouse_user_on(s, "Usr_nobody", day) is None
         assert people.spouse_users_ever(s, "Usr_nobody") == set()
         assert people.joint_filers(s, "Usr_nobody", "Usr_noone", 2026) is False
+
+
+# ---- Marriages that count (S10.10.4, S8.14.1) ----
+
+
+def _couple(s, i: int, confirmed: bool = True, **kw) -> tuple[str, str, Relationship]:
+    """Two local users married to each other, the marriage confirmed by one side or not."""
+    a = _user(s, f"Ann {i}", f"ann{i}", remote=False)
+    b = _user(s, f"Bo {i}", f"bo{i}", remote=False)
+    if confirmed:
+        kw["confirmed1At"] = T0
+    return a.id, b.id, _rel(s, a.personId, b.personId, "spouse", **kw)
+
+
+def test_a_spouse_confirms_their_own_side_and_a_relationship_that_isnt_a_marriage_none(db):
+    """S10.10.4: each spouse confirms the side that is theirs, once; whether a side changed
+    is said, and a relationship that isn't a marriage has no sides to confirm."""
+    with db.tx(unscoped="test") as s:
+        a, b, r = _couple(s, 1, confirmed=False)
+        first, second = (a, b) if s.get(User, a).personId == r.person1Id else (b, a)
+        assert people.confirm(s, first, r) is True
+        assert (r.confirmed1At is not None, r.confirmed2At) == (True, None)
+        assert people.confirm(s, first, r) is False, "their side is already confirmed"
+        assert people.confirm(s, second, r) is True
+        assert r.confirmed2At is not None
+        r.relation = "couple"
+        assert people.confirm(s, first, r) is False
+        assert (r.confirmed1At, r.confirmed2At) == (None, None)
+
+
+def test_the_spouse_on_a_day_counts_an_unconfirmed_marriage_only_when_asked_to(db):
+    """S10.10.4: an unconfirmed marriage counts for gifts (Profile's partner) but not where
+    only a confirmed one does; someone unmarried has no spouse, whoever else is married."""
+    day = dt.date(2026, 6, 1)
+    with db.tx(unscoped="test") as s:
+        ids = _people(s, *((n, "female") for n in ("Ann", "Bo", "Cy", "Di", "Eve")))
+        _rel(s, ids["Ann"], ids["Bo"], "spouse", fromDate=dt.date(2010, 1, 1))
+        _rel(s, ids["Cy"], ids["Di"], "spouse", confirmed2At=T0)
+        assert people.spouse_on(s, ids["Ann"], day) == ids["Bo"]
+        assert people.spouse_on(s, ids["Ann"], day, confirmed_only=True) is None
+        assert people.spouse_on(s, ids["Ann"], dt.date(2009, 12, 31)) is None, "not yet wed"
+        assert people.spouse_on(s, ids["Cy"], day, confirmed_only=True) == ids["Di"]
+        assert people.spouse_on(s, ids["Eve"], day) is None
+
+
+def test_a_users_spouse_on_a_day_is_a_local_user_by_a_confirmed_marriage(db):
+    """S10.10.4, S3.8: wash sales read only a confirmed marriage, to a user of this server."""
+    day = dt.date(2026, 6, 1)
+    with db.tx(unscoped="test") as s:
+        a, b, _ = _couple(s, 1)
+        c, d, _ = _couple(s, 2, confirmed=False)
+        e = _user(s, "Eve", "eve", remote=False)
+        f = _user(s, "Fay", "fay")
+        _rel(s, e.personId, f.personId, "spouse", confirmed1At=T0)
+        found = [people.spouse_user_on(s, u, day) for u in (a, b, c, d, e.id)]
+    assert found == [b, a, None, None, None]
+
+
+def test_spouses_file_jointly_married_at_the_years_end_or_until_one_died_in_it(db):
+    """S8.14.1, S10.10.4.2: two users file jointly when a confirmed marriage of theirs holds
+    on the last day of the year, or held until one of them died in it: one ending on the day
+    of the death, one with no start, one begun that very day; never one ended before the
+    death, a death in another year, an unconfirmed marriage, or someone else's marriage."""
+    died = dt.date(2025, 5, 1)
+    cases = [
+        ({"fromDate": dt.date(2010, 1, 1)}, None, True),
+        ({"fromDate": dt.date(2010, 1, 1), "toDate": dt.date(2025, 6, 1)}, None, False),
+        ({}, died, True),
+        ({"fromDate": dt.date(2010, 1, 1), "toDate": died}, died, True),
+        ({"fromDate": died}, died, True),
+        ({"fromDate": dt.date(2010, 1, 1), "toDate": dt.date(2025, 3, 1)}, died, False),
+        ({"fromDate": dt.date(2010, 1, 1)}, dt.date(2024, 5, 1), False),
+    ]
+    with db.tx(unscoped="test") as s:
+        got = []
+        for i, (kw, death, _) in enumerate(cases):
+            a, b, _ = _couple(s, i, **kw)
+            s.get(Person, s.get(User, b).personId).diedOn = death
+            s.flush()
+            got.append(people.joint_filers(s, a, b, 2025))
+        assert got == [joint for *_, joint in cases]
+        a, b, _ = _couple(s, 10, confirmed=False, fromDate=dt.date(2010, 1, 1))
+        assert people.joint_filers(s, a, b, 2025) is False, "unconfirmed"
+        a, b, _ = _couple(s, 11, fromDate=dt.date(2010, 1, 1))
+        assert people.joint_filers(s, a, "Usr_nobody", 2025) is False
+        assert people.joint_filers(s, "Usr_nobody", b, 2025) is False
+        # Bo is married to Cy, not to Ann, who is married to no one.
+        lo, hi = sorted(people.make(s, n, "male").id for n in ("Bo 12", "Cy 12"))
+        ann = _user(s, "Ann 12", "ann12", remote=False)
+        bo = _user(s, "Bo 12", "bo12", lo, remote=False)
+        _rel(s, lo, hi, "spouse", confirmed1At=T0)
+        assert people.joint_filers(s, ann.id, bo.id, 2025) is False
+        # Ann's other relationships, an earlier marriage among them, come before this one.
+        a, b = _user(s, "Ann 13", "ann13", remote=False), _user(s, "Bo 13", "bo13", remote=False)
+        kids = _people(s, ("Kid 13", "female"), ("Ex 13", "male"))
+        _rel(s, a.personId, kids["Kid 13"], "child")
+        _rel(s, a.personId, kids["Ex 13"], "spouse", confirmed1At=T0,
+             fromDate=dt.date(2001, 1, 1), toDate=dt.date(2005, 1, 1))  # fmt: skip
+        _rel(s, a.personId, b.personId, "spouse", confirmed1At=T0, fromDate=dt.date(2010, 1, 1))
+        assert people.joint_filers(s, a.id, b.id, 2025) is True
+
+
+def test_no_one_is_their_own_ancestor_however_many_generations_back(db):
+    """S10.10.4.1: a parent may not be made the child of their own grandchild; a new child
+    who closes no loop is fine."""
+    with db.tx(unscoped="test") as s:
+        ids = _people(s, *((n, "female") for n in ("Gran", "Mum", "Kid", "New")))
+        _rel(s, ids["Gran"], ids["Mum"], "child")
+        _rel(s, ids["Mum"], ids["Kid"], "child")
+        loop = Relationship(id=new_id("Rltn"), person1Id=ids["Kid"], person2Id=ids["Gran"],
+                            relation="child")  # fmt: skip
+        with pytest.raises(Problem) as e:
+            people.check(s, loop)
+        assert (e.value.status, e.value.code) == (422, "ancestor-loop")
+        fine = Relationship(id=new_id("Rltn"), person1Id=ids["Kid"], person2Id=ids["New"],
+                            relation="child")  # fmt: skip
+        people.check(s, fine)
 
 
 # ---- The family tree (S10.10.5) ----
