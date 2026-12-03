@@ -316,3 +316,68 @@ Doubts:
    listed this year with a negative count (`turns`), before it began. Possibly a gap or bug
    for the coordinator; nothing changed for it.
 3. Neither gift-plan bug batch 36 raised is reached by `dates_in` or `year_budget`.
+
+## Batch 38
+
+Files: `web/server/tests/test_gifts.py` (four new tests: a gift's occasion label for every
+kind of key, read through the API (none an idea, birthday, wedding, a holiday by its name, a
+holiday not on the list and an occasion not in the plan "An occasion", an unnamed anniversary
+"Anniversary", a named occasion by its name); the upcoming dates of a user's plans, read
+through `upcoming` on records made by the API, from today's (0 days) to the sixtieth day's,
+the sixty-first's left out, an earlier date out of the window not stopping the rest, the user's
+own plan (sorted between the others) giving none, each with its person whole (`Named`, not
+deleted), inside its lead on the lead's last day, the gifts for that person, occasion and year
+not received, and their cost without ideas, a `Decimal` even when 0; what is missing counted,
+"2 ideas", "1 planned", "2 bought" for one bought and one given; and a bought gift with no
+occasion whose purchase was deleted counts in no year), plus the batch 37 follow-up below.
+
+Counts (40): killed 37, standing 0, queued 3, bug 0, still left 0.
+
+Queued:
+- `moolakata.gifts.x_label_of__mutmut_19`: shape: `rpartition` differs from `partition` only
+  on a key with no colon or two (`occasion:x:<id>`, a bare occasion id); keys the app writes
+  have one colon at most, and ids have none. Save takes any text as a gift's occasion,
+  though: refusing a key that names no date of the plan would make it impossible.
+- `moolakata.gifts.x__named__mutmut_17`: equivalent: unread text (the `unscoped=` reason).
+- `moolakata.gifts.x__named__mutmut_18`: equivalent: unread text, as _17.
+
+Note 3: `upcoming__mutmut_72` and `_76` (the person's `deleted`, `False` to `None`/`True`)
+are killed by the direct test of `upcoming`'s result, but nothing reads an upcoming date's
+`person.deleted` (the API gives `PersonRef`, id and name), and a deleted person has no plan:
+`remove:` the field from what `upcoming` gives, or keep it as `Named` for its shape.
+
+Stand-ins: none.
+
+### Batch 37 follow-up
+
+Bug. S7.7.1 gives an anniversary or other occasion its own date, with "the year it began
+when known", and the wedding anniversary is dated from the year after the wedding on: a date
+that hasn't begun has no anniversary. Today an occasion saved with a later start year is
+listed this year with a negative count (on Oct 11, 2026, one beginning Oct 20, 2027 shows
+as upcoming in 9 days with `turns` -1), on the dashboard and as an alert too. Refusing a
+later year at Save would be the wrong cure: a custom occasion may well be dated ahead (a
+graduation next year), and planning for it is the point. Test:
+`test_gifts.py::test_an_occasion_isnt_dated_before_the_year_it_begins`, xfail(strict=True),
+"mutation bug: an occasion beginning in a later year is listed before it begins": an
+anniversary and a custom occasion beginning next year aren't upcoming this year. Whether the
+start year itself (a count of 0) is a date, as the wedding's isn't, is left open: the test
+asserts only the years before it.
+
+Proof: `dongryphon/MoolaKata:46995775439` (success): killed 37, survived 3 (the three queued).
+All were also tried locally first against a scratch copy, with the same result. The run took
+about 90 minutes, its one mutate job most of it.
+
+Doubts:
+1. Seen while settling `gift_day__mutmut_7`, not this batch's to change: a bought gift with
+   no occasion, in a plan shared with a reader who can't see the account it was paid from,
+   counts in no year for that reader (`gift_day` reads the transaction on the reader's
+   session, so gets None), though the gift's `paid` shows them its date (read as the server).
+   The owner's spending counts it, the reader's doesn't. Possibly a bug for the coordinator;
+   nothing tested or changed for it. The test here uses a deleted purchase instead, where
+   counting in no year is the only answer.
+2. A gift's `occasion` is free text at Save (`_check_gift` checks only that a year comes
+   with it), so a key naming no date (`holiday:festivus`) saves and reads "An occasion".
+   The label test pins that reading (it kills `label_of__mutmut_21`, which crashes on it);
+   refusing such a key at Save may be the better rule, with _19 above.
+3. The coordinator's message cited the gifts requirements as S8; they're S7.7 and S7.8
+   (S8 is taxes).
