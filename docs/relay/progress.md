@@ -361,3 +361,33 @@ Proof: donclaudio777/MoolaKata:47050033302, 42 changes (batch 43's 41 and batch 
 Doubts:
 
 1. x_check__mutmut_35 as a bug rests on the refusal's words and `holds_on`; S10.10.4 itself says only "from a date ... to a date". The owner may read it as wording instead (see above).
+
+## Batch 44
+
+16 survivors in `moolakata/people/__init__.py` `ordered` (1), `moolakata/people/order.py` `couple_key` (1) and `oldest_first_key` (4), and `moolakata/people/tree.py` `word` (1) and `Graph.__init__` (9).
+
+Files: `web/server/tests/test_people_edges.py`: new tests `test_the_tree_on_a_day_counts_what_begins_that_day_and_not_what_ends_that_day` (S10.10.5 as of a day, R3.10; on the day Ann is adopted, marries Bo and befriends Pal they are her mother, husband and friend; a colleague ending that day isn't listed, a friend from the next day isn't yet; the day before only the colleague is), `test_a_marriage_a_death_ended_first_leaves_a_widow_and_one_a_divorce_did_an_ex` (S10.10.4.2, S10.10.5: on the death's day the survivor sees a husband and the one who died a widow; a marriage whose end date is after the death, or on its day, leaves a wife and widower; one ended before the death an ex-husband), `test_children_born_days_apart_in_one_month_are_listed_oldest_first` (S10.10.7, through `tree.relations`: Zed born two days before Ann comes first, Mo with no day after both), `test_a_relations_word_is_in_the_other_persons_sex_and_great_for_each_generation_past` (S10.10.5, `tree.word` direct). Batch 43's bug test now cites its issue in its xfail reason: "(See GH #744)". Rows written straight through the test session; no stubs.
+
+Counts: killed 10, standing 0, queued 6, bug 0, still left 0 (16).
+
+Killed: x_oldest_first_key__mutmut_6; x_word__mutmut_1; xǁGraphǁ__init____mutmut_21, 38, 69, 74, 75, 89, 92, 95. All tried on a scratch copy before the proof (note 1): each failed the new tests, the unchanged copy passing and imported from the copy.
+
+Also queued for killed ones (note 3):
+
+- x_word__mutmut_1: `remove:` the `depth: int = 0` default: `word`'s one caller (`Graph.relations`) always passes the depth.
+
+Queued:
+
+- x_ordered__mutmut_7: `equivalent:` `a <= b`: it differs only when `a == b`, where `(a, b)` and `(b, a)` are the same pair (and `check` refuses the same person twice).
+- x_couple_key__mutmut_7: `equivalent:` a woman's 1 made 2: only the order the key gives is read (`ui.taxes` sorts by it), and men's 0 still comes first.
+- x_oldest_first_key__mutmut_3: `equivalent:` `birthYear or 1`: it differs only for a missing year, whose `birthYear is None` already sorts it last, the same 1 for all of them (or a year 0, which no person has).
+- x_oldest_first_key__mutmut_5: `equivalent:` an unknown month 14 for 13: either sorts after the known months 1 to 12.
+- x_oldest_first_key__mutmut_7: `equivalent:` an unknown day 33 for 32: either sorts after the known days 1 to 31.
+- xǁGraphǁ__init____mutmut_2: `remove:` `self.day`: nothing reads a graph's day (its callers pass the day in and read only the relations).
+
+Proof: donclaudio777/MoolaKata:47061027787, killed 10, survived 6 (the 6 queued above). Its mutate jobs ran 2:08 AM to 3:07 AM (people.n-1, the one change of `ordered`, the last, 58 minutes); the whole run, from 1:48 AM, took 79 minutes.
+
+Doubts:
+
+1. x_oldest_first_key__mutmut_6 survived the existing `test_people_order.py::test_children_are_listed_oldest_first` because its two children born days apart in one month were in name order too; the new test, in `test_people_edges.py` as the coordinator asked, has them in the opposite order. The rule belongs in `test_people_order.py`; a later pass may move it there.
+2. A marriage whose end date is the day of a spouse's death leaves a widow(er) in the tree, not an ex (xǁGraphǁ__init____mutmut_75), as batch 42's doubt 2 files it jointly: pinned as is.
