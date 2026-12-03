@@ -7,7 +7,7 @@ import datetime as dt
 import pytest
 from conftest import make_user, sign_in
 from edits import detach, drop, make, save_settings
-from sqlalchemy import select
+from sqlalchemy import false, select
 from test_accounts import add, new_account
 from test_receipts import png, upload
 from test_retention import _linked, _reauth, cat, kept, receipt_on
@@ -23,6 +23,27 @@ def frozen():
     clock.fix(T0)
     yield
     clock.fix(None)
+
+
+def in_both_row_orders(server, read):
+    """`read()` twice: with SQLite's rows turned round where a query asks no order
+    (`reverse_unordered_selects`), then as it gives them, so a result that leans on an order
+    the store never promises differs in one of the two; the second leaves the connections as
+    they were."""
+    from sqlalchemy import event
+
+    out = []
+    for reverse in ("ON", "OFF"):
+
+        def order(conn, reverse=reverse):
+            conn.exec_driver_sql(f"PRAGMA reverse_unordered_selects = {reverse}")
+
+        event.listen(server.db.engine, "begin", order)
+        try:
+            out.append(read())
+        finally:
+            event.remove(server.db.engine, "begin", order)
+    return out
 
 
 def detail(c, rid: str) -> tuple:
@@ -201,8 +222,6 @@ def test_storage_counts_each_file_once_in_its_part_its_category_and_its_year(
     def on(day, cid, color):
         return receipt_on(c, add(c, acct["id"], "-9.00", day, categoryId=cid)["id"], png(color))
 
-    # Made first, so the first the count reads (ids sort by creation, schema.md §2): one
-    # pruned file passed over leaves the rest to be counted.
     pruned = on("2030-01-02", groceries, (1, 1, 1))
     expired = [on("2030-01-02", groceries, (2, 1, 1)), on("2030-02-03", groceries, (2, 2, 1))]
     later = [on("2031-06-01", fuel, (3, 1, 1)), on("2031-07-01", fuel, (3, 2, 1))]
@@ -215,7 +234,6 @@ def test_storage_counts_each_file_once_in_its_part_its_category_and_its_year(
     (folder / ("1" * 32 + ".mkr")).write_bytes(b"stray")
     (folder / ("2" * 32 + ".mkr")).write_bytes(b"strayer")
     with server.db.read(unscoped="test") as s:
-        assert pruned == min(r.id for r in s.scalars(select(Receipt)))
 
         def size(*ids):
             return sum(os.path.getsize(file_path(folder, s.get(Receipt, r).fileId)) for r in ids)
@@ -233,7 +251,15 @@ def test_storage_counts_each_file_once_in_its_part_its_category_and_its_year(
         files = retention.mark_pruned(s, [r], r.ownerId)
     assert retention.remove_pruned(server, files) > 0
 
-    st = admin_client.get("/ui/api/settings/storage").json()
+    def look():
+        with server.db.read(unscoped="test: the order the count reads the receipts in") as s:
+            first = s.scalars(select(Receipt).where(Receipt.deleted == false())).first().id
+        return first, admin_client.get("/ui/api/settings/storage").json()
+
+    # The pruned file passed over leaves the rest to be counted, wherever it comes.
+    (first, st), (first_back, st_back) = in_both_row_orders(server, look)
+    assert first != first_back, "the receipts are read in two orders"
+    assert st_back == st
     parts = ("expired", "later", "forever", "deleted", "orphans")
     assert {k: st[k] for k in (*parts, "pruned", "byYear", "expiredBy")} == {
         "expired": {"files": 2, "bytes": sizes["expired"]},
@@ -315,3 +341,157 @@ def test_removing_orphans_keeps_every_file_a_receipt_names_however_old(
     assert r.status_code == 200, r.text
     assert r.json() == {"files": 1, "bytes": 5}
     assert not stray.exists() and all(p.exists() for p in named)
+
+
+def test_a_prune_takes_only_the_expired_files_of_the_categories_ticked(
+    server, frozen, admin_client
+):
+    """S14.10.5: Prune removes the expired files of the categories ticked, none of another
+    category nor one of a ticked category not yet expired, and records in Activity the bytes
+    the files took, a file already lost from the folder taking none."""
+    import json
+
+    from moolakata.receipts import file_path
+    from moolakata.store.entities.core import Activity
+
+    make_user(server, "jane")
+    c = sign_in(server, "jane")
+    groceries, _ = cat(server, "Groceries", 1)
+    fuel, _ = cat(server, "Fuel", 3)
+    acct = new_account(c)
+
+    def on(day, cid, data):
+        return receipt_on(c, add(c, acct["id"], "-9.00", day, categoryId=cid)["id"], data)
+
+    ticked = [
+        on("2030-01-02", groceries, png((1, 2, 3), (60, 90))),
+        on("2030-02-03", groceries, png((1, 2, 4), (120, 90))),
+        on("2030-03-04", groceries, png((1, 2, 5))),  # its file lost below
+    ]
+    fuel_expired = on("2029-01-02", fuel, png((6, 1, 1)))  # until 2032
+    not_yet = on("2032-12-01", groceries, png((6, 2, 1)))  # until Dec 2033
+    folder = server.config.receipts_dir
+    with server.db.read(unscoped="test") as s:
+        paths = {
+            r: file_path(folder, s.get(Receipt, r).fileId) for r in (*ticked, fuel_expired, not_yet)
+        }
+    paths[ticked[2]].unlink()
+    sizes = [paths[r].stat().st_size for r in ticked[:2]]
+    assert sizes[0] != sizes[1]
+    _reauth(server)
+    body = {"categories": ["Groceries"], "deleted": False, "count": 3}
+    r = admin_client.post("/ui/api/settings/storage/prune", json=body)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"files": 3, "bytes": sum(sizes)}
+    with server.db.read(unscoped="test") as s:
+        (act,) = s.scalars(select(Activity).where(Activity.kind == "files.pruned"))
+        detail = json.loads(act.detail)
+        pruned = {r for r in paths if s.get(Receipt, r).filePrunedAt is not None}
+    assert detail == {
+        "files": 3,
+        "bytes": sum(sizes),
+        "categories": ["Groceries"],
+        "deleted": False,
+    }
+    assert pruned == set(ticked)
+    assert [paths[r].exists() for r in (*ticked, fuel_expired, not_yet)] == [
+        False,
+        False,
+        False,
+        True,
+        True,
+    ]
+
+
+def test_the_prunable_files_are_every_expired_one_on_the_day_asked_and_deleted_ones_if_asked(
+    server, frozen
+):
+    """S14.10.5: with no category named, every expired file is prunable, whatever its
+    category, and none not yet expired; one expiring by the day asked is prunable on it; the
+    files only deleted receipts name only when asked for."""
+    from moolakata.receipts import retention
+
+    make_user(server, "jane")
+    c = sign_in(server, "jane")
+    groceries, _ = cat(server, "Groceries", 1)
+    fuel, _ = cat(server, "Fuel", 3)
+    acct = new_account(c)
+
+    def on(day, cid, color):
+        return receipt_on(c, add(c, acct["id"], "-9.00", day, categoryId=cid)["id"], png(color))
+
+    expired = {on("2030-01-02", groceries, (5, 5, 1)), on("2029-01-02", fuel, (5, 5, 2))}
+    by_june = on("2032-06-01", groceries, (5, 5, 3))  # until 1 Jun 2033
+    gone = upload(c, png((5, 5, 4))).json()["id"]
+    assert drop(c, "Rcpt", f"/ui/api/receipts/{gone}").status_code == 200
+
+    def ids(rows):
+        return {r.id for r in rows}
+
+    with server.db.read(unscoped="test") as s:
+        assert ids(retention.prunable(s, None)) == expired
+        assert ids(retention.prunable(s, None, deleted=True)) == expired | {gone}
+        assert ids(retention.prunable(s, None, today=dt.date(2033, 6, 1))) == expired | {by_june}
+
+
+def test_a_receipt_keeps_when_and_by_whom_its_file_was_first_pruned(server, frozen):
+    """S14.10.5: a receipt pruned while another live one still needed its file shows *File
+    pruned* on the day it was, by whoever did it, when that file goes with a later prune."""
+    from moolakata.receipts import retention
+
+    make_user(server, "jane")
+    make_user(server, "john")
+    c, john = sign_in(server, "jane"), sign_in(server, "john")
+    hers = upload(c, png((6, 6, 1))).json()["id"]
+    his = upload(john, png((6, 6, 1))).json()["id"]  # the same file
+    with server.db.tx(unscoped="test") as s:
+        r = s.get(Receipt, hers)
+        assert retention.mark_pruned(s, [r], r.ownerId) == set(), "John's still needs it"
+    with server.db.read(unscoped="test") as s:
+        r = s.get(Receipt, hers)
+        first = (r.filePrunedAt, r.filePrunedById)
+    assert drop(john, "Rcpt", f"/ui/api/receipts/{his}").status_code == 200
+    clock.fix(T0 + dt.timedelta(days=1))
+    with server.db.tx(unscoped="test") as s:
+        r = s.get(Receipt, his)
+        assert retention.mark_pruned(s, [r], r.ownerId) == {r.fileId}
+    with server.db.read(unscoped="test") as s:
+        r, h = s.get(Receipt, hers), s.get(Receipt, his)
+        assert (r.filePrunedAt, r.filePrunedById) == first
+        assert (h.filePrunedAt, h.filePrunedById) != first, "the later prune's own"
+
+
+def test_a_prune_removes_every_file_no_live_receipt_needs_whichever_it_meets_first(server, frozen):
+    """S14.10.5: of the files a prune's receipts name, those a live receipt still needs stay
+    and every other goes, whichever order they come in; one named again before the removal
+    stays too, and the bytes freed are the rest's."""
+    import os
+
+    from moolakata.receipts import file_path, retention
+
+    make_user(server, "jane")
+    make_user(server, "john")
+    c, john = sign_in(server, "jane"), sign_in(server, "john")
+    # Several of each, so whatever order a set gives the files in, a file still needed comes
+    # before one that isn't (all of one before all of the other: 1 in 12,870).
+    shared = [upload(c, png((7, n, 1))).json()["id"] for n in range(8)]
+    for n in range(8):
+        upload(john, png((7, n, 1)))  # his keep each needed
+    own = [upload(c, png((7, n, 2), (60 + 9 * n, 90))).json()["id"] for n in range(8)]
+    with server.db.tx(unscoped="test") as s:
+        rows = [s.get(Receipt, r) for r in (*shared, *own)]
+        files = retention.mark_pruned(s, rows, rows[0].ownerId)
+        own_files = {s.get(Receipt, r).fileId: r for r in own}
+        shared_files = {s.get(Receipt, r).fileId for r in shared}
+    assert files == set(own_files)
+    # The first the removal meets (it goes in order) is named again before it.
+    again = min(files)
+    with server.db.tx(unscoped="test") as s:
+        s.get(Receipt, own_files[again]).filePrunedAt = None
+    folder = server.config.receipts_dir
+    rest = files - {again}
+    sizes = [os.path.getsize(file_path(folder, f)) for f in rest]
+    assert retention.remove_pruned(server, files) == sum(sizes)
+    assert file_path(folder, again).exists()
+    assert all(file_path(folder, f).exists() for f in shared_files)
+    assert not any(file_path(folder, f).exists() for f in rest)
