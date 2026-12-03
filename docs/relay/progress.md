@@ -310,3 +310,30 @@ Doubts:
 
 1. `ended_on` ends a *couple* at a death as it does a marriage; S10.10.4.2 names only a marriage. Pinned as the code has it (the test's docstring says "a marriage, and a couple"); if a couple shouldn't end at a death, that's the owner's.
 2. Batch 40's bug test went in this batch's commit (`test_a_remote_user_whose_person_anything_here_names_is_offered_to_no_one`, xfail strict), recorded under "Batch 40 follow-up" above; it isn't one of batch 41's survivors.
+
+## Batch 42
+
+19 survivors in `moolakata/people/__init__.py` `confirm` (3), `spouse_on` (4), `spouse_user_on` (4), `joint_filers` (7) and `_ancestors` (1).
+
+Files: `web/server/tests/test_people_edges.py`: helper `_couple` (two local users married, the marriage confirmed by one side or not, through the file's `_user` and `_rel`) and new tests `test_a_spouse_confirms_their_own_side_and_a_relationship_that_isnt_a_marriage_none` (S10.10.4; `people.confirm` direct: the first side's user confirms only that side, `True`; again `False`; the other side `True`; a couple has no sides, `False` and both cleared), `test_the_spouse_on_a_day_counts_an_unconfirmed_marriage_only_when_asked_to` (S10.10.4; `people.spouse_on`: an unconfirmed marriage by default, not with `confirmed_only`, not before it began; the unmarried Eve has none beside two marriages), `test_a_users_spouse_on_a_day_is_a_local_user_by_a_confirmed_marriage` (S10.10.4, S3.8; `people.spouse_user_on`: confirmed both ways, unconfirmed none, married to a remote user none), `test_spouses_file_jointly_married_at_the_years_end_or_until_one_died_in_it` (S8.14.1, S10.10.4.2; `people.joint_filers`: holding at the year's end, divorced before it, a death in the year with no start, ending on the death's day, begun on the death's day, divorced before the death, a death the year before, unconfirmed, a user of no one either side, someone else's marriage (the asked spouse is its first person), and Ann's child and earlier marriage added before the marriage asked), `test_no_one_is_their_own_ancestor_however_many_generations_back` (S10.10.4.1; `people.check`: a grandchild made a grandparent's parent is refused `ancestor-loop`; a new child is fine). Batch 40's bug test now cites its issue in its xfail reason: "(See GH #737)". Rows written straight through test sessions; no stubs.
+
+Counts: killed 18, standing 0, queued 1, bug 0, still left 0 (19).
+
+Killed: x_confirm__mutmut_6, 9, 20; x_spouse_on__mutmut_1, 3, 5, 19; x_spouse_user_on__mutmut_11, 15, 16; x_joint_filers__mutmut_10, 15, 17, 30, 56, 58, 59; x__ancestors__mutmut_18. All tried on a scratch copy before the proof (note 1): each failed the file's tests, the unchanged copy passing (and imported from the copy).
+
+Also queued for killed ones (note 3):
+
+- x_confirm__mutmut_6: `equivalent:` through its callers: `confirm`'s result for a relationship that isn't a marriage is read by none (`confirm_relationship` refuses a non-marriage first with 409; `_relate` and `_relationship_update` ignore the result). Killed by the direct call, which states "whether either side changed".
+- x_confirm__mutmut_9: `equivalent:` through its callers: `changed = None` reads as `False` in the one caller that reads it (`if not people.confirm(...)`); killed by the direct call's `is False`.
+
+Queued:
+
+- x_spouse_user_on__mutmut_19: `equivalent:` `user_of(s, sp) if sp or True`: `user_of(s, None)` asks for a user whose `personId` is null, and `User.personId` is not nullable, so it finds none either way. (Or `remove:` the `if sp` guard, which only saves that query.)
+
+Proof: donclaudio777/MoolaKata:47036140021, killed 18, survived 1 (the 1 queued above). Its one mutate job (19 changes) ran 11:25 PM to 12:19 AM (54 minutes); the whole run, from 10:33 PM, took 106 minutes, most of it the test map, stats and plan jobs.
+
+Doubts:
+
+1. `joint_filers` counts a marriage begun on the very day one spouse died (`fromDate == death`) as joint, though `holds_on` says such a marriage held on no day (it holds from its start up to, not on, its end, and the death ends it that day). Pinned as the code has it (S8.14.1 "of whom one died during it"); if a marriage of no length shouldn't file jointly, that's the owner's.
+2. Likewise a marriage whose end date is the day of a death in the year (`toDate == death`) files jointly: read as married until the death. Pinned as is.
+3. x_joint_filers__mutmut_30 (`continue` to `break`) is killed only because the database hands Ann's relationships back in the order they were added (the child and the earlier marriage before the one asked); `live_relationships` has no `ORDER BY`. Stable in practice on the test database; noted in case a later store changes the order.
