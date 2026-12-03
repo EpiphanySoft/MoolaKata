@@ -154,7 +154,7 @@ def test_a_line_with_an_amount_or_a_phone_number_is_never_the_merchant():
     reason="mutation bug: a phone number with its area code in brackets isn't seen as one",
 )
 def test_a_us_phone_number_with_its_area_code_in_brackets_is_never_the_merchant():
-    """As the same number written with dashes: US receipts print both."""
+    """As the same number written with dashes: US receipts print both (See GH #750)."""
     lines = ["Reservations call (510) 555-0142", "Acme Market"]
     assert fields(lines).merchant.value == "Acme Market"
 
