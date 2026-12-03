@@ -1527,3 +1527,113 @@ Doubts:
   tries used a scratch copy of the package (PYTHONPATH, with `web/VERSION`, `docs` and `web/ui`
   linked; the unchanged copy passed first), deleted after: 28 killed, the 6 settled otherwise
   survived, and batch 26's `x_of_item__mutmut_5` killed.
+
+### Batch 27 follow-up (with batch 28)
+
+For consistency with batch 22, which queued the thumbnail's resize filter as `mark:` (no
+requirement names a filter), `x__prepare__mutmut_17` and `_19` move from killed to queued, and
+`test_an_image_is_read_grey_its_long_side_drawn_down_to_2000_never_up` no longer pins Lanczos:
+its picture is one colour throughout, so drawn down it is that colour's grey whichever way it
+is resampled (mode, size and every pixel asserted; the stripes and the comparison with
+Pillow's own Lanczos resize are gone). Its other kills (`_2`, `_8`, `_14`, `_21`, `_23`) stand
+on the mode and the sizes.
+
+Counts corrected (34): killed 26, standing 1, queued 7, bug 0, still left 0.
+
+Queued (added):
+
+- `moolakata.receipts.ocr.x__prepare__mutmut_17`: mark: `resize(…, None)` resamples with
+  Pillow's default BICUBIC in place of LANCZOS: same size, pixels a little different; no rule
+  names the filter (S9.8.2 says greyscale and 2,000 pixels).
+- `moolakata.receipts.ocr.x__prepare__mutmut_19`: mark: as `_17` (the argument left out:
+  BICUBIC).
+
+Proof: dongryphon/MoolaKata:47064900566 (batch 28's first run, both named there): run success;
+`_17` and `_19` survived.
+
+## Batch 28
+
+Files: `web/server/tests/test_reading.py`.
+
+Counts (39): killed 31, standing 0, queued 8, bug 0, still left 0.
+
+Killed: `x_in_order__mutmut_12`, `_14`, `_22`, `_26`, `_29`, `_41`, `_42`, `_47` (S9.8.2: four
+words given out of reading order make two lines, top to bottom, each read left to right and
+joined by a space: a taller word above, a line's left word sitting lower than its right one);
+`x_in_order__mutmut_30`, `_31`, `_39` (a word whose middle is exactly half the line's height
+from its first word's is on that line, a pixel further starts the next); `x__ocr__mutmut_12`,
+`_13` (images read in turn: a blank one, then two written, gives both written ones' lines);
+`x_text_layer__mutmut_11`, `x__page_text__mutmut_2` (S9.8.2.1, S1.3.3.6: a text layer of exactly
+20 characters is read, with no OCR; 19 is none, and the page is read by OCR);
+`x__rendered__mutmut_3`, `_4` (S9.8.2: a real letter page drawn at 300 DPI, 2550 × 3300);
+`x__rendered__mutmut_5`, `_6`, `_10`, `_18` (S9.8.4.3: a page 2000 points square, and one
+14,400, the largest, drawn at the 40-million-pixel cap, 6,325 a side: the file's existing
+stand-in page, which keeps its scale, now takes both sizes and the side); `x__checked__mutmut_5`, `_11`, `_12` (S9.8.2.1.1: an earlier page naming the
+total's amount, not as its own total, is not the page read again by OCR); `x__checked__mutmut_13`,
+`_35`, `x__read_pdf__mutmut_40`, `_44` (a total whose label ends one page and whose amount starts
+the next is checked on the amount's page; where OCR finds no total there, the check says so, and
+it is kept when another page was read by OCR, the method `both`); `x__read_pdf__mutmut_19`, `_21`,
+`_61` (S9.8.2.2: three scanned pages with a cap of 2 read two; a PDF read by OCR alone names the
+engine).
+
+Queued:
+
+- `moolakata.receipts.ocr.x_in_order__mutmut_4`: equivalent: `zip(strict=None)` is read for its
+  truth, so it is `strict=False`.
+- `moolakata.receipts.ocr.x_in_order__mutmut_7`: equivalent: `strict` left out is `False`.
+- `moolakata.receipts.ocr.x_in_order__mutmut_8`: equivalent: `strict=True` raises only on boxes
+  and texts of different lengths, and RapidOCR never gives those: it drops a box and its text
+  together (empty text, low score). `strict=True` would be the stricter way to say so.
+- `moolakata.receipts.ocr.x_in_order__mutmut_20`: mark: sorting on the whole item in place of
+  its middle differs only for words whose middles tie exactly: then the shorter one comes first
+  in place of the engine's own order, and the line's first word's height sets how far the line
+  reaches. Neither order is a rule; the owner may mark the key, or make a line reach half its
+  tallest word's height.
+- `moolakata.receipts.ocr.x__ocr__mutmut_5`: equivalent: `_prepare` gives a grey ("L") image;
+  `convert(None)` keeps it one channel, and RapidOCR turns a one-channel array to three of the
+  same grey (`cv2.COLOR_GRAY2BGR`), the array `convert("RGB")` gives: the same pixels reach the
+  models.
+- `moolakata.receipts.ocr.x__ocr__mutmut_9`: remove: RapidOCR's result has boxes and texts both
+  or neither (a stage that fails gives back its detection result, which has no texts at all and
+  fails the same both ways), so one of the two `is None` checks restates the other.
+- `moolakata.receipts.ocr.x__rendered__mutmut_8`: equivalent: at the bound, where 300 DPI draws
+  exactly 40 million pixels, the cap's scale `(MAX_PIXELS / (w * h)) ** 0.5` is 300/72 itself
+  (1536 × 1500 points: 40,000,000.0 and 4.166666666666667 both ways), so `>=` draws the same.
+- `moolakata.receipts.ocr.x__rendered__mutmut_17`: remove: the cap's branch is reached only past
+  2,304,000 square points (40 million pixels at 300 DPI), so `max(w * h, 1)` guards no zero and
+  `max(w * h, 2)` is the same; `MAX_PIXELS / (w * h)` would do.
+
+Proof: two runs.
+
+1. dongryphon/MoolaKata:47064900566 (batch 28's 39 and batch 27's `_prepare__mutmut_17`, `_19`):
+   run success; killed 30, survived 10, not run 1. Every change counted killed but one shows
+   killed; the 10 that survived are the 8 queued and batch 27's two; `x__rendered__mutmut_18`
+   was not run (stopped for memory: the test then drew the capped page for real).
+2. A second run on dongryphon (47069837867, the 8 `_rendered` changes after the cap's test moved
+   to the stand-in page) was cancelled when dongryphon's runners filled with the rest round, and
+   the 8 proved on EpiphanySoft/MoolaKata:47069909316 instead: run success; killed 6
+   (`_3`, `_4`, `_5`, `_6`, `_10`, `_18`), survived 2 (the queued `_8`, `_17`). The first run had
+   finished before that dispatch, so it was not cancelled.
+
+Doubts:
+
+- `_ocr` is only ever given one image (`read` and `_read_pdf` each pass `[img]`), so
+  `_ocr__mutmut_12` and `_13` are killed by a direct test of its rule for several images that
+  no caller reaches: a `remove:` candidate for the owner (`_ocr` could take one image; the loop,
+  `continue` and `+=` go). That test is the slowest of the batch's (about 1 s warm: two images
+  with words on them; most of its 2.8 s in a whole-file run is the engine's first load in its
+  worker).
+- The first proof drew the capped page for real (2000 points square): `_18` (scale 31.6, a
+  63,246-pixel square) came back `not run`, stopped for memory in CI. The cap's cases moved to
+  the file's existing stand-in for pdfium's page (`test_a_pdf_page_past_the_cap_is_drawn_at_40_million_pixels`,
+  which records the scale it is drawn at); the letter page stays a real one. Stand-in: pdfium's
+  page object, an outside boundary, as that test already had it.
+- Found beyond the batch, not reached by any test: when RapidOCR's classifier or recognizer
+  fails (it logs a warning), it returns its detection result, which has no `txts`, so `_ocr`
+  would fail with an `AttributeError` in place of reading no lines. Whether that can happen
+  with the pinned models isn't shown; noted for the owner only.
+- Otherwise no stand-ins: real PDFs (pages written by hand, as the file's other tests do; text drawn
+  invisible where the OCR of the page should find nothing, which keeps those tests to a blank
+  page's OCR), real pdfium pages, and drawn images. Local tries used a scratch copy of the
+  package (PYTHONPATH, with `web/VERSION`, `docs` and `web/ui` linked; the unchanged copy
+  passed first and was the one imported), deleted after: 31 killed, the 8 queued survived; of batch 27's `_prepare` changes, `_2`, `_8`, `_14`, `_21` and `_23` still killed, `_13`, `_17` and `_19` survived.
