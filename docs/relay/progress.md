@@ -438,3 +438,27 @@ Doubts:
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): all 22 killed by the new test alone; the scratch copy is deleted.
 - `member_ids` isn't in this batch (`set_members` logs members itself); the test passes None so only the name and flag are edited.
 
+
+## Batch 21
+
+Files: `web/server/tests/test_users.py` (a new section at its end, "a group's members set, called directly": `_group`, `_set_members` (through `update_group`, which records by default, as the group save route runs it) and `_members`, and six tests in unscoped sessions: `test_a_groups_members_changed_are_logged_once_as_the_admins_doing_counting_each_way` (parametrized: two added, one removed, two added and one removed, the same members in another order; the members after, each removed membership marked deleted by the admin, and the one `group.members` row's every field, none when nothing changed), `test_a_group_member_is_a_live_local_user_or_refused_at_its_field` (parametrized: a removed user, a linked server's user, an unknown id: the refusal's status, code and field error, members and log unchanged), `test_the_admins_group_keeps_an_active_admin_refused_with_the_words_shown` (the last admin removed alone, or swapped for a user switched off: 409, code, words and field), `test_the_last_admin_may_be_swapped_for_an_active_user_at_once`, `test_the_only_admin_may_leave_another_group` and `test_a_users_groups_set_from_their_side_keep_each_groups_other_members` (calling `set_user_groups`)). Nothing stubbed.
+
+Counts (40): killed 0, standing 0, queued 2, bug 0, still left 38 (all proof pending, below).
+
+Still left, proof pending (MojoKata/MoolaKata:47064583444, its one mutate job auth.n-1 (40 changes), started 2:30 AM, still running at 3:50 AM). Every one was killed by the new tests on a scratch copy of the module (note 1; the unchanged copy passed), so each is expected killed: every survivor of `set_members` but mutmut_80 and 82 (1: the members' change logged by default; 10, 11: a removed or linked user refused; 43: the last-admin check only for the Admins group; 50: an active user added in the same change keeps an admin; 54-56, 62-69: the refusal's field, code and words; 79: a removed membership the admin's doing; 83, 84: logged only when something changed, either way; 87-91, 95-107: the `group.members` row's kind, actor, subject, admins' flag and detail) and `set_user_groups` mutmut_33 (each group's other members kept).
+
+Queued:
+
+- `moolakata.auth.users.x_set_members__mutmut_80`: equivalent: `mark_deleted(by.id, None)`; `mark_deleted` takes `at or _now()`, the same `clock.now()` `users.now()` reads, so the time is the same.
+- `moolakata.auth.users.x_set_members__mutmut_82`: equivalent: `mark_deleted(by.id, )`; as mutmut_80, the default time is the same clock's now. Both would also fall to a `remove:` of the `now()` argument, the owner's call.
+
+Proof: MojoKata/MoolaKata:47064583444, not finished: the run started 2:13 AM, its plan job done and its one mutate job, auth.n-1 (40 changes), started 2:30 AM, still in progress at 3:50 AM; left running, not cancelled, at the coordinator's word (the helper waiting on it is stopped: `prove.py MojoKata/MoolaKata h1-29-lane-4 docs/relay/batch-21.names --run 47064583444` reads it when it ends). Also pushed to EpiphanySoft/MoolaKata h1-29-lane-4.
+
+Doubts:
+
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 38 killed by the new tests alone, mutmut_80 and 82 survived; the scratch copy is deleted.
+- The linked user is made as `test_admins_are_the_live_active_local_members_of_the_admins_group` makes one (a `Link` row and the user's `linkId`), repeated inline rather than shared.
+
+## Lane 4's batches
+
+At the coordinator's word (Dec 3, 3:36 AM), this lane does batches 21 to 25 only; batches 26 to 30 moved to lane 11 (branch `h1-29-lane-11`).
