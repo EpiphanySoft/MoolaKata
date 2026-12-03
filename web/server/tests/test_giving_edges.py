@@ -24,7 +24,7 @@ from edits import (
 from test_accounts import add, new_account
 from test_giving import T0, _cat, org
 
-from moolakata import clock, giving
+from moolakata import clock, giving, ids
 from moolakata.errors import Problem
 from moolakata.store.entities.accounts import Transaction
 from moolakata.store.entities.giving import Donation, GivingPlan, Organisation
@@ -189,6 +189,12 @@ def test_an_organisation_keeps_its_ein_causes_and_pledge_tidy(jane):
             "Who it was given to.",
         ),
         ({"kind": "daf-grant"}, "dafAccountId", "fund-missing", "The donor-advised fund."),
+        (
+            {"kind": "daf-contribution", "organisationId": None},
+            "dafAccountId",
+            "fund-missing",
+            "The donor-advised fund.",
+        ),
         ({"amount": "0"}, "amount", "amount-invalid", "More than zero."),
         ({"amount": None}, "amount", "amount-invalid", "More than zero."),
         (
@@ -197,6 +203,7 @@ def test_an_organisation_keeps_its_ein_causes_and_pledge_tidy(jane):
             "description-missing",
             "What was given.",
         ),
+        ({"kind": "goods"}, "description", "description-missing", "What was given."),
     ],
 )
 def test_a_donations_kind_organisation_fund_amount_and_goods_are_refused(
@@ -1057,3 +1064,168 @@ def test_a_gift_of_shares_to_an_organisation_names_no_fund(jane):
              quantity="2", amount="600")  # fmt: skip
     assert r.status_code == 422, r.text
     assert r.json()["errors"][0]["field"] == "dafAccountId"
+
+
+# ---- What recording a donation takes and makes (S7.9.1, S7.9.2, S7.9.3, R3.11) ----
+
+
+def test_a_donation_takes_any_amount_more_than_zero(jane):
+    """S7.9.3, R3.11: a donation's amount is refused at zero and taken from the least above
+    it: 1 is taken."""
+    food = org(jane, "Food Bank")
+    d = made(make(jane, "Dnatn", date="2026-04-01", kind="cash", organisationId=food["id"],
+                  amount="1"))  # fmt: skip
+    assert d["amount"] == "1.00"
+
+
+def test_a_refused_donation_is_its_first_refusals_code_and_words():
+    """A refusal of several fields answers, as a whole, with the first one's code and words,
+    each at its field beside it (R3.7), as every refusal does. The checks read nothing, so
+    neither a session nor a caller is given."""
+    body = giving_ui.DonationRecord(date=dt.date(2026, 4, 1), kind="barter", amount=Decimal(0))
+    with pytest.raises(Problem) as e:
+        giving_ui._record(None, None, body)
+    assert (e.value.status, e.value.code, e.value.detail) == (
+        422,
+        "kind-invalid",
+        "One of the kinds of donation.",
+    )
+    assert [x.code for x in e.value.errors] == [
+        "kind-invalid",
+        "organisation-missing",
+        "amount-invalid",
+    ]
+
+
+def test_a_donation_into_anothers_plan_names_only_the_owners_fund_and_transactions(server, jane):
+    """S7.9.1: into Jane's plan, John names one of her funds he may change as its fund, and
+    records a transaction in one of her accounts he may change: his own fund and a
+    transaction of his own are each refused at their field, in words that never name her."""
+    john, john_id = _john(server)
+    hers = saved(giving_plan(jane, 2026, percent="10"))
+    share(jane, "giving-plan", hers["id"], users={john_id: "write"})
+    food = org(jane, "Food Bank")
+    his_fund = new_account(john, name="John's fund", type="daf")
+    his_bank = new_account(john, name="John's checking")
+    t = add(john, his_bank["id"], "-30.00", "2026-04-01")
+    gift = {"planId": hers["id"], "date": "2026-04-01", "organisationId": food["id"]}
+    refused(make(john, "Dnatn", **gift, kind="daf-grant", dafAccountId=his_fund["id"],
+                 amount="30"), "dafAccountId", "account-not-plans",
+            "One of the plan owner's donor-advised funds you can change.")  # fmt: skip
+    refused(make(john, "Dnatn", **gift, kind="cash", transactionId=t["id"]), "transactionId",
+            "account-not-plans",
+            "A transaction in one of the plan owner's accounts you can change.")  # fmt: skip
+
+
+def test_money_given_from_an_account_is_filed_under_giving_and_into_a_fund_is_a_transfer(jane):
+    """S7.9.3, S7.2: cash and a QCD paid from an account leave it as a withdrawal in Giving,
+    which carries the charitable tag; money put into a donor-advised fund leaves as a
+    transfer, in no category (it is given when the plan says, S7.9.4)."""
+    food = org(jane, "Food Bank")
+    bank = new_account(jane, name="Checking")
+    ira = new_account(jane, name="IRA", type="ira")
+    fund = new_account(jane, name="Giving fund", type="daf")
+    paid = [
+        made(make(jane, "Dnatn", date="2026-04-01", kind="cash", organisationId=food["id"],
+                  fromAccountId=bank["id"], amount="40")),
+        made(make(jane, "Dnatn", date="2026-04-02", kind="qcd", organisationId=food["id"],
+                  fromAccountId=ira["id"], amount="500")),
+        made(make(jane, "Dnatn", date="2026-04-03", kind="daf-contribution",
+                  dafAccountId=fund["id"], fromAccountId=bank["id"], amount="100")),
+    ]  # fmt: skip
+    keys = ("accountId", "kind", "amount", "categoryId")
+    out = [jane.get(f"/ui/api/transactions/{d['transactionId']}").json() for d in paid]
+    giving_cat = _cat(jane, "Giving")
+    assert [tuple(t[k] for k in keys) for t in out] == [
+        (bank["id"], "withdrawal", "-40.00", giving_cat),
+        (ira["id"], "withdrawal", "-500.00", giving_cat),
+        (bank["id"], "transfer", "-100.00", None),
+    ]
+
+
+def test_a_contribution_paid_from_no_account_is_recorded_without_a_transaction(jane):
+    """S7.9.1: a donation is paid from one of the owner's accounts or from none, recorded
+    without a transaction: a contribution named only by its fund takes nothing out of it."""
+    fund = new_account(jane, name="Giving fund", type="daf")
+    d = made(make(jane, "Dnatn", date="2026-04-01", kind="daf-contribution",
+                  dafAccountId=fund["id"], amount="100"))  # fmt: skip
+    assert d["transactionId"] is None
+    assert jane.get("/ui/api/transactions", params={"account": fund["id"]}).json()["items"] == []
+
+
+def test_a_donation_keeps_the_account_it_was_paid_from(jane):
+    """S7.9.2: recorded, a donation changes only after the fact: sent again with the account
+    it was paid from, beside a note, it is no change to what was recorded; another account
+    is refused."""
+    food = org(jane, "Food Bank")
+    bank = new_account(jane, name="Checking")
+    savings = new_account(jane, name="Savings", type="savings")
+    d = made(make(jane, "Dnatn", date="2026-04-01", kind="cash", organisationId=food["id"],
+                  fromAccountId=bank["id"], amount="40"))  # fmt: skip
+    d = saved(change(jane, "Dnatn", d, fromAccountId=bank["id"], notes="Thanked."))
+    assert d["notes"] == "Thanked."
+    refused(change(jane, "Dnatn", d, fromAccountId=savings["id"]), "fromAccountId",
+            "donation-fixed", "Recorded, a donation changes only after the fact.")  # fmt: skip
+
+
+def test_a_donation_recorded_without_a_drafts_id_is_given_one_of_its_own(server, jane):
+    """Every record's id carries its table's prefix (docs/schema.md): a donation's is Dnatn.
+    The save always passes the draft's id; this is the one made without it."""
+    food = org(jane, "Food Bank")
+    uid = _uid(jane)
+    body = giving_ui.DonationRecord(
+        date=dt.date(2026, 4, 1), kind="cash", organisationId=food["id"], amount=Decimal(25)
+    )
+    with server.db.tx(user=uid) as s:
+        d = giving_ui._record(s, Caller(s.get(User, uid), None, False), body)
+        assert ids.is_id(d.id, "Dnatn")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a gift of shares without its lot is recorded, at $0 when no amount"
+    " is sent (S7.9.3, R3.11)",
+)
+def test_a_gift_of_shares_names_the_lot_they_come_from(jane):
+    """S7.9.3: appreciated securities are shares from a lot; without one no shares are
+    given, and a blank amount is never read as $0 (R3.11)."""
+    food = org(jane, "Food Bank")
+    brk, _, _ = _bought(jane)
+    r = make(jane, "Dnatn", date="2026-10-01", kind="securities", organisationId=food["id"],
+             fromAccountId=brk["id"])  # fmt: skip
+    assert r.status_code == 422, r.text
+    assert r.json()["errors"][0]["field"] == "lotId"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a donation other than a grant takes and drops `granted`, a field its"
+    " kind doesn't have (R3.11, GH #755)",
+)
+def test_only_a_grant_says_whether_it_was_paid(jane):
+    """R3.11 (GH #755): a save sending a field its kind doesn't have is refused at that field;
+    only a grant is paid by its fund later (S7.9.2)."""
+    food = org(jane, "Food Bank")
+    r = make(jane, "Dnatn", date="2026-04-01", kind="cash", organisationId=food["id"],
+             amount="50", granted=True)  # fmt: skip
+    assert r.status_code == 422, r.text
+    assert r.json()["errors"][0]["field"] == "granted"
+
+
+@pytest.mark.parametrize("kind", ["goods", "daf-grant"])
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: goods and a grant take an account they were paid from, a field their"
+    " kind doesn't have, and draw money from it (R3.11, GH #755)",
+)
+def test_goods_and_a_grant_name_no_account_they_were_paid_from(jane, kind):
+    """R3.11 (GH #755): a save sending a field its kind doesn't have is refused at that field;
+    goods are given, not paid for (S7.9.3), and a grant is paid by its fund."""
+    food = org(jane, "Food Bank")
+    bank = new_account(jane, name="Checking")
+    fund = new_account(jane, name="Giving fund", type="daf")
+    own = {"description": "A sofa"} if kind == "goods" else {"dafAccountId": fund["id"]}
+    r = make(jane, "Dnatn", date="2026-04-01", kind=kind, organisationId=food["id"],
+             fromAccountId=bank["id"], amount="300", **own)  # fmt: skip
+    assert r.status_code == 422, r.text
+    assert r.json()["errors"][0]["field"] == "fromAccountId"
