@@ -1773,3 +1773,97 @@ Doubts:
   match `(510) 555-0142` (the `)` and the space are two characters), so a line like
   `Reservations call (510) 555-0142`, half letters or more and before the name, would be read
   as the merchant. Noted for the owner; no test written.
+
+## Batch 30 follow-up
+
+1. Its casefold bug is [#747](https://github.com/MojoKata/MoolaKata/issues/747), now cited in
+   `test_reading.py::test_a_word_is_the_same_word_in_capitals_whatever_its_letters`.
+2. Its doubt 2 **misreads**, so it is a bug: through `find_merchant`, a receipt whose top line
+   is `Reservations call (510) 555-0142` above `Acme Market` gives the phone line as the merchant,
+   where the same line written `510-555-0142` is passed over and gives `Acme Market` (so does
+   `Catering & Reservations (510) 555-0142` above `BLUE BOTTLE COFFEE`). The pattern
+   `\d{3}[-. )]\d{3}[-. ]\d{4}` takes one character after the area code, and `(510) 555` has two.
+   A receipt in the common order (name, address, then the phone on a line of its own) isn't
+   misread: a bare `(510) 555-0142` has no letters and is passed over anyway; the misreading
+   needs a phone line with words enough to be half letters, above the name.
+   - bug: a US phone number written with its area code in brackets isn't seen as a phone
+     number, so a line holding one can be read as the merchant. Test:
+     `test_reading.py::test_a_us_phone_number_with_its_area_code_in_brackets_is_never_the_merchant`
+     (xfail, strict). For the coordinator to file.
+
+## Batch 31
+
+Files: `web/server/tests/test_reading_edges.py`, `web/server/tests/test_reading.py` (batch 30
+follow-up only).
+
+Counts (39): killed 31, standing 0, queued 8, bug 0, still left 0.
+
+Killed: `xǁWorkerǁcall__mutmut_1`, `_17` (S9.8.4.2.1: a job is its head, naming the job, its
+fields and its file's length, then its file, each after its length; a job with no file sends an
+empty one); `xǁWorkerǁread__mutmut_1`, `_3` to `_10`, `_22` (a statement's read asks for its 30
+pages and no check, a receipt's for the check and no pages: the head each sends, read off the
+pipe); `_47`, `_48`, `_51`, `_53`, `_57`, `_66`, `_67` (S9.8.4.2.1: an answer is kept with
+exactly 20,000 lines, a line of exactly 2,000 characters, an engine named in exactly 200, and
+refused, its worker stopped, one past each, for a method it doesn't know, or with no lines or
+no engine); `xǁWorkerǁ_exactly__mutmut_8`, `xǁWorkerǁ_send__mutmut_14` (a job is sent and its
+answer read up to its deadline's last instant, and times out after it); `_exactly__mutmut_9`,
+`_10`, `_send__mutmut_15`, `_16` (S9.8.4.2: the worker's own resident memory is watched while
+sending and while awaiting, and it goes on at its 1.5 GB cap, stopped one byte past);
+`_send__mutmut_10`, `_18`, `_exactly__mutmut_12` (each pipe is watched for its own direction, a
+quarter second at a time); `_send__mutmut_19` (a write the pipe can't take yet is tried again);
+`_exactly__mutmut_22` (an answer of about 200 KB, longer than one read, is put together whole);
+`xǁWorkerǁ_recv__mutmut_13` (an answer's length of exactly 64 MiB is awaited, one more refused
+before any of it is read).
+
+Queued:
+
+- `moolakata.receipts.reading.xǁWorkerǁ_exactly__mutmut_19`: equivalent: reading up to 128 KiB
+  at a time in place of 64 KiB changes only how many reads fill the buffer, never what is read
+  (the test of an answer longer than one read passes either way).
+- `moolakata.receipts.reading.xǁWorkerǁ_exactly__mutmut_20`: equivalent: as `_19`, `1 << 17`.
+- `moolakata.receipts.reading.xǁWorkerǁ_send__mutmut_26`: equivalent: writing up to 128 KiB at
+  a time in place of 64 KiB: the pipe takes what it has room for and the rest is written after,
+  so the same bytes arrive in the same order.
+- `moolakata.receipts.reading.xǁWorkerǁ_send__mutmut_27`: equivalent: as `_26`, `1 << 17`.
+- `moolakata.receipts.reading.xǁWorkerǁ_recv__mutmut_5`: equivalent: `int.from_bytes` takes
+  `"big"` by default on Python 3.11 and later (the project pins 3.14), as batch 1's `_11`.
+- `moolakata.receipts.reading.xǁWorkerǁ_recv__mutmut_14`: equivalent: unread text: `call`
+  catches the `ValueError` and answers "the reader stopped while reading it"; its message reaches
+  no one.
+- `moolakata.receipts.reading.xǁWorkerǁ_recv__mutmut_15`: equivalent: unread text, as `_14`.
+- `moolakata.receipts.reading.xǁWorkerǁ_recv__mutmut_16`: equivalent: unread text, as `_14`.
+
+Proof: **proof pending (MojoKata/MoolaKata:47100655765, `mutate receipts.n-1 (39 changes)`)**.
+The run was started at 5:55 AM and sat queued behind the rest round. Its tooling, test map and
+stats jobs and its plan all passed; its one mutate job, which holds all 39 changes, started at
+7:00 AM and was still running at 7:29 AM. It was left running, not cancelled. Expected from the
+local tries: killed 31, survived 8 (the 8 queued). Local tries were run on a scratch copy of the
+package (PYTHONPATH, `web/VERSION`, `docs` and `web/ui` linked; the unchanged copy passed first
+and was the one imported), deleted after. Read it later with
+`prove.py MojoKata/MoolaKata h1-29-lane-5 docs/relay/batch-31.names --run 47100655765`.
+
+Doubts:
+
+- The deadline (`_exactly__mutmut_8`, `_send__mutmut_14`) is pinned as it is: a job is stopped
+  only once it has taken longer than its limit, which matches the user-facing "it took longer
+  than 60 seconds" and batch 30's "the 120th second included". If the owner reads the walk's
+  "every expiry counts from its instant on" as covering a job's time limit too, these two
+  tests and batch 30's `_start` `_29` should be xfail tests.
+- `_exactly__mutmut_12` and `_send__mutmut_18` are killed by pinning the 250 ms poll, a value
+  no requirement names. It sets how soon a worker past its time or memory is stopped. It could
+  instead be queued as an equivalent.
+- `call`'s `data=b""` default (`_1`) is killed by a direct call with no file, but every caller
+  passes data (parsing's self-test passes `b""`). For the owner: remove: the default is never
+  used.
+- Stand-ins, all outside boundaries: the existing `started` fixture (Popen gives real pipes);
+  `select.poll` wrapped to record what it watches and its waits, then passing each call to a real
+  poll; `os.write` raising `BlockingIOError` once, as a full non-blocking pipe does; a stand-in clock;
+  `resident` answering only for the worker's pid; and `w.call` giving the worker's answer for
+  the bounds test, as the existing out-of-shape test does. `Piped` now enlarges its pipe
+  (`F_SETPIPE_SZ`, Linux) for an answer of more than 64 KiB written ahead (about 200 KB here,
+  under the default 1 MiB pipe-max-size).
+- The 64 MiB answer length at the cap is tested with its length alone (it waits for the body,
+  then meets the end of the output: `EOFError`), not a real 64 MiB answer, as batch 29's
+  header-only PNG was.
+- The bracketed-phone test (batch 30 follow-up) comes from no survivor. Its reason still starts
+  "mutation bug:", the brief's form.
