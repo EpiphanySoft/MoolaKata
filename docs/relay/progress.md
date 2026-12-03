@@ -1641,3 +1641,72 @@ Doubts:
 ## Split
 
 On Dec 3 the coordinator split this lane: batches 33 to 35 (reading, retention) moved to lane 13 (branch `h1-29-lane-13`, proofs on donclaudio777) and batches 36 to 42 (retention, worker, ui/receipts) to lane 10 (branch `h1-29-lane-10`, proofs on EpiphanySoft). This lane does 29 to 32, proving on EpiphanySoft (dongryphon's runners are held by the rest round).
+
+## Batch 28 follow-up
+
+Its doubt 3 (when RapidOCR's classifier or recognizer fails, `_ocr` would raise
+`AttributeError` on a result with no `txts`): **not reachable** with the pinned rapidocr 3.10.0,
+so no test. RapidOCR returns the detection result (a `TextDetOutput`, no `txts`) only when it
+catches its own `RapidOCRError` from the classifier or the recognizer, and those are raised
+only when the classifier's `img_list` or the recognizer's `txts` is `None`. Neither can be:
+detection raises (and RapidOCR answers an empty `RapidOCROutput`) when it finds no box, so the
+later stages always get at least one crop; the classifier always answers the deep copy of the
+list it was given, and the recognizer always answers `txts` as a tuple, one per crop. A real
+failure in either stage (an ONNX Runtime error, an OpenCV error) is not a `RapidOCRError`: it
+leaves `engine()(...)` as its own exception, which the worker's `handle` turns into
+`{"error": "the reader failed (<type>)"}`, so the receipt is marked unreadable with a reason
+(S9.8.4.4), as it would be with the `AttributeError` too. A later rapidocr that answered `None`
+there would show up as "the reader failed (AttributeError)", not a wrong reading.
+
+## Batch 29
+
+Files: `web/server/tests/test_reading.py`.
+
+Counts (40): killed 30, standing 0, queued 10, bug 0, still left 0.
+
+Killed: `x_read__mutmut_18` (S9.8.4.3: an image of exactly 40 million pixels is opened, one
+more is refused for its size; PNG heads with no pixels behind them, so nothing is decoded);
+`x_read__mutmut_26` (S9.8.5: an image's read names its engine); `x_join_split_amounts__mutmut_8`
+(S9.8.2.4: `TOTAL 14 2.18` is `TOTAL 142.18`, a line with nothing split is kept);
+`x_find_total__mutmut_12`, `_14` (a total label on the last line, nothing after it, falls back
+to the largest amount); `x_find_tax__mutmut_9`, `_10`, `_15`, `_20` (a line naming a total or
+pre-tax, in capitals, is never the tax; the tax's confidence is 85); `x_find_date__mutmut_23`,
+`_41`, `_46`, `_52` (a date passed over, for no such month, no such day, the future, or over
+three years back, leaves the next one on its line, in the same format); `_43`, `_45` (S9.8.2.5.2:
+today's date and the account's opening day are read); `_48`, `_50`, `_51` (1,098 days back is
+read, 1,099 is not); `_57` to `_66` (a date with its month named or a four-digit year has
+confidence 90, one all in numbers with a two-digit year 75: the existing format table, now with
+each one's confidence); `x_find_card__mutmut_4`, `_9` (the card's confidence is 88).
+
+Queued:
+
+- `moolakata.receipts.parser.x_find_total__mutmut_1`: equivalent: `best` starts as `""` in
+  place of `None`; it is read only for its truth before a `Field` is set, and both are false.
+- `moolakata.receipts.parser.x_find_tax__mutmut_11`: equivalent: the pattern in capitals is
+  searched with `re.I`, so it matches the same.
+- `moolakata.receipts.parser.x__year__mutmut_7`: equivalent: every date pattern gives the year
+  as two digits or `20xx`, so 100 never reaches `_year` and `<= 100` is `< 100`.
+- `moolakata.receipts.parser.x__year__mutmut_8`: equivalent: as `_7`, `< 101`.
+- `moolakata.receipts.parser.x_find_date__mutmut_6`: equivalent: every pattern has three groups
+  and its order three names, so `zip(strict=None)` gives the same.
+- `moolakata.receipts.parser.x_find_date__mutmut_9`: equivalent: as `_6`, `strict` left out.
+- `moolakata.receipts.parser.x_find_date__mutmut_10`: equivalent: as `_6`, `strict=False`.
+- `moolakata.receipts.parser.x_find_date__mutmut_16`: remove: the month's group is
+  `[A-Za-z]{3,9}`, letters only (the `\.?` after it takes a dot), so `.rstrip(".")` never strips
+  anything; `rstrip(None)` (whitespace) neither.
+- `moolakata.receipts.parser.x_find_date__mutmut_17`: remove: as `_16`, `lstrip(".")`.
+- `moolakata.receipts.parser.x_find_date__mutmut_21`: remove: as `_16`, `rstrip("XX.XX")`
+  (after `lower()` there is no `X` to strip either).
+
+Proof: EpiphanySoft/MoolaKata:47077726372, run success: killed 30, survived 10 (the 10 queued).
+Local tries first, on a scratch copy of the package (PYTHONPATH, `web/VERSION`, `docs` and
+`web/ui` linked; the unchanged copy passed first and was the one imported), deleted after: the
+same 30 killed, 10 survived.
+
+Doubts:
+
+- The 40-million-pixel test uses header-only PNGs (the existing `huge_png` helper), so the one
+  at the cap is "opened and found broken" (`the image can't be opened (OSError)`), not read: a
+  real 40-million-pixel image read whole takes about 0.8 s, mostly decoding. The rule it pins is
+  the cap's bound, which the size check decides before any decoding.
+- No stand-ins: the parser on plain lines, and the real engine on a blank image.
