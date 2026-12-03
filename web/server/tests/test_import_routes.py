@@ -488,6 +488,73 @@ def test_a_statement_of_no_institution_teaches_no_layout_and_a_second_teaches_it
     assert "daily balance" in layout
 
 
+def _layout_of(server, owner_id: str, institution: str) -> dict:
+    """What an owner's layout for an institution has learned."""
+    import json
+
+    from test_statements import _layouts
+
+    return json.loads(_layouts(server)[(owner_id, institution)])
+
+
+def test_a_statement_teaches_each_kept_lines_section_as_it_was_read_by_its_line_or_its_words(
+    server, jane
+):
+    """S1.3.3.4: a statement teaches its institution's layout the sign the person gave each line
+    they kept, by the section it was read in. A line is found by its place in what was read
+    (its `line`), whatever the person changed of its words; sent with none, or with one past
+    what was read, by its date and words. A line left out teaches nothing, and one the person
+    typed in, read in no section, teaches nothing either."""
+    a = new_account(jane, institution="UMB Bank")
+    review = _import(jane, a["id"], text_pdf(UMB.splitlines()))["result"]
+    body = _body(review, acceptDifference=True)
+    rows = body["rows"]
+    # The first payroll's words changed, only its line finds it: the second, left out, is the
+    # deposits' only other line.
+    rows[0] |= {"description": "Acme payroll", "line": 0}
+    rows[1] |= {"include": False, "line": 1}
+    rows[5]["line"] = len(rows)  # the check: past what was read, found by its date and words
+    # A line the person typed in, found neither way.
+    rows.append({"date": "2026-09-25", "description": "Cash deposit", "amount": "100.00"})
+    r = jane.post(f"/ui/api/imports/{review['uploadId']}/statement", json=body)
+    assert r.status_code == 200, r.text
+    assert _layout_of(server, a["ownerId"], "UMB Bank") == {
+        "signs": {
+            "checks paid": -1,
+            "deposits and other credits": 1,
+            "withdrawals and other debits": -1,
+        },
+        "skip": [],
+    }
+
+
+def test_a_layout_keeps_what_it_learned_and_forgets_a_line_to_ignore_as_asked(server, jane):
+    """S1.3.3.4: the next statement from an institution adds to what its layout learned: a
+    section none of its kept lines is in keeps the sign it had, and the lines to ignore are
+    those the person asked for, less any they asked to stop ignoring."""
+    a = new_account(jane, institution="UMB Bank")
+    review = _import(jane, a["id"], text_pdf(UMB.splitlines()))["result"]
+    body = _body(review, remember=["Daily balance"])
+    assert jane.post(f"/ui/api/imports/{review['uploadId']}/statement", json=body).is_success
+    october = UMB.replace("09/", "10/")
+    review = _import(jane, a["id"], text_pdf(october.splitlines()))["result"]
+    body = _body(
+        review, acceptDifference=True, remember=["Online transfer"], forget=["Daily balance"]
+    )
+    for x in body["rows"][2:]:
+        x["include"] = False  # only the deposits kept
+    r = jane.post(f"/ui/api/imports/{review['uploadId']}/statement", json=body)
+    assert r.status_code == 200, r.text
+    assert _layout_of(server, a["ownerId"], "UMB Bank") == {
+        "signs": {
+            "checks paid": -1,
+            "deposits and other credits": 1,
+            "withdrawals and other debits": -1,
+        },
+        "skip": ["online transfer"],
+    }
+
+
 # ---------- brokerage statements ----------
 
 
@@ -569,6 +636,29 @@ def test_a_row_left_out_gone_or_changed_meanwhile(server):
     assert _leave_out(c, [payment]).status_code == 200
     r = _leave_out(c, [payment])
     assert r.status_code == 404
+
+
+def test_an_imports_rows_left_out_are_its_own_until_let_go_and_one_on_the_start_day_fits(server):
+    """S1.9.3: an import's route lists the rows it left out, not another import's, and not one
+    let go (Leave Them Out); a row dated on the day the loan starts fits."""
+    from edits import saved, terms
+    from test_loans_routes import BEFORE, _kept, _leave_out, _mortgage_and_checking, loan_ofx
+
+    c, _, loan = _mortgage_and_checking(server)
+    first = upload(c, loan["id"], "home.ofx", loan_ofx(*BEFORE))["result"]["importId"]
+    data = loan_ofx(("20251210", "-30.00", "d2"))
+    second = upload(c, loan["id"], "fee.ofx", data)["result"]["importId"]
+    [fee] = _kept(c, second)
+    assert (fee["date"], fee["amount"], fee["importId"]) == ("2025-12-10", "-30.00", second)
+    payment, draw = _kept(c, first)
+    assert [(x["date"], x["importId"]) for x in (payment, draw)] == [
+        ("2025-12-15", first),
+        ("2025-12-20", first),
+    ]
+    assert _leave_out(c, [fee]).status_code == 200
+    assert _kept(c, second) == []
+    saved(terms(c, loan["id"], startDate="2025-12-20"))
+    assert [x["fits"] for x in _kept(c, first)] == [False, True]
 
 
 # ---------- what is left of the routes ----------
@@ -999,7 +1089,8 @@ def statement(server, monkeypatch):
     reader's worker was asked (the time it has, the pages it may scan, whose file it is) with
     the job's state and progress as it was asked. The worker still reads it: this only watches
     its boundary, and, given a `method`, says it read the file that way (a photo's OCR); given
-    `keep`, it runs as a statement to keep (S1.3.3.6)."""
+    `keep`, it runs as a statement to keep (S1.3.3.6), read unless `reads` is off, as Settings ›
+    Imports' statement reading may be."""
     from moolakata.receipts import reading
 
     now = {"asked": [], "method": None}
@@ -1016,14 +1107,19 @@ def statement(server, monkeypatch):
     monkeypatch.setattr(reading, "Worker", Watched)
 
     def statement(
-        user_id: str, account_id: str, text: str, method: str | None = None, keep: bool = False
+        user_id: str,
+        account_id: str,
+        text: str,
+        method: str | None = None,
+        keep: bool = False,
+        reads: bool = True,
     ):
         now["job"], now["asked"], now["method"] = server.jobs.create("import", user_id), [], method
         data = text_pdf(text.splitlines())
         if keep:
-            # To keep, as the upload's route runs it with Settings' reading on.
+            # To keep, as the upload's route runs it with Settings' reading as given.
             imports._run_keep(
-                server, now["job"], account_id, user_id, data, "s.pdf", "application/pdf", True
+                server, now["job"], account_id, user_id, data, "s.pdf", "application/pdf", reads
             )
         else:
             imports._run_statement(
@@ -1071,6 +1167,37 @@ def test_a_statement_to_keep_is_read_for_its_period_and_kept_as_it_was_read(
     assert (rc["readStatus"], rc["readMethod"], rc["text"]) == ("read", "ocr", read)
     listed = jane.get(f"/ui/api/accounts/{a['id']}/imports").json()["items"]
     assert [(x["format"], x["fileName"]) for x in listed] == [("kept", "s.pdf")]
+
+
+def test_a_statement_to_keep_with_reading_off_is_kept_unread_for_the_period_typed(
+    server, jane, statement
+):
+    """S1.3.3.6: with Settings › Imports' statement reading off, a statement to keep isn't read:
+    no worker is asked, and its job's answer says it wasn't read, with no period or
+    institution, for the person to type the period. Kept, its receipt is not read and waits
+    for no reader (`off`)."""
+    a = new_account(jane, institution="UMB Bank")
+    job, asked = statement(a["ownerId"], a["id"], UMB, keep=True, reads=False)
+    assert asked == []
+    assert (job.state, job.progress, job.error) == ("done", 1.0, None)
+    found = job.result
+    assert found == {
+        "keep": True,
+        "uploadId": found["uploadId"],
+        "fileName": "s.pdf",
+        "read": False,
+        "periodStart": None,
+        "periodEnd": None,
+        "institution": None,
+        "accountId": a["id"],
+    }
+    r = jane.post(
+        f"/ui/api/imports/{found['uploadId']}/keep",
+        json={"periodStart": "2026-09-01", "periodEnd": "2026-09-30"},
+    )
+    assert r.status_code == 200, r.text
+    rc = jane.get(f"/ui/api/receipts/{r.json()['result']['receiptId']}").json()
+    assert (rc["readStatus"], rc["readMethod"], rc["text"]) == ("off", None, None)
 
 
 def _held_as(held: imports.Held) -> tuple:
