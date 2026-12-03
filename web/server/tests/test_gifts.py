@@ -1577,3 +1577,95 @@ def test_a_person_left_out_of_a_gift_goes_at_the_saves_instant_and_keeps_it(
     }
     saved(change(jane, "Gift", g, people=[lisa["id"], ann["id"], sam["id"]]))
     assert places()[sam["id"]] == (T0, None, None)
+
+
+def test_a_purchase_newly_linked_to_a_gift_is_recorded_once_about_its_account(server, jane):
+    """S7.8.4, S10.8: linking a purchase to a gift is an entry about the purchase's account,
+    made by whoever linked it and owned by the account's owner, so both see it; saving the gift
+    again with the same purchase, or taking the purchase away, records nothing more."""
+    from sqlalchemy import func, select
+
+    from moolakata.store.entities.core import Activity
+
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    john_id = make_user(server, "john", sex="male").id
+    john = sign_in(server, "john")
+    card = new_account(jane, name="Card", type="credit-card")
+    t = add(jane, card["id"], "-35.00", "2026-10-09", payee="Michaels")
+    assert share(jane, "account", card["id"], users={john_id: "write"}).status_code == 200
+    ann = person(john, name="Ann Roe")
+    g = gift(john, people=[ann["id"]], description="Paints", transactionId=t["id"])
+    g = saved(change(john, "Gift", g, description="Oil paints"))
+    saved(change(john, "Gift", g, transactionId=None))
+    with server.db.read(unscoped="test: the entries a link made") as s:
+        # Read by its words in any case, so an entry under another kind is still found.
+        linked = func.lower(Activity.kind).contains("purchase-linked")
+        rows = s.scalars(select(Activity).where(linked)).all()
+        got = [(a.kind, a.actorId, a.subjectKind, a.subjectId, a.ownerId) for a in rows]
+    assert got == [("gift.purchase-linked", john_id, "account", card["id"], jane_id)]
+    for c in (jane, john):
+        items = c.get("/ui/api/activity", params={"account": card["id"]}).json()["items"]
+        assert [x["text"] for x in items if x["actorId"] == john_id] == [
+            "John linked a purchase in Card to a gift"
+        ]
+
+
+def test_a_gift_plans_lead_is_0_to_120_days_its_budgets_zero_or_more_and_a_blank_note_none(jane):
+    """S7.7: a plan's reminder runs 0 to 120 days ahead, 0 being the day itself; each budget
+    is zero or more, each refused at its own field; a note is kept, a blank one is none."""
+    lisa = person(jane, leadDays=0, notes="Likes blue", giftBudget="0")
+    plan = lisa["plan"]
+    assert (plan["leadDays"], plan["notes"], plan["giftBudget"]) == (0, "Likes blue", "0.00")
+    plan = saved(change(jane, "GfPln", plan, notes=""))
+    assert plan["notes"] is None
+    r = change(jane, "GfPln", plan, giftBudget="-1", birthdayBudget="-0.01",
+               weddingBudget="-5", leadDays=121)  # fmt: skip
+    assert r.status_code == 422, r.text
+    assert [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]] == [
+        ("giftBudget", "amount-invalid", "Zero or more."),
+        ("birthdayBudget", "amount-invalid", "Zero or more."),
+        ("weddingBudget", "amount-invalid", "Zero or more."),
+        ("leadDays", "lead-invalid", "0 to 120 days."),
+    ]
+
+
+def test_a_gift_plan_refused_at_several_fields_carries_the_firsts_code_and_words():
+    """Each field refused at once, in the form's order; the refusal itself is the first's."""
+    from edits import new_id
+
+    from moolakata.errors import Problem
+    from moolakata.ui.gifts import PlanRecord, _plan_values
+
+    body = PlanRecord(personId=new_id("Persn"), weddingBudget="-1", leadDays=-1)
+    with pytest.raises(Problem) as e:
+        _plan_values(body)
+    p = e.value
+    assert (p.status, p.code, p.detail) == (422, "amount-invalid", "Zero or more.")
+    assert [(x.field, x.code, x.message) for x in p.errors] == [
+        ("weddingBudget", "amount-invalid", "Zero or more."),
+        ("leadDays", "lead-invalid", "0 to 120 days."),
+    ]
+
+
+def test_a_gift_plan_is_deleted_by_its_owner_alone_and_a_new_one_made_after(server, jane):
+    """S7.7, S10.3: a plan shared to change is never deleted by whom it is shared with; its
+    owner deletes it, marked as deleted by her, and may then make a new plan for the person."""
+    from moolakata.store.entities.education import GiftPlan
+
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    john_id = make_user(server, "john", sex="male").id
+    john = sign_in(server, "john")
+    lisa = person(jane)
+    plan = lisa["plan"]
+    assert share(jane, "gift-plan", plan["id"], users={john_id: "write"}).status_code == 200
+    r = remove(john, "GfPln", john.get(f"/ui/api/gift-plans/{plan['id']}").json(), confirm=True)
+    assert r.status_code == 403, r.text
+    assert [(e["field"], e["code"]) for e in r.json()["errors"]] == [(None, "read-only")]
+    plan = jane.get(f"/ui/api/gift-plans/{plan['id']}").json()
+    assert remove(jane, "GfPln", plan, confirm=True).status_code == 200
+    with server.db.read(unscoped="test: who deleted a plan") as s:
+        gp = s.get(GiftPlan, plan["id"])
+        assert (gp.deletedAt, gp.deletedById) == (T0, jane_id)
+    again = make(jane, "GfPln", personId=lisa["id"])
+    assert again.status_code == 200, again.text
+    assert again.json()["id"] != plan["id"]
