@@ -214,3 +214,64 @@ Doubts:
   tries on a scratch copy of the package (PYTHONPATH, `web/VERSION`, `docs` and `web/ui`
   linked; the unchanged copy passed first and the import came from the copy), deleted after:
   28 killed (with `x_storage__mutmut_44`), the 10 queued survived.
+
+## Batch 39
+
+Files: `web/server/tests/test_receipts_worker.py` (four tests added: the CSV proposal's trade
+columns, the self-test's sockets, the loop on real pipes); `web/server/tests/test_receipts_ui.py`
+(new, for `ui/receipts.py`: lane 5 keeps `test_receipts_edges.py`, and batches 40 to 42, on the
+same module, can add to it).
+
+Counts (26): killed 21, standing 0, queued 5, bug 0, still left 0.
+
+Killed: `x_handle__mutmut_90`, `_92`–`_96` (S1.3.2: a CSV proposal guesses the action, symbol,
+quantity, price and fees only when the job says the account holds instruments, `trades`);
+`x_selftest__mutmut_8`, `_10`, `_42` (S9.8.4.2: the self-test's network socket is an internet
+one, and a local one is a Unix socket or a pair, either doing: four refusals stood in);
+`x_main__mutmut_17`, `_21`, `_22`, `_24`, `_28`, `_29` (the loop opens its two pipes in binary
+read and write: real pipe and file descriptors, opened in the mode it asks), `_39`, `_40` (it
+lowers its priority by 10 once ready), `_52`, `_57`, `_65` (each job is done on the bytes of the
+file sent after it; an empty file and one that never came are both empty: "The file is empty.");
+`x__own__mutmut_20` (S9.3: a link the reader doesn't read carries no access; the access check
+restating the session's scoping, so tested with the server's session, where a link of Jane's
+account is listed for the admin, who reads none of it).
+
+Queued:
+
+- `moolakata.receipts.worker.x_handle__mutmut_69`: equivalent: a thumbnail's media type is only
+  told apart as `application/pdf`; "" and "XXXX" both take the image path, and differ only in a
+  log line nobody reads.
+- `moolakata.receipts.worker.x_selftest__mutmut_9`: equivalent: `socket.socket(AF_INET)` is a
+  stream socket already (`SOCK_STREAM` is the type's default).
+- `moolakata.receipts.worker.x_selftest__mutmut_16`: equivalent: as `_9`, for `AF_UNIX`.
+- `moolakata.receipts.worker.x_selftest__mutmut_15`: equivalent: `socket.socket(SOCK_STREAM)`
+  makes the same socket: `SOCK_STREAM` and `AF_UNIX` are both 1 on Linux, so the family it
+  passes is `AF_UNIX` and the type its default.
+- `moolakata.ui.receipts.x__own__mutmut_3`: remove: `if user_id is not None` guards a None no
+  caller passes (`row` and `_links` default `user_id` to None; every caller gives the reader's
+  id), and with none `access.perms` finds no row anyway (an access view's `userId` is never
+  null), so no output differs.
+
+Proof: `EpiphanySoft/MoolaKata:47096472167`, run success: killed 21, survived 4, timeout 1
+(`x_selftest__mutmut_9`, queued: see the doubts).
+
+Doubts:
+
+- `x__own__mutmut_20` is counted killed under the standing access-check kind: in a user's session
+  every link listed has a row in `ReceiptLinkAccess` (the session is scoped by that view), so
+  `held` is never None there; only the server's session reaches it. If the coordinator reads it
+  instead as a guard restating another, it would be `remove:`, but the brief says the access
+  check is kept as a second guard.
+- `x_selftest__mutmut_9` showed timeout in the proof, not survived. It makes the same socket as
+  the code (a stream socket is `socket.socket`'s default type), and it survived locally in seconds,
+  so the timeout looks like the shared runner's load, not a catch. It stays queued `equivalent:`.
+- Stand-ins: the self-test's kernel refusals (a socket of a refused family, or a pair, raises
+  PermissionError; a socket wrapping a descriptor already made is never refused, as
+  `socket.socketpair` wraps its two through `socket.socket`); the loop's `_preload` and
+  `_lock_down` (as `test_reader_worker.py` does) and `os.nice` (recorded: a real nice can't be
+  undone in the test's process); `os.fdopen` maps the fd numbers 0 and 1 to a real pipe and a
+  real file and opens them with the real `os.fdopen` in the mode asked. The link test writes its
+  Receipt and ReceiptLink rows directly (as `test_access.py` does), with a real user, account and
+  transaction through the routes (0.8 s). Local tries on a scratch copy of the package
+  (PYTHONPATH, `web/VERSION`, `docs` and `web/ui` linked; the unchanged copy passed first and the
+  import came from the copy), deleted after: 21 killed, the 5 queued survived.
