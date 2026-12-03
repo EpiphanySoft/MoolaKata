@@ -1161,6 +1161,65 @@ def test_an_ofx_brokers_income_and_other_actions_name_their_security():
     ]
 
 
+def test_a_reinvestments_income_row_is_its_dividend_on_its_day_security_and_memo():
+    """S2.5: a reinvestment is a dividend plus a buy. The dividend row is on the buy's day, of
+    its security, with its memo, under the buy's id marked `-in` (so the two stay apart), for
+    the amount the buy spends; its dividend type is the one its income type names, and
+    ordinary when the income type names none (interest or other income reinvested)."""
+    vti = b"922908769"
+    rows = _broker(
+        b"<REINVEST><INVTRAN><FITID>R1<DTTRADE>20260302<MEMO>Dividend reinvested</INVTRAN>"
+        + _sec(vti)
+        + b"<INCOMETYPE>DIV<TOTAL>-100.00<SUBACCTSEC>CASH<UNITS>0.4<UNITPRICE>250.00"
+        b"</REINVEST>\n<REINVEST><INVTRAN><FITID>R2<DTTRADE>20260303<MEMO>Sweep interest"
+        b"</INVTRAN>"
+        + _sec(vti)
+        + b"<INCOMETYPE>INTEREST<TOTAL>-4.00<SUBACCTSEC>CASH<UNITS>0.016<UNITPRICE>250.00"
+        b"</REINVEST>\n"
+    )
+    key = vti.decode()
+    assert rows == [
+        Row(
+            dt.date(2026, 3, 2),
+            "dividend",
+            D("100.00"),
+            "R1-in",
+            memo="Dividend reinvested",
+            security=key,
+            dividendType="ordinary",
+        ),
+        Row(
+            dt.date(2026, 3, 2),
+            "reinvest",
+            D("-100.00"),
+            "R1",
+            memo="Dividend reinvested",
+            security=key,
+            quantity=D("0.4"),
+            price=D("250.00"),
+        ),
+        Row(
+            dt.date(2026, 3, 3),
+            "dividend",
+            D("4.00"),
+            "R2-in",
+            memo="Sweep interest",
+            security=key,
+            dividendType="ordinary",
+        ),
+        Row(
+            dt.date(2026, 3, 3),
+            "reinvest",
+            D("-4.00"),
+            "R2",
+            memo="Sweep interest",
+            security=key,
+            quantity=D("0.016"),
+            price=D("250.00"),
+        ),
+    ]
+
+
 def _seclist(items: bytes) -> dict[str, Security]:
     """The securities of a broker's OFX file whose securities list is `items`."""
     data = (FIX / "brokerage.ofx").read_bytes()
@@ -1269,15 +1328,22 @@ def test_an_ofx_option_is_named_by_its_occ_ticker_its_name_or_its_terms_in_that_
     }
 
 
-def test_an_ofx_contract_of_0_shares_gives_no_shares_a_contract():
-    """S3.2.1: an option's SHPERCTRCT of 0 says nothing of its shares a contract: the file
-    gives none, rather than a contract of no shares."""
-    got = _seclist(
-        b"<OPTINFO>"
-        + _secinfo(b"O1", b"OTHER", b"A contract", b"AAPL260918P00150000")
-        + b"<OPTTYPE>PUT<STRIKEPRICE>150<DTEXPIRE>20260918<SHPERCTRCT>0</OPTINFO>\n"
-    )
-    assert got["O1"].multiplier is None
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: an option's SHPERCTRCT of 0 is read as no multiplier (100 shares a "
+    "contract), not refused (#736)",
+)
+def test_an_ofx_contract_of_0_shares_is_refused_naming_its_security():
+    """S3.2.1, R3.11: a 0 is refused, never read as a default. An option whose SHPERCTRCT is 0
+    holds no shares a contract that can be, so the file is refused, naming the security, rather
+    than the contract being given 100. (See GH #736)"""
+    with pytest.raises(ReadError) as refused:
+        _seclist(
+            b"<OPTINFO>"
+            + _secinfo(b"O1", b"OTHER", b"A contract", b"AAPL260918P00150000")
+            + b"<OPTTYPE>PUT<STRIKEPRICE>150<DTEXPIRE>20260918<SHPERCTRCT>0</OPTINFO>\n"
+        )
+    assert "AAPL260918P00150000" in str(refused.value) or "A contract" in str(refused.value)
 
 
 def test_an_ofx_brokers_period_balance_and_positions_are_on_the_days_written():
@@ -1318,6 +1384,9 @@ def test_an_ofx_brokers_period_balance_and_positions_are_on_the_days_written():
     [
         ("O:AAPL  250117C00150000", "AAPL250117C00150000"),
         ("aapl 01/17/25 $150 c", "AAPL250117C00150000"),
+        ("AAPL 02/29/00 150.00 C", "AAPL000229C00150000"),  # 00 is 2000, a leap year
+        ("AAPL 01/21/2000 150.00 C", "AAPL000121C00150000"),
+        ("AAPL 01/21/0000 150.00 C", None),  # no year 0
         ("-AAPL250117C150", "AAPL250117C00150000"),
         ("-MSFT261218P482.5", "MSFT261218P00482500"),
         ("AAPL251317C00150000", None),  # month 13
@@ -1328,8 +1397,9 @@ def test_an_ofx_brokers_period_balance_and_positions_are_on_the_days_written():
     ],
 )
 def test_an_option_is_named_by_its_occ_ticker_however_written(text, ticker):
-    """S3.2: the OCC ticker, a statement's dated form and the short form; a day that isn't
-    one, or anything else, is no option."""
+    """S3.2: the OCC ticker, a statement's dated form and the short form; a dated form's
+    two-digit year is in the 2000s, a four-digit one as written. A day that isn't one, or
+    anything else, is no option."""
     from moolakata.importers.parsed import occ_symbol
 
     assert occ_symbol(text) == ticker
@@ -1369,8 +1439,58 @@ def test_a_parsed_file_crosses_the_pipe_whole():
     assert p.positions[0].marketValue == D("10.50") and p.balances == [(dt.date(2026, 9, 30), D(5))]
 
 
+def test_a_parsed_files_every_field_crosses_the_pipe_as_it_was():
+    """S9.8.4.2: what the reader's worker finds reaches the server as it found it, the file's
+    account number and kind included (the import is matched to an account by them)."""
+    from moolakata.importers.parsed import ParsedFile, from_json, to_json
+
+    p = ParsedFile(
+        format="ofx",
+        rows=[
+            Row(
+                dt.date(2026, 9, 1),
+                "sell",
+                D("990.00"),
+                "F1",
+                payee="Broker",
+                memo="Sold",
+                security="X",
+                quantity=D(2),
+                price=D("500.00"),
+                fees=D("10.00"),
+                dividendType="ordinary",
+                splitRatio=D("1.5"),
+                runningBalance=D("1000.00"),
+                relFitId="F0",
+            )
+        ],
+        securities={"X": Security("X", "XYZ", "Example Co", "option", "123456789", 100)},
+        positions=[Position("X", dt.date(2026, 9, 30), D(1), D("10.50"))],
+        balances=[(dt.date(2026, 9, 30), D("5.00"))],
+        coveredFrom=dt.date(2026, 8, 1),
+        coveredTo=dt.date(2026, 9, 30),
+        institution="Example",
+        accountNumber="X1234567",
+        accountKind="investment",
+    )
+    assert from_json(to_json(p)) == p
+
+
 ROW = {"date": "2026-09-01", "kind": "buy", "amount": "-10.00"}
 SEC = {"key": "X", "instrumentClass": "etf"}
+
+
+def test_a_field_exactly_at_its_bound_crosses_the_pipe():
+    """S9.8.4.2: a text of its longest length, a number of 40 characters, and a count of 1 or of
+    10,000 are well formed; one past each is refused."""
+    from moolakata.importers.parsed import from_json
+
+    row = ROW | {"kind": "k" * 30, "memo": "m" * 500, "amount": "1" * 40}
+    for count in (1, 10_000):
+        p = from_json(_parsed(rows=[row], securities={"X": SEC | {"multiplier": count}}))
+        assert (p.rows[0].kind, p.rows[0].memo) == ("k" * 30, "m" * 500)
+        assert p.rows[0].amount == D("1" * 40)
+        assert p.securities["X"].multiplier == count
 
 
 @pytest.mark.parametrize(
@@ -1383,6 +1503,7 @@ SEC = {"key": "X", "instrumentClass": "etf"}
         ({"rows": [ROW | {"date": "2026-13-01"}]}, "a date"),
         ({"rows": [ROW | {"kind": None}]}, "a text field"),
         ({"rows": [ROW | {"kind": "k" * 31}]}, "a text field"),
+        ({"rows": [ROW | {"memo": "m" * 501}]}, "a text field"),
         ({"rows": [ROW | {"amount": 10}]}, "a number"),
         ({"rows": [ROW | {"amount": "1" * 41}]}, "a number"),
         ({"rows": [ROW | {"amount": "ten"}]}, "a number"),
