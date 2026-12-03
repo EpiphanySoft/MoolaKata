@@ -1320,3 +1320,78 @@ def test_an_email_change_mails_the_new_address_a_link_to_confirm_it_for_a_day(se
         row = accounts._take(s, token, "email-change")
         assert (row.userId, row.data) == (hal.id, "hal@new.lan")
         assert s.get(User, hal.id).email == "hal@home.lan"
+
+
+def _email_link(server, user: User, address: str) -> str:
+    """An email-change link to `address`, as `request_email_change` keeps one, for 24 hours."""
+    with server.db.tx(unscoped="test") as s:
+        return accounts._issue(
+            s, s.get(User, user.id), "email-change", dt.timedelta(hours=24), address
+        )
+
+
+def test_a_confirmed_email_change_takes_effect_tells_the_old_address_and_is_the_users_own_doing(
+    server, frozen
+):
+    # S10.1.5: the new address takes effect when its link is opened; S10.1.9: the old address
+    # is told, once the change took effect, so a change the person didn't make is noticed;
+    # S10.8: logged as the user's own doing, about them, theirs and the admins', naming the field.
+    hal = make_user(server, "hal")
+    token = _email_link(server, hal, "hal@new.lan")
+    with server.db.tx(unscoped="test") as s:
+        assert accounts.confirm_email_change(s, token, server.services).id == hal.id
+    with server.db.read(unscoped="test") as s:
+        assert s.get(User, hal.id).email == "hal@new.lan"
+        (a,) = s.scalars(select(Activity).where(Activity.kind == "user.email-changed")).all()
+        assert (a.actorId, a.subjectKind, a.subjectId, a.ownerId, a.forAdmins, a.detail) == (
+            hal.id,
+            "user",
+            hal.id,
+            hal.id,
+            True,
+            '{"fields": ["email"]}',
+        )
+    (msg,) = mails(server)
+    assert (msg["To"], msg["Subject"]) == (
+        "hal@home.lan",
+        "Your MoolaKata email address was changed",
+    )
+    assert msg.get_content() == (
+        "Hello Hal,\n\nThe email address for hal on MoolaKata is now hal@new.lan. This address "
+        "no longer receives its emails.\n\nIf you did not make this change, tell an admin at "
+        "once.\n"
+    )
+
+
+def test_an_email_change_confirming_the_address_held_tells_no_one(server, frozen):
+    # S10.1.9: the old address is told only once a change took effect; a link to the address
+    # the user already holds (their own is never taken, S10.1.1) changes nothing to tell.
+    hal = make_user(server, "hal")
+    token = _email_link(server, hal, "hal@home.lan")
+    with server.db.tx(unscoped="test") as s:
+        accounts.confirm_email_change(s, token, server.services)
+    with server.db.read(unscoped="test") as s:
+        assert s.get(User, hal.id).email == "hal@home.lan"
+    assert mails(server) == []
+
+
+def test_an_email_change_link_of_a_user_removed_or_switched_off_changes_nothing(server, frozen):
+    # S10.1.7: a user switched off can't confirm an address through a link mailed earlier; nor
+    # can a removed one (a linked server's user, S10.3.3), though still marked active.
+    gone, off = make_user(server, "gon"), make_user(server, "off")
+    tokens = [_email_link(server, u, f"{u.username}@new.lan") for u in (gone, off)]
+    with server.db.tx(unscoped="test") as s:
+        s.get(User, gone.id).mark_deleted(None)
+        s.get(User, off.id).active = False
+    for u, token in zip((gone, off), tokens, strict=True):
+        with pytest.raises(Problem) as e, server.db.tx(unscoped="test") as s:
+            accounts.confirm_email_change(s, token, server.services)
+        assert (e.value.status, e.value.code, e.value.detail) == (
+            404,
+            "link-not-valid",
+            "This link has expired or was already used.",
+        ), u.username
+        with server.db.read(unscoped="test") as s:
+            assert s.get(User, u.id).email == u.email, u.username
+    assert mails(server) == []
+    assert "user.email-changed" not in kinds(server)
