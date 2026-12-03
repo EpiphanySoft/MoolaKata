@@ -692,21 +692,24 @@ def statement(server, monkeypatch):
     """A statement's import run here, to its end, as the pool runs it: its job, and what the
     reader's worker was asked (the time it has, the pages it may scan, whose file it is) with
     the job's state and progress as it was asked. The worker still reads it: this only watches
-    its boundary."""
+    its boundary, and, given a `method`, says it read the file that way (a photo's OCR)."""
     from moolakata.receipts import reading
 
-    now = {"asked": []}
+    now = {"asked": [], "method": None}
 
     class Watched(reading.Worker):
         def read(self, data, media, limit=reading.TIME_LIMIT, pages=None, *, user, check=False):
             job = now["job"]
             now["asked"].append((limit, pages, user, job.state, job.progress))
-            return super().read(data, media, limit, pages, user=user, check=check)
+            got = super().read(data, media, limit, pages, user=user, check=check)
+            if now["method"] and got[0] == "ok":
+                got = (*got[:2], now["method"], *got[3:])
+            return got
 
     monkeypatch.setattr(reading, "Worker", Watched)
 
-    def statement(user_id: str, account_id: str, text: str):
-        now["job"], now["asked"] = server.jobs.create("import", user_id), []
+    def statement(user_id: str, account_id: str, text: str, method: str | None = None):
+        now["job"], now["asked"], now["method"] = server.jobs.create("import", user_id), [], method
         data = text_pdf(text.splitlines())
         imports._run_statement(
             server, now["job"], account_id, user_id, data, "s.pdf", "application/pdf"
@@ -968,6 +971,370 @@ def test_a_brokerage_statement_is_held_under_its_name_for_its_check(server, jane
     # The reader gives each line with its runs of spaces as one.
     read = [" ".join(x.split()) for x in SCHWAB.splitlines()]
     assert _held_as(held) == (a["id"], a["ownerId"], "s.pdf", read, "text")
+
+
+def _instruments(server, *made: tuple) -> dict[str, str]:
+    """Instruments MoolaKata knows, as a security's first trade or a price source makes them:
+    (symbol, name, class[, CUSIP]) each; their ids by symbol, else by name."""
+    from moolakata.store.repos import ledger as repo
+
+    with server.db.tx(unscoped="test") as s:
+        return {m[0] or m[1]: repo.instrument(s, *m).id for m in made}
+
+
+def _bought(c, account_id: str, *buys: tuple) -> None:
+    """Buys entered in an account: (symbol, quantity, price, day) each."""
+    from decimal import Decimal
+
+    from edits import make
+
+    for sym, qty, price, day in buys:
+        amount = (-Decimal(qty) * Decimal(price)).quantize(Decimal("0.01"))
+        r = make(
+            c,
+            "Txn",
+            accountId=account_id,
+            date=day,
+            kind="buy",
+            symbol=sym,
+            quantity=qty,
+            price=price,
+            amount=str(amount),
+        )
+        assert r.status_code == 200, r.text
+
+
+def _ignoring(server, owner_id: str, institution: str, *starts: str) -> None:
+    """What a person asked to be ignored on their brokerage statements from an institution, as
+    a statement's save keeps it (S1.3.3.4)."""
+    import json
+
+    from moolakata import ids as idgen
+    from moolakata.importers import brokerage
+    from moolakata.store.entities.accounts import StatementLayout
+
+    with server.db.tx(unscoped="test") as s:
+        s.add(
+            StatementLayout(
+                id=idgen.new_id("Lyout"),
+                ownerId=owner_id,
+                institution=institution,
+                layout=json.dumps(brokerage.learn(None, list(starts))),
+            )
+        )
+
+
+def test_a_brokerage_photo_is_held_to_be_kept_naming_its_period_or_none(server, jane, statement):
+    """S1.3.3.8, S1.3.3.6: a photo or scan of a brokerage statement isn't read, its tables not
+    surviving OCR reliably: its job fails in words saying so, and it is held as it was read,
+    under its name and its person's, to be kept if they like; its period is the one it names,
+    none when it names none."""
+    from test_brokerage import EMPOWER
+
+    a = new_account(jane, name="Acme 401(k)", type="401k", institution="Empower")
+    me = a["ownerId"]
+    lines = [x for x in EMPOWER.splitlines() if not x.startswith("Statement Period")]
+    job, _ = statement(me, a["id"], "\n".join(lines), method="ocr")
+    assert (job.state, job.progress, job.result) == ("failed", 0.1, None)
+    assert job.error == {
+        "code": "brokerage-photo",
+        "message": "A photo of a brokerage statement isn't read: its tables don't survive OCR "
+        "reliably. Upload the PDF to have it read, or keep this one.",
+        "uploadId": job.error["uploadId"],
+        "fileName": "s.pdf",
+        "periodStart": None,
+        "periodEnd": None,
+    }
+    held = imports._held[job.error["uploadId"]]
+    # The reader gives each line with its runs of spaces as one.
+    read = [" ".join(x.split()) for x in lines]
+    assert _held_as(held) == (a["id"], me, "s.pdf", read, "ocr")
+    assert held.statement is None
+
+
+def test_a_brokerage_statement_is_read_for_its_check_against_what_the_account_holds(
+    server, jane, statement, monkeypatch
+):
+    """S1.3.3.8: a brokerage statement is read with what its owner asked to ignore on their
+    statements from its institution (S1.3.3.4), and named by the institution it names. Its
+    summary and the totals of its cash lines are shown, its positions each beside what the
+    account held on the period's last day (never since), a difference its own trade lines
+    account for pointed at; the cash line is checked against the account's cash and matched to
+    no instrument, whatever its symbol. Its activity is marked as already in the account or
+    not (S1.3.3.3), and it is held, as read and parsed, for the person's check."""
+    from decimal import Decimal as D
+
+    from test_accounts import add
+    from test_brokerage import SCHWAB
+
+    monkeypatch.setattr(clock, "_fixed", dt.datetime(2026, 10, 13, 12, tzinfo=dt.UTC))
+    a = new_account(jane, name="Individual Brokerage", type="brokerage", institution="Schwab")
+    me = a["ownerId"]
+    ids = _instruments(
+        server,
+        ("AAPL", "Apple Inc", "equity"),
+        ("VTI", "Vanguard Total Stock Market ETF", "etf"),
+        ("SCHD", "Schwab US Dividend Equity ETF", "etf"),
+        # The sweep fund is an instrument too, priced as any fund is.
+        ("SWVXX", "Schwab Value Advantage Money Fund", "mutual-fund"),
+    )
+    _ignoring(server, me, "Schwab", "Deposit MoneyLink")
+    add(jane, a["id"], "145000.00", day="2026-01-02", payee="Opening deposit")
+    # AAPL short by the buy on the 12th (a buy since the period's end is no matter), SCHD
+    # short by the reinvestment; the deposit is there.
+    _bought(
+        jane,
+        a["id"],
+        ("AAPL", "140", "180.00", "2026-01-05"),
+        ("VTI", "412", "240.00", "2026-01-05"),
+        ("SCHD", "598.1020", "26.00", "2026-01-05"),
+        ("AAPL", "5", "250.00", "2026-10-05"),
+    )
+    add(jane, a["id"], "1500.00", day="2026-09-15", payee="MoneyLink Transfer")
+    job, _ = statement(me, a["id"], SCHWAB)
+    assert (job.state, job.progress, job.error) == ("done", 1.0, None)
+
+    def position(label, symbol, figures, cash, held, held_basis, hint=None) -> dict:
+        quantity, price, value, basis = (D(x) if x else None for x in figures)
+        return {
+            "label": label,
+            "symbol": symbol,
+            "instrumentId": None if cash else ids[symbol],
+            "quantity": quantity,
+            "price": price,
+            "marketValue": value,
+            "costBasis": basis,
+            "cash": cash,
+            "held": D(held),
+            "heldBasis": D(held_basis) if held_basis else None,
+            "difference": quantity - D(held),
+            "hint": hint,
+        }
+
+    def line(day, description, amount, kind, symbol=None, trade=(), present=False, ignored=None):
+        quantity, price = (D(x) for x in trade) if trade else (None, None)
+        return {
+            "date": day,
+            "description": description,
+            "amount": D(amount),
+            "kind": kind,
+            "notRead": kind == "trade",
+            "symbol": symbol,
+            "quantity": quantity,
+            "price": price,
+            "present": present,
+            "ignored": ignored,
+        }
+
+    assert job.result == {
+        "needsReview": True,
+        "kind": "brokerage",
+        "uploadId": job.result["uploadId"],
+        "fileName": "s.pdf",
+        "method": "text",
+        "accountId": a["id"],
+        "institution": "Charles Schwab & Co., Inc.",
+        "periodStart": "2026-09-01",
+        "periodEnd": "2026-09-30",
+        "summary": {
+            "starting": D("241380.12"),
+            "ending": D("246550.65"),
+            "deposits": D("1500.00"),
+            "withdrawals": D("0.00"),
+            "income": D("412.87"),
+            "change": D("3257.66"),
+        },
+        "totals": {"deposits": D("1500.00"), "withdrawals": D(0), "income": D("93.60")},
+        "snapshot": False,
+        "positions": [
+            position(
+                "AAPL APPLE INC",
+                "AAPL",
+                ("150.0000", "254.74", "38210.50", "26104.00"),
+                False,
+                "140",
+                "25200.00",
+                "the Sep 12 purchase of 10.0000 isn't entered yet",
+            ),
+            position(
+                "VTI VANGUARD TOTAL STOCK MARKET ETF",
+                "VTI",
+                ("412.0000", "303.74", "125140.88", "98410.00"),
+                False,
+                "412",
+                "98880.00",
+            ),
+            position(
+                "SCHD SCHWAB US DIVIDEND EQUITY ETF",
+                "SCHD",
+                ("603.2140", "28.72", "17322.11", "15901.22"),
+                False,
+                "598.102",
+                "15550.65",
+                "the Sep 24 reinvestment of 5.1120 isn't entered yet",
+            ),
+            # The cash on the period's last day: the deposits less the buys before it.
+            position(
+                "SWVXX SCHWAB VALUE ADVANTAGE MONEY INV",
+                "SWVXX",
+                ("6214.33", "1", "6214.33", None),
+                True,
+                "6869.35",
+                None,
+            ),
+        ],
+        "activity": [
+            line("2026-09-12", "Buy AAPL APPLE INC", "-2389.10", "trade", "AAPL",
+                 ("10.0000", "238.91")),
+            line("2026-09-15", "Deposit MoneyLink Transfer from Joint Household", "1500.00",
+                 "deposit", present=True, ignored="deposit moneylink"),
+            line("2026-09-24", "Dividend SCHD SCHWAB US DIVIDEND EQUITY ETF", "87.42",
+                 "dividend", "SCHD"),
+            line("2026-09-24", "Reinvest Shares SCHD SCHWAB US DIVIDEND EQUITY ETF", "-87.42",
+                 "trade", "SCHD", ("5.1120", "17.10")),
+            line("2026-09-30", "Interest Bank Interest SWVXX", "6.18", "interest"),
+        ],
+    }  # fmt: skip
+    held = imports._held[job.result["uploadId"]]
+    # The reader gives each line with its runs of spaces as one.
+    read = [" ".join(x.split()) for x in SCHWAB.splitlines()]
+    assert _held_as(held) == (a["id"], me, "s.pdf", read, "text")
+    assert [x.description for x in held.statement.activity] == [
+        x["description"] for x in job.result["activity"]
+    ]
+
+
+TRADES = """Charles Schwab & Co., Inc.
+Statement Period: September 1-30, 2026
+Ending Value $60,000.00
+Positions - Equities
+AAPL APPLE INC 140.0000 250.00 35,000.00
+MSFT MICROSOFT CORP 60.0000 400.00 24,000.00
+NVDA NVIDIA CORP 20.0000 50.00 1,000.00
+Transaction Detail
+09/12 Sell AAPL APPLE INC 10.0000 238.91 2,389.10
+09/20 Stock split MSFT MICROSOFT CORP 10.0000 0.00 0.00
+09/22 Buy NVDA NVIDIA CORP (1,000.00)
+"""
+
+
+def test_a_difference_is_pointed_at_only_by_a_trade_line_of_its_quantity(server, jane, statement):
+    """S1.3.3.8.2: a difference the statement's own trade lines account for is pointed at, a
+    sale taking away what a purchase adds; a corporate action is no trade, and a trade line
+    whose quantity isn't read accounts for nothing."""
+    from decimal import Decimal as D
+
+    a = new_account(jane, name="Individual Brokerage", type="brokerage", institution="Schwab")
+    _bought(
+        jane,
+        a["id"],
+        ("AAPL", "150", "180.00", "2026-01-05"),
+        ("MSFT", "50", "300.00", "2026-01-05"),
+        ("NVDA", "10", "40.00", "2026-01-05"),
+    )
+    job, _ = statement(a["ownerId"], a["id"], TRADES)
+    assert job.state == "done", job.error
+    got = [(p["symbol"], p["difference"], p["hint"]) for p in job.result["positions"]]
+    assert got == [
+        ("AAPL", D("-10.0000"), "the Sep 12 sale of 10.0000 isn't entered yet"),
+        ("MSFT", D("10.0000"), None),
+        ("NVDA", D("10.0000"), None),
+    ]
+    kinds = [(x["kind"], x["symbol"], x["quantity"]) for x in job.result["activity"]]
+    assert kinds == [
+        ("trade", "AAPL", D("10.0000")),
+        ("corporate-action", "MSFT", D("10.0000")),
+        ("trade", "NVDA", None),
+    ]
+
+
+def test_a_brokerage_statement_naming_no_institution_or_period_takes_its_accounts_and_lines(
+    server, jane, statement, monkeypatch
+):
+    """S1.3.3.8: a statement naming no institution is named by its account's; one naming no
+    period is dated by its activity, its days in today's year. A position is matched by its
+    CUSIP, or by a fund's name (S1.3.3.8.2); the cash line by nothing."""
+    from test_brokerage import PLAIN
+
+    monkeypatch.setattr(clock, "_fixed", dt.datetime(2026, 10, 13, 12, tzinfo=dt.UTC))
+    a = new_account(jane, name="Brokerage", type="brokerage", institution="Example Brokerage")
+    ids = _instruments(
+        server,
+        ("VTI", "Vanguard Total Stock Market ETF", "etf", "922908769"),
+        ("BND", "Bond Fund", "mutual-fund"),
+        (None, "Money market", "mutual-fund"),
+    )
+    job, _ = statement(a["ownerId"], a["id"], PLAIN)
+    assert job.state == "done", job.error
+    got = job.result
+    assert (got["institution"], got["periodStart"], got["periodEnd"]) == (
+        "Example Brokerage",
+        "2026-09-03",
+        "2026-09-09",
+    )
+    assert [(p["label"], p["instrumentId"]) for p in got["positions"]] == [
+        ("922908769 VANGUARD TOTAL STOCK MARKET", ids["VTI"]),
+        ("Bond Fund", ids["BND"]),
+        ("Money market", None),
+        ("Vanguard Target Retirement 2045 Fund", None),
+    ]
+
+
+def test_a_plan_statement_naming_no_period_and_no_activity_has_none(
+    server, jane, statement, monkeypatch
+):
+    """S1.3.3.8: a plan statement naming no period and holding no activity is read with none,
+    its positions checked against what the plan holds today."""
+    from test_brokerage import EMPOWER
+
+    monkeypatch.setattr(clock, "_fixed", dt.datetime(2026, 10, 13, 12, tzinfo=dt.UTC))
+    a = new_account(jane, name="Acme 401(k)", type="401k", institution="Empower")
+    lines = [x for x in EMPOWER.splitlines() if not x.startswith("Statement Period")]
+    job, _ = statement(a["ownerId"], a["id"], "\n".join(lines))
+    assert job.state == "done", job.error
+    got = job.result
+    assert (got["kind"], got["periodStart"], got["periodEnd"], got["snapshot"]) == (
+        "brokerage",
+        None,
+        None,
+        True,
+    )
+    assert [(p["label"], p["held"]) for p in got["positions"]] == [
+        ("Vanguard Target Retirement 2045 Trust", None),
+        ("Stable Value Fund", None),
+    ]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a brokerage account naming no institution never reads with what was "
+    "learned",
+)
+def test_a_brokerage_statement_into_an_account_naming_no_institution_is_read_with_its_layout(
+    server, jane
+):
+    """S1.3.3.8, S1.3.3.4: what a person corrects on a brokerage statement is learned per
+    institution, as for banks: into an account naming none, it is kept under the institution
+    the statement names, and the next statement from it is read with it."""
+    from test_brokerage import SCHWAB
+    from test_statements import _layouts
+
+    a = new_account(jane, name="Individual Brokerage", type="brokerage", institution=None)
+    pdf = text_pdf(SCHWAB.splitlines())
+    review = _import(jane, a["id"], pdf)["result"]
+    body = {
+        "periodStart": review["periodStart"],
+        "periodEnd": review["periodEnd"],
+        "endingValue": review["summary"]["ending"],
+        "remember": ["Deposit MoneyLink"],
+    }
+    r = jane.post(f"/ui/api/imports/{review['uploadId']}/brokerage", json=body)
+    assert r.status_code == 200, r.text
+    assert [k[1] for k in _layouts(server)] == ["Charles Schwab & Co., Inc."]
+    again = _import(jane, a["id"], pdf)["result"]
+    assert [x["ignored"] for x in again["activity"]] == [
+        None, "deposit moneylink", None, None, None
+    ]  # fmt: skip
 
 
 def test_a_statement_read_by_one_who_only_reads_the_account_holds_nothing(server, statement):
