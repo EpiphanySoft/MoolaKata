@@ -418,3 +418,23 @@ Doubts:
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 31 killed by the new tests alone, mutmut_29 and 32 survived; the scratch copy is deleted.
 - The blank-name test pins `""`: the route's `GroupRecord.name` is a plain `str`, so `""` reaches `create_group` (a name of spaces is already pinned through the route by `test_a_groups_name_is_checked_at_its_field_and_its_own_in_another_case_is_free`).
 - Case-blind group names are pinned as the code has them (and as `test_groups` already pins through the route); S10.1.8 doesn't say it in words.
+
+## Batch 18 follow-up
+
+The coordinator read batch 18's proof (MojoKata/MoolaKata:47027901687) once it ended: killed 37, survived 1 (`moolakata.auth.users.x_update_user__mutmut_22`, the one queued). Its 37 still left, proof pending, are killed: batch 18's counts are killed 37, standing 0, queued 1, bug 0, still left 0.
+
+## Batch 20
+
+Files: `web/server/tests/test_users.py` (a new section at its end, "a group edited, called directly": `test_a_group_edit_logs_the_fields_it_changed_once_as_the_admins_doing`, parametrized over a rename alone, switching off alone, both (a name with spaces about it, trimmed), the same name with spaces and the flag it has, and nothing given; calling `update_group` in unscoped sessions, as the group save route runs, on a group made by `create_group`: the name and flag after, and the new activity rows by batch 19's `_new_activity`, every field: one `group.updated` row naming the fields changed in order, none when nothing changed). Nothing stubbed.
+
+Counts (22): killed 22, standing 0, queued 0, bug 0, still left 0.
+
+Killed by the proof: every survivor of `update_group` (20-22: "name" among the fields logged; 27-29: "active"; 44, 45: the kind `group.updated`; 32: the admin as actor; 33, 40, 46, 47: about a group; 34, 41: about this group; 35, 42, 48: for the admins; 36, 43, 49, 50: the detail `{"fields": [...]}`).
+
+Proof: MojoKata/MoolaKata:47053433340, success: killed 22, survived 0. Its one mutate job, auth.n-1 (22 changes), about 51 minutes (1:14 to 2:05 AM); the run 12:52 to 2:06 AM, about 22 minutes of it in the plan jobs. Also pushed to EpiphanySoft/MoolaKata h1-29-lane-4.
+
+Doubts:
+
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): all 22 killed by the new test alone; the scratch copy is deleted.
+- `member_ids` isn't in this batch (`set_members` logs members itself); the test passes None so only the name and flag are edited.
+
