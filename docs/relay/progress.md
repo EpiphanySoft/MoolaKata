@@ -571,3 +571,72 @@ Doubts:
    last (29 February allowed), or `_safe` take the month's last day. Nothing tested or changed.
 2. The occasions test reads its plan in December 2030 signed in afresh, as the first session
    has run out by then.
+
+## Batch 42
+
+Files: `web/server/tests/test_gifts.py` (a new test for the batch: each plan's row on the Gifts
+screen read whole (its own fields, this year's spending, a gift for several shared out equally
+and one paid by a purchase counted in the purchase's year, the latest gift given with its
+year; ideas and planned gifts count for neither, bought ones not for the last gift given); a
+bug test (below); plus the batch 41 follow-up below).
+
+Counts (34): killed 26, standing 3, queued 2, bug 3, still left 0.
+
+Standing:
+- `moolakata.ui.gifts.x_plans_view__mutmut_17`: standing: filter: `lastGift` None for the
+  reader's own person; GiftAccess never gives a reader a gift for themselves until it is
+  received (S7.8.5), and a received gift is never spent, so `last` never holds their person.
+- `moolakata.ui.gifts.x_plans_view__mutmut_19`: standing: filter: as _17 (`s.get(User, None)`
+  is None, with a warning).
+- `moolakata.ui.gifts.x_plans_view__mutmut_119`: standing: filter: as _17.
+
+Queued:
+- `moolakata.ui.gifts.x_plans_view__mutmut_59`: equivalent: the default's text (`(0, "")[1]`)
+  is never read, only its year.
+- `moolakata.ui.gifts.x_plans_view__mutmut_127`: equivalent: the default's year
+  (`(0, None)[0]`) is never read, only its text (None).
+
+Bug:
+- `moolakata.ui.gifts.x_plans_view__mutmut_32`: bug: a gift given with no occasion and no
+  purchase (Save allows it) has no year, and `gift_day(...) or 0` makes it one: the plan's row
+  names it "Book, 0". Test:
+  `test_gifts.py::test_a_gift_given_with_no_year_is_named_without_one`, xfail(strict=True),
+  "mutation bug: a gift given with no year shows as given in year 0", stating "Book" alone.
+- `moolakata.ui.gifts.x_plans_view__mutmut_58`: bug: as _32 (the default's year 1 drops the
+  undated gift, None in place of "Book, 0"); same test.
+- `moolakata.ui.gifts.x_plans_view__mutmut_53`: bug: as _32 (`>` drops the undated gift when
+  nothing else was given); same test. Between two gifts given in the same year `>=` keeps the
+  one read last and `>` the first, with no rule between them (the read has no order).
+
+Stand-ins: none. The row test moves the frozen clock a second on before each gift, so their
+ids (made from the clock, schema.md §2), and so the order they are read in, follow the order
+they were made: with an idea first and last and the latest gift given between gifts of other
+years, `_25` (`continue` to `break`) and `_54` (the last read wins) fail read either way round
+(tried both, the second with SQLite's `reverse_unordered_selects` on). Under one frozen
+instant the ids' order was random, and `_54` survived a first try.
+
+Proof: `dongryphon/MoolaKata:47044359388` (success): killed 26, survived 8 (the three standing,
+the two queued and the three bugs). All were also tried locally first against a scratch copy,
+with the same result.
+
+### Batch 41 follow-up
+
+1. Batch 40's delete-person bug is #738: its test's reason ends "(See GH #738)".
+2. Batch 41's doubt 1 is #739:
+   `test_gifts.py::test_an_occasions_day_is_one_its_month_has[anniversary|custom]`,
+   xfail(strict=True), "mutation bug: an occasion saves with a day its month doesn't have, and
+   shows it as the 28th (See GH #739)": 29 February and 30 April save, 31 April is refused at
+   Save (422) at the field `day`. S7.7.1 says nothing of what 29 February does in other years,
+   so it isn't tested; nor the refusal's code or text, which aren't decided. It fails at the
+   31 April save (200, shown as 2027-04-28) and nowhere else.
+
+Doubts:
+1. The bug's right answer is a choice: the test names an undated given gift alone ("Book"); the
+   other answers are leaving it out of the last gift given, or Save refusing a gift given or
+   bought with neither an occasion nor a purchase. If the choice differs, the test changes with
+   it. `_53` may stay a survivor after the fix (ties in a year).
+2. The row test takes about 1.4 s, more than the second the brief allows: six gift saves, each
+   answered with every gift held (batch 39, doubt 1). Each gift tells changes apart.
+3. The 31 April test refuses at `day`; today the month-and-day check reports at `month`
+   (`date-invalid`, "A month and a day."). If the fix keeps one error for both, the field in
+   the test changes with it.
