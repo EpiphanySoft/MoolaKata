@@ -133,11 +133,43 @@ def test_an_address_line_is_never_the_merchant():
     assert fields(["www dot example", "1440 N STATE ST"]).merchant is None
 
 
+def test_the_merchant_is_the_first_of_the_top_six_lines_that_is_a_name():
+    """S9.8.2.5.3: lines that aren't a name are passed over; a seventh line is too far down."""
+    assert fields(["#1"] * 5 + ["ACME"]).merchant.value == "Acme"
+    assert fields(["#1"] * 6 + ["ACME"]).merchant is None
+
+
+def test_a_name_has_three_letters_or_more_and_at_least_half_its_characters():
+    assert fields(["AB", "ABC"]).merchant.value == "Abc"
+    assert fields(["ACME 1234", "ACME 123"]).merchant.value == "Acme 123", "4 of 9, then 4 of 8"
+
+
+def test_a_line_with_an_amount_or_a_phone_number_is_never_the_merchant():
+    lines = ["CAFE LATTE 5.75", "Reservations call 510-555-0142", "Acme Market"]
+    assert fields(lines).merchant.value == "Acme Market"
+
+
+@pytest.mark.parametrize(
+    ("line", "name"),
+    [
+        ("* ACME MARKET -", "Acme Market"),  # the marks around it go
+        ("TARGET STORE 1234", "Target"),  # a store number goes, whatever its case
+        ("XEROX", "Xerox"),  # a name's own letters stay
+        ("McDonald's", "McDonald's"),  # a name in mixed case is kept as written
+    ],
+)
+def test_a_merchant_is_the_name_less_its_store_number_in_title_case_if_all_capitals(line, name):
+    assert fields([line]).merchant == parser.Field(name, 70)
+
+
 def test_dates_in_the_future_or_before_the_account_are_passed_over():
     found = parser.parse(["12/31/2026", "10/01/2026"], TODAY)
     assert found.date.value == dt.date(2026, 10, 1)
     found = parser.parse(["01/05/2019", "10/01/2026"], TODAY, not_before=dt.date(2020, 1, 1))
     assert found.date.value == dt.date(2026, 10, 1)
+    # A day this year before the account opened, within the three years read otherwise.
+    found = parser.parse(["09/30/2026", "10/02/2026"], TODAY, not_before=dt.date(2026, 10, 1))
+    assert found.date.value == dt.date(2026, 10, 2)
 
 
 def test_merchant_card_and_tax():
@@ -164,6 +196,7 @@ def test_merchant_card_and_tax():
         # The same words, whatever the case, store number or state.
         ("Blue Bottle Coffee", ["Blue Apron", "BLUE BOTTLE COFFEE SF"], "BLUE BOTTLE COFFEE SF"),
         ("Kroger", ["KROGER #123"], "KROGER #123"),
+        ("Kroger", ["KROGER TX"], "KROGER TX"),  # a word of two letters is left out
         ("trader joe's", ["Trader Joe's"], "Trader Joe's"),
         # All of the shorter name's words, when it has two or more.
         ("Whole Foods Market", ["WHOLE FOODS"], "WHOLE FOODS"),
@@ -181,6 +214,15 @@ def test_merchant_card_and_tax():
 def test_a_merchant_is_matched_to_a_payee_its_owner_has(read, payees, known):
     """S9.8.2.5.3: the payee the merchant names, else none."""
     assert parser.known_payee(read, payees) == known
+
+
+@pytest.mark.xfail(
+    strict=True, reason="mutation bug: words are lower-cased, so ß is not SS in capitals"
+)
+def test_a_word_is_the_same_word_in_capitals_whatever_its_letters():
+    """S9.8.2.5.3: the same words whatever the case; a receipt printed in capitals spells
+    Straße STRASSE."""
+    assert parser.known_payee("Straße Café", ["STRASSE CAFÉ"]) == "STRASSE CAFÉ"
 
 
 def test_a_receipts_merchant_takes_the_payee_its_owner_already_has(server):

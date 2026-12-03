@@ -7,6 +7,8 @@ import io
 import json
 import os
 import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 from conftest import make_user, sign_in
@@ -80,6 +82,45 @@ def test_a_worker_that_never_says_it_is_ready_couldnt_start(started):
     assert w.proc is None and w.user is None
 
 
+@pytest.mark.parametrize(("data_dir", "refused"), [(None, ""), ("/srv/data", "/srv/data")])
+def test_the_worker_is_this_python_isolated_with_only_its_pipes(
+    started, monkeypatch, data_dir, refused
+):
+    """S9.8.4.2: this Python in isolated mode (nothing of the server's directory or user site
+    on its path), the worker's module and the data directory its sandbox refuses, or none; no
+    environment, no file descriptor but its pipes, and its error output thrown away."""
+    started(frame(READY))
+    made = subprocess.Popen
+    asked = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: asked.append((a, k)) or made())
+    Worker(data_dir)._start()
+    [(args, kwargs)] = asked
+    assert args == ([sys.executable, "-I", "-m", "moolakata.receipts.worker", refused],)
+    assert kwargs.get("close_fds", True) is True, "Popen's own default closes them too"
+    assert {k: v for k, v in kwargs.items() if k != "close_fds"} == {
+        "stdin": subprocess.PIPE,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.DEVNULL,
+        "env": {},
+    }
+
+
+@pytest.mark.parametrize(("after", "ready"), [(120, True), (120.001, False)])
+def test_a_worker_has_120_seconds_to_say_it_is_ready(started, monkeypatch, after, ready):
+    """Its 120th second included: the clock reads the start, then `after` seconds on."""
+    started(frame(READY))
+    times = iter([1000.0])
+    clock = SimpleNamespace(monotonic=lambda: next(times, 1000.0 + after))
+    monkeypatch.setattr(reading, "time", clock)
+    w = Worker()
+    if ready:
+        w._start()
+        assert w.state == {"seccomp": True, "landlock": True, "core": True}
+    else:
+        with pytest.raises(TimeoutError):
+            w._start()
+
+
 @pytest.mark.parametrize(
     ("then", "said"),
     [
@@ -141,6 +182,10 @@ def test_a_processs_memory_is_read_from_proc_or_is_none(monkeypatch):
     assert reading.resident(2**31 - 1) == 0, "no such process"
     monkeypatch.setattr(reading, "open", lambda path: io.StringIO("Name:\tx\n"), raising=False)
     assert reading.resident(os.getpid()) == 0, "a process with no resident set"
+    # /proc gives it in kB, of 1024 bytes.
+    status = "Name:\tx\nVmRSS:\t    2048 kB\n"
+    monkeypatch.setattr(reading, "open", lambda path: io.StringIO(status), raising=False)
+    assert reading.resident(os.getpid()) == 2048 * 1024
 
 
 # ---------- the queue ----------
