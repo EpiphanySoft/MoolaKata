@@ -871,6 +871,85 @@ def test_an_ofx_card_statement_is_read_as_a_cards():
     assert p.balances == [(dt.date(2026, 9, 30), D("5629.09"))]
 
 
+def _bank(rows: bytes, start: bytes = b"20260901", end: bytes = b"20260930"):
+    """A bank's OFX file whose transaction list, from `start` to `end`, is `rows`."""
+    data = (FIX / "bank.ofx").read_bytes()
+    first = data.index(b"<BANKTRANLIST>")
+    last = data.index(b"</BANKTRANLIST>")
+    head = b"<BANKTRANLIST><DTSTART>%s<DTEND>%s\n" % (start, end)
+    return ofx.read(data[:first] + head + rows + data[last:])
+
+
+def test_an_ofx_bank_statements_period_is_the_one_written_beyond_its_rows():
+    """S1.3.2: a statement covers the period the bank wrote for it, though its first and last
+    rows fall inside it."""
+    p = _bank(
+        b"<STMTTRN><TRNTYPE>CREDIT<DTPOSTED>20260903<TRNAMT>5.00<FITID>R1</STMTTRN>\n",
+        start=b"20260825",
+        end=b"20261005",
+    )
+    assert (p.coveredFrom, p.coveredTo) == (dt.date(2026, 8, 25), dt.date(2026, 10, 5))
+
+
+def _stmttrn(trntype: bytes, posted: bytes, amount: bytes, fitid: bytes, rest: bytes = b""):
+    return b"<STMTTRN><TRNTYPE>%s<DTPOSTED>%s<TRNAMT>%s<FITID>%s%s</STMTTRN>\n" % (
+        trntype,
+        posted,
+        amount,
+        fitid,
+        rest,
+    )
+
+
+def test_an_ofx_bank_statements_rows_are_read_whole():
+    """S1.3.2: a bank's row is read with its kind from its type, or, for a type that names
+    none, from its amount's sign (a deposit above 0, a withdrawal otherwise, a written 0.00
+    included), on the day the bank wrote (S14.9.3), with its id, its name as its payee, and its
+    memo."""
+    p = _bank(
+        _stmttrn(b"INT", b"20260902230000[-5:EST]", b"2.00", b"R1", b"<NAME>Bank<MEMO>Sweep")
+        + _stmttrn(b"OTHER", b"20260903", b"0.50", b"R2")
+        + _stmttrn(b"OTHER", b"20260904", b"0.00", b"R3")
+        + _stmttrn(b"OTHER", b"20260905", b"-3.00", b"R4", b"<MEMO>Held")
+    )
+    assert p.rows == [
+        Row(dt.date(2026, 9, 2), "interest", D("2.00"), "R1", payee="Bank", memo="Sweep"),
+        Row(dt.date(2026, 9, 3), "deposit", D("0.50"), "R2"),
+        Row(dt.date(2026, 9, 4), "withdrawal", D(0), "R3"),
+        Row(dt.date(2026, 9, 5), "withdrawal", D("-3.00"), "R4", memo="Held"),
+    ]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a row's PAYEE aggregate is never read (ofxtools' aggregate is a list, "
+    "empty and so false)",
+)
+def test_a_bank_rows_payee_is_its_payees_name_when_it_has_no_name():
+    """S1.3.2: a bank's row names its payee by its NAME or, in its place, its PAYEE aggregate's
+    name; either is the row's payee."""
+    payee = (
+        b"<PAYEE><NAME>City Water<ADDR1>1 Main St<CITY>Kansas City<STATE>MO"
+        b"<POSTALCODE>64106<PHONE>555-0100</PAYEE>"
+    )
+    p = _bank(_stmttrn(b"PAYMENT", b"20260903", b"-40.00", b"R1", payee))
+    assert [r.payee for r in p.rows] == ["City Water"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a FITID written with an entity misses its raw date, read shifted to UTC",
+)
+def test_a_bank_rows_date_is_the_one_written_whatever_its_fitid_holds():
+    """S14.9.3: a bank's row is on the day the bank wrote, never moved by a time zone, for a
+    FITID written with an entity (`&amp;`) as for any other."""
+    p = _bank(
+        b"<STMTTRN><TRNTYPE>CREDIT<DTPOSTED>20260902230000[-5:EST]<TRNAMT>5.00"
+        b"<FITID>R&amp;1</STMTTRN>\n"
+    )
+    assert [(r.fitId, r.date) for r in p.rows] == [("R&1", dt.date(2026, 9, 2))]
+
+
 def _broker(rows: bytes) -> list[Row]:
     """The rows of a broker's OFX file whose transaction list is `rows`."""
     data = (FIX / "brokerage.ofx").read_bytes()
