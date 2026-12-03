@@ -6,7 +6,7 @@ import datetime as dt
 
 import pytest
 from conftest import make_user, sign_in
-from edits import change, detach, make, plan529, remove, saved, share
+from edits import change, detach, edit, make, plan529, remove, saved, share, tag
 from test_accounts import add, new_account
 
 from moolakata import alerts, clock
@@ -1326,3 +1326,107 @@ def test_an_occasions_day_is_one_its_month_has(jane, kind):
         {"kind": kind, "month": 4, "day": 31, **name}])  # fmt: skip
     assert r.status_code == 422, r.text
     assert [e["field"] for e in r.json()["errors"]] == ["day"]
+
+
+def test_a_gift_reads_whole_with_the_purchase_it_links_and_none_once_deleted(jane):
+    """S7.8.1: a gift as the Gifts screen lists it, every field its own: what paid for it is
+    the purchase it links, not another of its account's, and none once that is deleted; its
+    receipt with what its owner may do with it and with its link, and its tags (S9.3, S9.6)."""
+    lisa = person(jane)
+    card = new_account(jane, name="Card", type="credit-card")
+    first = add(jane, card["id"], "-12.00", "2026-10-01", payee="Corner shop")
+    t = add(jane, card["id"], "-35.00", "2026-10-09", payee="Michaels")
+    # Each gift's purchase is a different one of the card's, so whichever the card's are read
+    # in, one of them isn't the first.
+    gift(jane, people=[lisa["id"]], description="Card", status="bought", cost="12",
+         transactionId=first["id"])  # fmt: skip
+    g = gift(jane, people=[lisa["id"]], occasion="birthday", occasionYear=2026,
+             description="Paint set", status="bought", cost="35", transactionId=t["id"],
+             store="Michaels", link="https://shop.example.com/paints", notes="Wrap it")  # fmt: skip
+    up = jane.post(
+        "/ui/api/receipts", files={"file": ("r.pdf", b"%PDF-1.4 r", "application/pdf")}
+    ).json()
+    saved(change(jane, "Gift", g, receiptIds={"add": [up["id"]], "remove": []}))
+    tid = tag(jane, "birthdays")
+    saved(edit(jane, "Rcpt", f"/ui/api/receipts/{up['id']}", tagIds=[tid]))
+
+    def read():
+        items = jane.get("/ui/api/gifts").json()["items"]
+        return {x["description"]: x for x in items}
+
+    gifts = read()
+    [doc] = gifts["Paint set"].pop("documents")
+    whole = {"mine": True, "writable": True, "deletable": True, "shareable": False,
+             "configurable": False}  # fmt: skip
+    assert gifts["Paint set"] == {
+        "id": g["id"],
+        "people": [{"id": lisa["id"], "name": "Lisa Doe", "deleted": False}],
+        "occasion": "birthday",
+        "occasionLabel": "Birthday",
+        "occasionYear": 2026,
+        "description": "Paint set",
+        "status": "bought",
+        "cost": "35.00",
+        "paid": {
+            "transactionId": t["id"],
+            "date": "2026-10-09",
+            "amount": "-35.00",
+            "payee": "Michaels",
+            "accountName": "Card",
+        },
+        "store": "Michaels",
+        "link": "https://shop.example.com/paints",
+        "notes": "Wrap it",
+        "cash": False,
+        "thankYou": False,
+        "access": whole,
+        "version": 1,
+    }
+    # The receipt as its owner holds it, its link to the gift with what she may do with that,
+    # and her tag on it.
+    [ln] = doc["links"]
+    assert (doc["id"], doc["access"], doc["tags"], doc["tagIds"]) == (
+        up["id"], whole, ["birthdays"], [tid])  # fmt: skip
+    assert (ln["kind"], ln["itemId"], ln["access"]) == ("gift", g["id"], {**whole, "mine": False})
+    assert gifts["Card"]["paid"]["transactionId"] == first["id"]
+
+    txn = next(
+        x
+        for x in jane.get("/ui/api/transactions", params={"account": card["id"]}).json()["items"]
+        if x["id"] == t["id"]
+    )
+    saved(remove(jane, "Txn", txn))
+    assert read()["Paint set"]["paid"] is None
+
+
+def test_gifts_are_listed_by_status_then_the_latest_year_first_and_filtered_whole(jane):
+    """The Gifts screen's list: by status in its order (S7.8.1), within one the latest year
+    first, a gift with no occasion first of all, then by description; a status or a person
+    picked lists every gift that has it, wherever it is read."""
+    lisa = person(jane)
+    sam = person(jane, name="Sam Lee", sex="male")
+    made = iter(range(1, 20))
+
+    def later(who, description, status="planned", year=None):
+        # Ids are made from the clock (schema.md §2): a second apart, the gifts' ids, and so
+        # the order the database reads them in, follow the order they were made.
+        clock.fix(T0 + dt.timedelta(seconds=next(made)))
+        on = {"occasion": "birthday", "occasionYear": year} if year else {}
+        gift(jane, people=[who["id"]], description=description, status=status, **on)
+
+    # A gift not picked is read first and last, so whichever way round they are read, a
+    # filter passes over it and goes on.
+    later(sam, "Easel", "idea", 2024)
+    later(lisa, "Apron", year=2025)
+    later(lisa, "Bell", year=2026)
+    later(sam, "Drum", year=2026)
+    later(lisa, "Cards")
+    later(sam, "Flute", "idea")
+
+    def listed(**params):
+        items = jane.get("/ui/api/gifts", params=params).json()["items"]
+        return [g["description"] for g in items]
+
+    assert listed() == ["Flute", "Easel", "Cards", "Bell", "Drum", "Apron"]
+    assert listed(status="planned") == ["Cards", "Bell", "Drum", "Apron"]
+    assert listed(person=lisa["id"]) == ["Cards", "Bell", "Apron"]
