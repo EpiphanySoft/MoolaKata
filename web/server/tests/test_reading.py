@@ -1086,13 +1086,16 @@ def test_the_server_can_be_made_non_dumpable():
     assert out.stdout.strip() == "0"
 
 
-def test_a_pdf_page_is_drawn_within_the_pixel_cap():
-    # S9.8.4.3: a page of any size is never drawn bigger than an image may be.
-    from moolakata.receipts import ocr
+@pytest.mark.parametrize("side", [2000.0, 14400.0], ids=["2000 points", "14400, the largest"])
+def test_a_pdf_page_past_the_cap_is_drawn_at_40_million_pixels(side):
+    """S9.8.4.3: a page of any size is never drawn bigger than an image may be: a square page
+    that 300 DPI would draw past 40 million pixels is drawn at 40 million, 6,325 a side. The
+    page stands in for pdfium's, keeping the scale it is drawn at: a scale past the cap would
+    otherwise ask for gigabytes."""
 
     class Page:
         def get_size(self):
-            return (14400.0, 14400.0)  # the largest page PDF allows, in points
+            return (side, side)  # in points
 
         def render(self, scale):
             self.scale = scale
@@ -1102,27 +1105,23 @@ def test_a_pdf_page_is_drawn_within_the_pixel_cap():
             return self
 
     page = ocr._rendered(Page())
-    assert (14400 * page.scale) ** 2 <= ocr.MAX_PIXELS * 1.0001
+    assert round(side * page.scale) == 6325
+    assert (side * page.scale) ** 2 <= ocr.MAX_PIXELS * 1.0001
 
 
-@pytest.mark.parametrize(
-    ("points", "pixels"),
-    [((612, 792), (2550, 3300)), ((2000, 2000), (6325, 6325))],
-    ids=["a letter page, at 300 DPI", "a page past the cap, drawn at it"],
-)
-def test_a_pdf_page_is_drawn_at_300_dpi_or_down_to_the_pixel_cap(points, pixels):
-    """S9.8.2, S9.8.4.3: a page is drawn at 300 DPI (a point is 1/72 inch); one that would pass
-    40 million pixels is drawn at 40 million instead (2000 points square: 6,325 pixels a
-    side). pdfium rounds a part pixel up, so a side may be one more."""
+def test_a_letter_page_is_drawn_at_300_dpi():
+    """S9.8.2: a page is drawn at 300 DPI (a point is 1/72 inch): a letter page, 612 × 792
+    points, is 2,550 × 3,300 pixels. pdfium rounds a part pixel up, so a side may be one
+    more."""
     import pypdfium2 as pdfium
 
     doc = pdfium.PdfDocument.new()
     try:
-        doc.new_page(*points)
+        doc.new_page(612, 792)
         drawn = ocr._rendered(doc[0]).size
     finally:
         doc.close()
-    assert all(0 <= got - want <= 1 for got, want in zip(drawn, pixels, strict=True)), drawn
+    assert all(0 <= got - want <= 1 for got, want in zip(drawn, (2550, 3300), strict=True)), drawn
 
 
 def test_an_upload_is_held_in_memory(bare_client):
