@@ -337,6 +337,116 @@ def test_a_statement_of_one_day_is_saved(server, jane):
     )
 
 
+def test_a_statement_saved_adds_its_lines_by_sign_and_name_and_its_balances_and_is_done(
+    server, jane, monkeypatch
+):
+    """S1.3.3.3, S13.8.7: each line kept is added as money in (a deposit) or out (a withdrawal,
+    a line of 0.00 too, as every importer reads one), its payee its description as written
+    less the spaces around it, none when it has none; the opening balance is the account's on
+    the day before the period starts and the closing one on its last day. The save answers
+    with its job, done, which its person finds again, and their live stream is told the
+    account changed."""
+    from sqlalchemy import select
+
+    from moolakata.store.entities.accounts import Anchor, Transaction
+
+    a = new_account(jane, institution="UMB Bank")
+    me = a["ownerId"]
+    review = _import(jane, a["id"], text_pdf(UMB.splitlines()))["result"]
+    lines = [
+        ("2026-09-05", "  INTEREST PAID ", "0.50"),
+        ("2026-09-10", "POS KROGER #412", "-10.00"),
+        ("2026-09-12", "SERVICE CHARGE WAIVED", "0.00"),
+        ("2026-09-20", "", "1.00"),
+    ]
+    body = {
+        "periodStart": "2026-09-01",
+        "periodEnd": "2026-09-30",
+        "opening": "100.00",
+        "closing": "91.50",
+        "rows": [{"date": d, "description": t, "amount": x} for d, t, x in lines],
+    }
+    told = []
+    monkeypatch.setattr(server.events, "publish", lambda *a, **kw: told.append((a, kw)))
+    r = jane.post(f"/ui/api/imports/{review['uploadId']}/statement", json=body)
+    assert r.status_code == 200, r.text
+    job = r.json()
+    assert (job["kind"], job["state"], job["progress"], job["error"]) == (
+        "import",
+        "done",
+        1.0,
+        None,
+    )
+    assert job["result"]["added"] == 4
+    assert jane.get(f"/ui/api/jobs/{job['id']}").json() == job
+    assert told == [
+        (("job", {"id": job["id"], "state": "done"}), {"users": [me]}),
+        (("import", {"accountId": a["id"]}), {"users": [me]}),
+    ]
+    with server.db.read(unscoped="test") as s:
+        added = s.scalars(
+            select(Transaction).where(Transaction.accountId == a["id"]).order_by(Transaction.date)
+        ).all()
+        anchors = s.scalars(select(Anchor).where(Anchor.accountId == a["id"])).all()
+        assert [(str(x.date), x.kind, str(x.amount), x.payeeRaw) for x in added] == [
+            ("2026-09-05", "deposit", "0.50", "INTEREST PAID"),
+            ("2026-09-10", "withdrawal", "-10.00", "POS KROGER #412"),
+            ("2026-09-12", "withdrawal", "0.00", "SERVICE CHARGE WAIVED"),
+            ("2026-09-20", "deposit", "1.00", None),
+        ]
+        assert sorted((str(x.date), str(x.balance), x.source) for x in anchors) == [
+            ("2026-08-31", "100.00", "statement"),
+            ("2026-09-30", "91.50", "statement"),
+        ]
+
+
+def test_a_statement_is_kept_dated_by_its_periods_end_and_read_as_it_was(server, jane, statement):
+    """S1.3.3.6: the statement saved is kept as a receipt dated by the last day of its period,
+    its text kept as the reader read it (here a scan's OCR), so the receipt says how."""
+    a = new_account(jane, institution="UMB Bank")
+    job, _ = statement(a["ownerId"], a["id"], UMB, method="ocr")
+    review = job.result
+    r = jane.post(f"/ui/api/imports/{review['uploadId']}/statement", json=_body(review))
+    assert r.status_code == 200, r.text
+    rc = jane.get(f"/ui/api/receipts/{r.json()['result']['receiptId']}").json()
+    assert (rc["date"], rc["readMethod"]) == ("2026-09-30", "ocr")
+
+
+def test_a_statement_of_no_file_name_is_imported_as_statement(server, jane):
+    """S1.3.3: an upload's name is how its import is listed; a file sent with none is listed
+    as *statement*."""
+    a = new_account(jane, institution="UMB Bank")
+    job = server.jobs.create("import", a["ownerId"])
+    data = text_pdf(UMB.splitlines())
+    imports._run_statement(server, job, a["id"], a["ownerId"], data, "", "application/pdf")
+    review = job.result
+    r = jane.post(f"/ui/api/imports/{review['uploadId']}/statement", json=_body(review))
+    assert r.status_code == 200, r.text
+    listed = jane.get(f"/ui/api/accounts/{a['id']}/imports").json()["items"]
+    assert [(x["format"], x["fileName"]) for x in listed] == [("statement", "statement")]
+
+
+def test_a_statement_saved_by_one_who_now_only_reads_the_account_writes_nothing(server):
+    """S9.6: write access is checked again as a statement is saved, as it may have been taken
+    away since it was read: the save is refused in the refusal's words before the file is
+    written to be kept."""
+    from edits import share
+    from test_statements import _shared
+
+    jane, john, acct, ids = _shared(server, institution="UMB Bank")
+    review = _import(john, acct["id"], text_pdf(UMB.splitlines()))["result"]
+    assert share(jane, "account", acct["id"], users={ids["john"]: "read"}).status_code == 200
+    r = john.post(f"/ui/api/imports/{review['uploadId']}/statement", json=_body(review))
+    assert _refused(r) == (
+        403,
+        None,
+        "share-read-only",
+        "You can read this account but not change it.",
+    )
+    kept = server.config.receipts_dir
+    assert not kept.exists() or [p for p in kept.rglob("*") if p.is_file()] == []
+
+
 def test_a_part_that_isnt_one_of_the_statements_is_refused(server, jane):
     checking = new_account(jane, name="Free Checking", mask="4821", institution=None)
     lines = [x for x in COMBINED.splitlines() if not x.startswith("UMB Bank")]
