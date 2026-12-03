@@ -355,3 +355,27 @@ Proof: `MojoKata/MoolaKata:47018693136` (notes item 10), killed 21, survived 12 
 Doubts:
 
 1. `save_statement` and `save_brokerage` raise the same `upload-gone` words themselves for an upload of the other kind; the new GONE assertion reaches only `_held_for`'s (another person's upload), and `test_a_statements_save_and_keep_refuse_a_period_backwards_or_missing` and `test_a_brokerage_save_refuses_what_isnt_its_statement` pin those two's status and code, not their words.
+
+## Batch 41
+
+Files: `web/server/tests/test_import_routes.py`.
+
+Counts (37): killed 35, standing 0, queued 2, bug 0, still left 0.
+
+New tests: `test_a_statement_saved_adds_its_lines_by_sign_and_name_and_its_balances_and_is_done` (S1.3.3.3, S13.8.7: lines of 0.50, -10.00, 0.00 and 1.00 sent as the person checked them, saved as deposit, withdrawal, withdrawal, deposit, each `payeeRaw` its description stripped, a blank one none; the anchors 100.00 on Aug 31 and 91.50 on Sep 30; the answer's job `import`, `done`, progress 1.0, found again at `/jobs/{id}`; the stream told the job's end and `import` for the account, to its person only: kills `_apply`'s 19, 23 to 35 and all 19 of `_done`); `test_a_statement_is_kept_dated_by_its_periods_end_and_read_as_it_was` (the receipt's date is the period's end, its `readMethod` the read's `ocr`: `_keep_file`'s 19 and 30); `test_a_statement_of_no_file_name_is_imported_as_statement` (`_run_statement` called with `""` as the upload route passes it: `_apply`'s 49 to 51); `test_a_statement_saved_by_one_who_now_only_reads_the_account_writes_nothing` (a write share lowered to read after the read: 403 `share-read-only` in its words, and no file in the receipts store, which `_prepared` would write before the transaction's own check: `_owners`' 8 and 12).
+
+Queued:
+
+- `moolakata.ui.imports.x__apply__mutmut_7`: remove: `institution=st.institution` on the statement's `ParsedFile`; `apply_import` never reads a parsed file's institution (the layout is learned from `st` by `_learn`, the receipt named from the caller's institution by `_keep_file`), so `None` changes nothing.
+- `moolakata.ui.imports.x__apply__mutmut_13`: remove: same line dropped.
+
+Tried locally first against a scratch copy (note 1): the same 35 killed, 2 survived.
+
+Stubbed at a boundary (note 6): the stream's `server.events.publish` is replaced to record what it is told (as the import run's test does); the OCR test uses the `statement` fixture's worker subclass, the real worker still reading.
+
+Proof: `MojoKata/MoolaKata:47027245446` (notes item 10), killed 35, survived 2 (the two queued). Its mutate job ran 10:18 to about 10:47 PM, after an hour of queueing and setup.
+
+Doubts:
+
+1. A 0.00 line is saved as a `withdrawal` (pinned: `r.amount > 0`, as the CSV, OFX and brokerage readers decide; kills `_28`, `>= 0`). Note 11 makes a 0.00 line a $0 transaction; that its kind is withdrawal rather than deposit is pinned as every importer has it, not decided by the owner.
+2. The read-only test kills `_owners`' check only by the file `_prepared` writes (left to the orphan sweep, S14.6); the refusal's answer is the same either way, as the transaction checks write access again.
