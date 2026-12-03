@@ -1287,6 +1287,14 @@ Queued:
   never shows.
 - `moolakata.receipts.x_visible__mutmut_8`: remove: the same `order_by` (`_4`).
 
+Queued beside a kill (coordinator's notes, item 3; the kills stand, the counts are unchanged):
+
+- `moolakata.receipts.x__account_of__mutmut_8`, `_13`, `_17`, `_18`: remove: `_account_of`'s
+  checks for a transaction missing or deleted and an account deleted: its one caller
+  (`_link_create`, kind transaction) runs after the save's creation rule has refused a
+  transaction missing or not the user's to change and `link` has just made the link to it, so
+  both are live; `_account_of` could be `s.get(Account, s.get(Transaction, ln.itemId).accountId)`.
+
 Proof: proof pending (dongryphon/MoolaKata:47016097439, `mutate receipts.n-1 (31 changes)`):
 every other job had finished; the one mutate job, holding all 31 changes, was still running at
 9:35 PM (started 9:14 PM; the run itself at 7:59 PM, its test map and stats taking until 9:09
@@ -1312,3 +1320,74 @@ Doubts:
   deleted transaction and account marked in the database, as the existing tests do. Local
   tries used a scratch copy of the package (PYTHONPATH, with `web/VERSION`, `docs` and `web/ui`
   linked), deleted after: 29 killed, the 2 queued survived.
+
+## Batch 25
+
+Files: `web/server/tests/test_receipts_edges.py`.
+
+Counts (39): killed 29 (proof pending), standing 0, queued 10, bug 0, still left 0.
+
+Killed: `x_link__mutmut_28`, `_30`, `_36`, `_37`, `_38`, `_41`, `_42`, `_43` (S9.3: a receipt
+attached to the same thing again is refused at `itemId`, `already-attached`, 409, "The receipt is
+attached to that already."); `x_link__mutmut_7`, `_13` and `x_attach_item__mutmut_18`, `_23` (a
+link, a transaction's or an item's document, names who made it: `linkedById`);
+`x_unlink__mutmut_11`, `_12`, `_17`–`_21` (S9.6: a reader of the transaction a link names is
+refused taking it away, 403, `read-only`, "Only who can change it can take its receipt away.");
+`x_unlink__mutmut_22`, `x_detach_item__mutmut_24` (a link taken away names who took it:
+`deletedById`); `x_detach_item__mutmut_21`, `_23` (S1.10.1: two receipts on two items, one taken
+off each in turn: only that receipt's link to that item is taken away, whichever order the
+database lists them in); `x_attach_account__mutmut_4`, `_8`, `x_attach_item__mutmut_6`, `_10`,
+`x_detach_item__mutmut_6`, `_10` (S9.6: in John's session, reading Jane's collectables account,
+his receipt is neither kept on it as a statement nor put on or taken off its item: 403
+`share-read-only`, "You can read this account but not change it."; called directly).
+
+Queued:
+
+- `moolakata.receipts.x_link__mutmut_12`: equivalent: `createdAt=clock.now()` restates the
+  field's default (`Kept.createdAt`'s `_now` is `clock.now()`); the argument could go.
+- `moolakata.receipts.x_attach_account__mutmut_34`: equivalent: the same `createdAt` (`_12`).
+- `moolakata.receipts.x_attach_item__mutmut_22`: equivalent: the same `createdAt` (`_12`).
+- `moolakata.receipts.x_unlink__mutmut_23`: equivalent: `mark_deleted`'s `at` defaults to
+  `clock.now()`, so passing `clock.now()` restates it; the argument could go.
+- `moolakata.receipts.x_unlink__mutmut_25`: equivalent: the same default (`_23`).
+- `moolakata.receipts.x_detach_item__mutmut_25`: equivalent: the same default (`_23`).
+- `moolakata.receipts.x_detach_item__mutmut_27`: equivalent: the same default (`_23`).
+- `moolakata.receipts.x_link__mutmut_23`: remove: `kind=kind` in the repeat check restates the
+  itemId's table: ids carry their table's prefix and `_link_create` refuses an itemId not of its
+  kind's table at the field, so receipt and itemId alone find the same link.
+- `moolakata.receipts.x_attach_account__mutmut_19`: remove: `kind="account"` restates an
+  account id's table, as `_23`.
+- `moolakata.receipts.x_detach_item__mutmut_22`: remove: `kind=kind` restates the item's table,
+  as `_23` (its one caller passes the default, "item", for an `Item`).
+
+Queued beside a kill (coordinator's notes, item 3; the kills stand):
+
+- `x_attach_account__mutmut_4`, `_8`: remove: `attach_account`'s write check restates its
+  callers': each of the four import transactions that run `_keep_file` asks
+  `access.account(..., "write")` on its accounts first, and the connector keeps a file only on
+  an account its connection's owner owns (`connector/routes.py`), as that owner.
+- `x_attach_item__mutmut_6`, `_10`, `x_detach_item__mutmut_6`, `_10`: remove: their write check
+  restates the item save's, in the same transaction: a new item's account is asked for write
+  by the save's creation rule (`may_create`), a changed item's by `_item_editable`, before
+  `_documents` runs.
+
+Proof: proof pending (MojoKata/MoolaKata:47029989360, `mutate receipts.n-1 (39 changes)`):
+every other job had finished; the one mutate job, holding all 39 changes, was still running at
+11:10 PM (started 10:28 PM; the run itself at 9:44 PM, its test map and stats taking until 10:28
+PM), so no outcome is read yet. Local tries expect killed 29, survived 10 (the 10 queued). The
+run was left running, not cancelled.
+
+Doubts:
+
+- `linkedById` and `deletedById` are read by nothing in the app (stored only, as schema.md's
+  soft-delete and who-did-it fields); pinned as the record's own fields, as
+  `test_statements.py` already pins an import's `linkedById`. The owner may prefer these
+  queued as unread.
+- The write checks of `attach_account`, `attach_item` and `detach_item` are killed by direct
+  calls in a reader's session; through the routes the save or the import has refused first.
+- `detach_item`'s two key changes are killed by taking a receipt off in both orders (A off the
+  ring, B off the watch), so the test kills them whatever order the database returns ties in.
+- No stand-ins: real accounts, items, uploads and shares through the routes; the direct calls
+  run in John's own scoped session. Local tries used a scratch copy of the package (PYTHONPATH,
+  with `web/VERSION`, `docs` and `web/ui` linked; the unchanged copy passed first), deleted
+  after: 29 killed, the 10 queued survived.
