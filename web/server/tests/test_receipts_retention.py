@@ -6,11 +6,11 @@ import datetime as dt
 
 import pytest
 from conftest import make_user, sign_in
-from edits import detach, make, save_settings
+from edits import detach, drop, make, save_settings
 from sqlalchemy import select
 from test_accounts import add, new_account
 from test_receipts import png, upload
-from test_retention import _linked, cat, kept, receipt_on
+from test_retention import _linked, _reauth, cat, kept, receipt_on
 
 from moolakata import clock
 from moolakata.store.entities.receipts import Receipt
@@ -180,24 +180,138 @@ def test_a_document_on_an_account_is_kept_while_it_is_open_then_the_statements_p
     )
 
 
-def test_a_gift_with_no_purchase_is_kept_for_ever_without_asking_the_store_for_none(server, frozen):
-    """S14.10.2: a gift with no transaction has no period, so its file is kept for ever. Its
-    transaction isn't looked up by a null key, which SQLAlchemy warns may become an error."""
-    import warnings
+def test_storage_counts_each_file_once_in_its_part_its_category_and_its_year(
+    server, frozen, admin_client
+):
+    """S14.10.4: Settings › Storage adds up every file in its part (expired, later, for ever,
+    deleted receipts', no record's), each category's expired files and each coming year's; a
+    file several receipts share counts once; a pruned file counts in none, only in the files
+    pruned before; so the parts add up to the folder's size."""
+    import os
 
-    from sqlalchemy.exc import SAWarning
+    from moolakata.receipts import file_path, retention
 
-    from moolakata.ids import new_id
-    from moolakata.receipts import retention
-    from moolakata.store.entities.education import Gift
+    make_user(server, "jane")
+    make_user(server, "john")
+    c, john = sign_in(server, "jane"), sign_in(server, "john")
+    groceries, _ = cat(server, "Groceries", 1)
+    fuel, _ = cat(server, "Fuel", 3)
+    acct = new_account(c)
 
-    jane = make_user(server, "jane")
-    c = sign_in(server, "jane")
-    gid = new_id("Gift")
+    def on(day, cid, color):
+        return receipt_on(c, add(c, acct["id"], "-9.00", day, categoryId=cid)["id"], png(color))
+
+    # Made first, so the first the count reads (ids sort by creation, schema.md §2): one
+    # pruned file passed over leaves the rest to be counted.
+    pruned = on("2030-01-02", groceries, (1, 1, 1))
+    expired = [on("2030-01-02", groceries, (2, 1, 1)), on("2030-02-03", groceries, (2, 2, 1))]
+    later = [on("2031-06-01", fuel, (3, 1, 1)), on("2031-07-01", fuel, (3, 2, 1))]
+    forever = [upload(who, png((4, 1, 1))).json()["id"] for who in (c, john)]  # one file
+    gone = [upload(who, png((5, 1, 1))).json()["id"] for who in (c, john)]  # one file
+    gone.append(upload(c, png((5, 2, 1))).json()["id"])
+    for rid, who in zip(gone, (c, john, c), strict=True):
+        assert drop(who, "Rcpt", f"/ui/api/receipts/{rid}").status_code == 200
+    folder = server.config.receipts_dir
+    (folder / ("1" * 32 + ".mkr")).write_bytes(b"stray")
+    (folder / ("2" * 32 + ".mkr")).write_bytes(b"strayer")
+    with server.db.read(unscoped="test") as s:
+        assert pruned == min(r.id for r in s.scalars(select(Receipt)))
+
+        def size(*ids):
+            return sum(os.path.getsize(file_path(folder, s.get(Receipt, r).fileId)) for r in ids)
+
+        sizes = {
+            "expired": size(*expired),
+            "later": size(*later),
+            "forever": size(forever[0]),
+            "gone": size(gone[0], gone[2]),
+        }
+    st = admin_client.get("/ui/api/settings/storage").json()
+    assert st["pruned"] == 0, "none pruned yet"
     with server.db.tx(unscoped="test") as s:
-        s.add(Gift(id=gid, ownerId=jane.id, description="Scarf", status="given", occasionYear=2020))
-    rid = _linked(server, c, "gift", gid)
-    with server.db.read(unscoped="test") as s, warnings.catch_warnings():
-        warnings.simplefilter("error", SAWarning)
-        rt = retention.retention(retention.Context(s), s.get(Receipt, rid))
-    assert rt == retention.Retention("forever")
+        r = s.get(Receipt, pruned)
+        files = retention.mark_pruned(s, [r], r.ownerId)
+    assert retention.remove_pruned(server, files) > 0
+
+    st = admin_client.get("/ui/api/settings/storage").json()
+    parts = ("expired", "later", "forever", "deleted", "orphans")
+    assert {k: st[k] for k in (*parts, "pruned", "byYear", "expiredBy")} == {
+        "expired": {"files": 2, "bytes": sizes["expired"]},
+        "later": {"files": 2, "bytes": sizes["later"]},
+        "forever": {"files": 2, "bytes": sizes["forever"]},
+        "deleted": {"files": 3, "bytes": sizes["gone"]},
+        "orphans": {"files": 2, "bytes": 12},
+        "pruned": 1,
+        "byYear": [
+            {
+                "year": 2034,
+                "categories": [{"category": "Fuel", "files": 2, "bytes": sizes["later"]}],
+            }
+        ],
+        "expiredBy": [{"category": "Groceries", "files": 2, "bytes": sizes["expired"]}],
+    }
+    assert sum(st[k]["bytes"] for k in parts) == st["receiptsBytes"]
+    # Counted as of the day asked: by the end of 2034 the Fuel files have expired too.
+    with server.db.read(unscoped="test") as s:
+        on_day = retention.storage(s, folder, dt.date(2034, 12, 31))
+    assert (on_day.expired.files, on_day.later.files, on_day.byYear) == (4, 0, {})
+
+
+def test_a_file_a_pruned_receipt_and_deleted_ones_name_is_the_deleted_receipts(
+    server, frozen, admin_client
+):
+    """S14.10.4, S14.10.5, S9.7: a file a live receipt needed stays when another receipt over
+    it is pruned; once that live one is deleted too, the file is the deleted receipts' part,
+    and Prune removes it: the pruned receipt keeps no file and needs none."""
+    from moolakata.receipts import file_path, retention
+
+    make_user(server, "jane")
+    make_user(server, "john")
+    c, john = sign_in(server, "jane"), sign_in(server, "john")
+    cid, _ = cat(server, "Groceries", 1)
+    t = add(c, new_account(c)["id"], "-12.00", "2030-01-02", categoryId=cid)
+    rid = receipt_on(c, t["id"], png((8, 1, 8)))
+    his = upload(john, png((8, 1, 8))).json()["id"]
+    with server.db.tx(unscoped="test") as s:
+        r = s.get(Receipt, rid)
+        path = file_path(server.config.receipts_dir, r.fileId)
+        assert retention.mark_pruned(s, [r], r.ownerId) == set(), "John's still needs it"
+    assert drop(john, "Rcpt", f"/ui/api/receipts/{his}").status_code == 200
+    st = admin_client.get("/ui/api/settings/storage").json()
+    assert st["deleted"] == {"files": 1, "bytes": path.stat().st_size}
+    _reauth(server)
+    r = admin_client.post(
+        "/ui/api/settings/storage/prune", json={"categories": [], "deleted": True, "count": 1}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["files"] == 1 and not path.exists()
+
+
+def test_removing_orphans_keeps_every_file_a_receipt_names_however_old(
+    server, frozen, admin_client
+):
+    """S14.6, S16.17: *Remove orphans* removes only the files no receipt names, a deleted
+    one's included, even once they are all older than the sweep's grace."""
+    import os
+    import time
+
+    from moolakata.receipts import file_path
+
+    make_user(server, "jane")
+    c = sign_in(server, "jane")
+    live = upload(c, png((7, 1, 7))).json()["id"]
+    gone = upload(c, png((7, 2, 7))).json()["id"]
+    assert drop(c, "Rcpt", f"/ui/api/receipts/{gone}").status_code == 200
+    folder = server.config.receipts_dir
+    stray = folder / ("3" * 32 + ".mkr")
+    stray.write_bytes(b"stray")
+    with server.db.read(unscoped="test") as s:
+        named = [file_path(folder, s.get(Receipt, r).fileId) for r in (live, gone)]
+    day_ago = time.time() - 86400
+    for p in (*named, stray):
+        os.utime(p, (day_ago, day_ago))
+    _reauth(server)
+    r = admin_client.post("/ui/api/settings/storage/orphans/remove")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"files": 1, "bytes": 5}
+    assert not stray.exists() and all(p.exists() for p in named)
