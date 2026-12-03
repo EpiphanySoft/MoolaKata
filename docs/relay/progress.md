@@ -283,3 +283,38 @@ Doubts:
 
 1. `_find_instrument`'s change dropping `Instrument.deleted == false()` (`_4`) was killed: the Instrument view (household-seen) shows deleted rows in a person's session, so the filter is the code's own, not the view's.
 2. A statement's position of no label, saved for an account kept by snapshots, makes an instrument named `""` (`save_brokerage` passes `p.label` to `repo.instrument`, which keeps it as given). The test makes one to kill `x__find_instrument__mutmut_19` (a blank label would match it by name); whether a blank name should be kept as none is the owner's (`shape:`), not queued as one of this batch's.
+
+## Batch 39
+
+Files: `web/server/tests/test_import_routes.py`.
+
+Counts (97): killed 87, standing 0, queued 9, bug 1, still left 0.
+
+New tests (all through the `statement` fixture, `_run_statement` in the test's thread, the real worker reading): `test_a_brokerage_photo_is_held_to_be_kept_naming_its_period_or_none` (the whole `brokerage-photo` error of a plan statement naming no period, and what is held: kills 4 to 54); `test_a_brokerage_statement_is_read_for_its_check_against_what_the_account_holds` (SCHWAB's whole result: summary, totals, every position's figures, held, basis, difference and hint, every activity field, with the owner's layout for Schwab ignoring the deposit, a buy after the period's end that must not count, and a sweep fund known as an instrument that the cash line must not match; then what is held); `test_a_difference_is_pointed_at_only_by_a_trade_line_of_its_quantity` (a `Sell` line's hint names a sale of the negative difference; a stock split's quantity and a buy of no quantity point at nothing); `test_a_brokerage_statement_naming_no_institution_or_period_takes_its_accounts_and_lines` (PLAIN: the account's institution, the activity's dates in today's year, a position matched by its CUSIP and one by a fund's name, the cash line by nothing); `test_a_plan_statement_naming_no_period_and_no_activity_has_none`. Helpers `_instruments`, `_bought`, `_ignoring`; the fixture takes `method=` to have the worker say it read the file by OCR.
+
+Queued:
+
+- `moolakata.ui.imports.x__run_brokerage__mutmut_122`: equivalent: a trade line's instrument looked for with label `None` for `""`; `_find_instrument` skips a falsy label either way.
+- `moolakata.ui.imports.x__run_brokerage__mutmut_127`: equivalent: label `"XXXX"` for `""` matches a trade line of unknown symbol to an instrument named exactly `XXXX`, the change's own text; no real name tells it apart. (Not strictly equivalent; the coordinator may prefer `shape:` or a test with such an instrument.)
+- `moolakata.ui.imports.x__run_brokerage__mutmut_137`: equivalent: `\b(SOLD|SELL)\b` with `re.I` matches what `\b(sold|sell)\b` with `re.I` does.
+- `moolakata.ui.imports.x__run_brokerage__mutmut_278`: equivalent: `zip(..., strict=None)` over the positions; `rows` is built one per position and `holdingcheck.compare` returns one line per row, so the lengths always match.
+- `moolakata.ui.imports.x__run_brokerage__mutmut_282`: equivalent: same (no `strict`).
+- `moolakata.ui.imports.x__run_brokerage__mutmut_283`: equivalent: same (`strict=False`).
+- `moolakata.ui.imports.x__run_brokerage__mutmut_311`: equivalent: `zip(..., strict=None)` over the activity; `_marked` returns one flag per line.
+- `moolakata.ui.imports.x__run_brokerage__mutmut_314`: equivalent: same (no `strict`).
+- `moolakata.ui.imports.x__run_brokerage__mutmut_319`: equivalent: same (`strict=False`).
+
+Bug:
+
+- `moolakata.ui.imports.x__run_brokerage__mutmut_64`: bug: a brokerage statement read into an account naming no institution looks its layout up under `""` (`(account.institution or "").strip()`), but `save_brokerage` keeps what the person asked to ignore under the statement's institution (`account.institution or b.institution`), so it is never found again; S1.3.3.8 says corrections are learned per institution as for banks, and the bank reader (`_parse`, `_institution_key`) takes the statement's institution. The mutant's `"XXXX"` is found no more than `""` is, so it survives until the fix. Test `test_a_brokerage_statement_into_an_account_naming_no_institution_is_read_with_its_layout` (`test_import_routes.py`), xfail(strict, "mutation bug: a brokerage account naming no institution never reads with what was learned"): SCHWAB saved with `remember=["Deposit MoneyLink"]` keeps a layout under *Charles Schwab & Co., Inc.* (passes today), and the same statement read again shows its deposit ignored (fails today).
+
+Tried locally first against a scratch copy (note 1): the same 87 killed, 10 survived.
+
+Stubbed at a boundary (note 6): the `statement` fixture's `reading.Worker` subclass, as in batches 35 to 38, now also reports the read's method as `ocr` when asked (the photo test); the real worker still reads. The owner's layout for Schwab is a `StatementLayout` row added in an unscoped transaction holding what `brokerage.learn` makes of the line to ignore, as batch 35's layouts test does; instruments are made with `repo.instrument` in an unscoped transaction, as batch 38's are; buys through the transaction save.
+
+Proof: `MojoKata/MoolaKata:47008760302` (notes item 10), killed 87, survived 10 (the nine queued and the bug).
+
+Doubts:
+
+1. The cash line's `held` is the account's cash balance on the period's last day (`ledger.balance`), which counts the buys' amounts: the test funds the account with an opening deposit so the figure reads as cash (6,869.35), not a negative.
+2. A brokerage statement's trade line of a corporate action (`Stock split MSFT ... 10.0000 0.00 0.00`) is read with its quantity and is kept out of the hints only by `a.kind != "trade"`; pinned as the rule (S1.3.3.8: corporate actions are not read, and a hint points at a trade line).
