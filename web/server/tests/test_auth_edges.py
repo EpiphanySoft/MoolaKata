@@ -14,7 +14,7 @@ from edits import change, make, remove, saved
 from sqlalchemy import select
 from told import kinds, mails
 
-from moolakata import clock, ids, settings
+from moolakata import clock, ids, settings, timezones
 from moolakata.auth import passwords, sessions, signup
 from moolakata.auth import users as accounts
 from moolakata.auth.tokens import digest, new_token
@@ -1048,3 +1048,97 @@ def test_a_rejected_request_tells_the_admins_and_the_person_in_the_households_na
     assert msg.get_content() == (
         "Hello Erin Shaw,\n\nYour request for an account on Shaw's MoolaKata was not approved.\n"
     )
+
+
+# ---------- Profile as its user reads it (S12.2.16), whom they are married to (S10.10.4) ----------
+
+
+@pytest.mark.parametrize(
+    ("links", "pending"),
+    [
+        ([("vic", "email-change", 1)], "vic@new.lan"),
+        ([("vic", "email-change", 0)], None),  # at its very end: lapsed
+        ([("wes", "email-change", 1)], None),  # another user's
+        ([("vic", "reset", 1), ("vic", "email-change", 1)], "vic@new.lan"),
+        ([("vic", "email-change", 1), ("vic", "reset", 1)], "vic@new.lan"),
+    ],
+)
+def test_a_profile_shows_its_users_own_email_change_while_its_link_is_live(
+    server, frozen, links, pending
+):
+    """S10.1.9: Profile shows the address an email change waits to confirm, the user's own,
+    until its link's very end; a reset link beside it, which carries no address, hides
+    nothing."""
+    users = {"vic": make_user(server, "vic"), "wes": make_user(server, "wes")}
+    for who, purpose, hours in links:
+        data = f"{who}@new.lan" if purpose == "email-change" else None
+        _token(server, users[who].id, purpose, data=data, hours=hours)
+    assert sign_in(server, "vic").get("/ui/api/profile").json()["pendingEmail"] == pending
+
+
+def test_a_profile_shows_its_users_zone_birth_year_and_when_two_step_went_on(server):
+    """S14.9.2: the zone is the user's own choice when they made one; S10.1.6: two-step's
+    date is when it went on."""
+    zone = "Pacific/Chatham"
+    assert timezones.host_zone() != zone
+    vic = make_user(server, "vic", born=1980)
+    c = sign_in(server, "vic")  # before two-step is on, so no code is asked
+    _set(server, vic.id, timeZone=zone, twoStepAt=T0)
+    got = c.get("/ui/api/profile").json()
+    assert (got["timeZone"], got["zone"], got["birthYear"]) == (zone, zone, 1980)
+    assert got["twoStep"] == {"on": True, "since": "2026-10-13T12:00:00Z", "recoveryCodesLeft": 0}
+
+
+@pytest.mark.parametrize("whom", ["john, confirmed", "john, unconfirmed", "max", "nobody"])
+def test_a_profile_names_its_partner_and_its_spouse_only_when_a_user_confirmed(
+    server, admin_client, frozen, whom
+):
+    """S10.10.4: the partner is whoever the user is married to today, a user here or not, as
+    their household person; the spouse is that person's user, by a marriage confirmed
+    (S10.10.4.3): one an admin recorded between two users waits for either to confirm it.
+    Birth years come with both (S6.2.1)."""
+    make_user(server, "jane", born=1980)
+    john_user = make_user(server, "john", sex="male", born=1978)
+    jane, john = sign_in(server, "jane"), sign_in(server, "john")
+    mine = jane.get("/ui/api/profile").json()["personId"]
+    if whom == "max":
+        r = make(jane, "Persn", name="Max", sex="male", birthYear=1975)
+        assert r.status_code == 200, r.text
+        other, name, born = r.json()["id"], "Max", 1975
+    else:
+        other, name, born = john_user.personId, "John", 1978
+    if whom != "nobody":
+        by = admin_client if whom == "john, unconfirmed" else jane
+        r = make(by, "Rltn", person1Id=mine, person2Id=other, relation="spouse",
+                 fromDate="2009-06-14")  # fmt: skip
+        assert r.status_code == 200, r.text
+    if whom == "john, confirmed":
+        assert john.post(f"/ui/api/relationships/{r.json()['id']}/confirm").status_code == 200
+    got = jane.get("/ui/api/profile").json()
+    partner = {"personId": other, "name": name, "birthYear": born}
+    assert got["partner"] == (None if whom == "nobody" else partner)
+    spouse = {"id": john_user.id, "displayName": "John", "birthYear": 1978}
+    assert got["spouse"] == (spouse if whom == "john, confirmed" else None)
+
+
+def test_a_partner_their_user_cant_read_is_not_named(server):
+    """S10.10.2: a private person someone else added is not the user's to read, married to
+    them or not. Called directly in an unscoped session, where nothing else hides them."""
+    from moolakata import people
+    from moolakata.store.entities.education import Relationship
+    from moolakata.ui import profile
+
+    jane = make_user(server, "jane")
+    with server.db.tx(unscoped="test") as s:
+        admin = s.scalars(select(User.id).where(User.username == "admin")).one()
+        max_ = people.make(s, "Max", "male", owner_id=admin, birth_year=1975)
+        max_.private = True
+        s.add(Relationship(id=ids.new_id("Rltn"), person1Id=jane.personId, person2Id=max_.id,
+                           relation="spouse"))  # fmt: skip
+        s.flush()
+        assert profile._partner(s, jane.id, jane.personId) is None
+        max_.private = False
+        s.flush()
+        assert profile._partner(s, jane.id, jane.personId) == profile.Partner(
+            personId=max_.id, name="Max", birthYear=1975
+        )
