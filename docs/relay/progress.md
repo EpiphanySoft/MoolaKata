@@ -473,3 +473,28 @@ Doubts:
 1. The check sent with `line` past what was read is found by its date and words (pinned, kills `_6`'s `IndexError`). The dialog never sends such a line; if the owner would rather refuse it (R3.11), the test's that row changes to a refusal.
 2. The reading-off test runs `_run_keep` with `reads=False` through the fixture; the route reading `readStatements` from Settings to pass it isn't what this test reaches.
 3. The `sort_keys` changes are queued `equivalent:` as batch 35's were; the one visible difference would be the layout row written again unchanged after `forget_ignored_line` sorted it, which no route shows.
+
+## Batch 45
+
+Files: `web/server/tests/test_import_routes.py`.
+
+Counts (41): killed 38, standing 0, queued 3, bug 0, still left 0.
+
+New tests: `test_an_import_or_a_row_left_out_that_isnt_there_is_not_found` (S1.9.3, S13.8.11.4: `GET /imports/{id}x/left-out` answers 404 `not-found` "Not found" (`_kept_import`'s `_11`, `_12`, `_17` to `_21`); a row let go then left out again is refused 404 with the save's whole error at its record (`_left_out_record`'s `_9`, `_10`, `_15` to `_19`)); `test_a_row_left_out_is_never_made_or_changed_by_a_save_and_says_so` (S1.9.3: make and change of `ImpLO` refused with each refusal's code and words, the row unchanged: `_left_out_kept`'s and `_left_out_unchanged`'s `_2`, `_8` to `_10`); `test_leaving_out_two_loans_rows_in_one_save_ends_each_alert_and_tells_each_account` (S1.9.3, S12.11.2: the rows of two loans' imports let go in one save, each `deletedById` the saver (`_1`), both imports' alerts resolved "the rows were left out" (`_7`), the stream told `import` for each account, to the saver (`_22`, `_26` to `_37`)); `test_a_row_left_out_reads_in_its_current_form_for_whoever_reads_its_loan` (S1.9.3, S13.8.6: `_left_out_read` called directly with a read sharer's ctx answers the row as his listing shows it, not writable (`_14`); note 2/3, see doubt 1).
+
+Queued:
+
+- `moolakata.ui.imports.x__cleared__mutmut_5`: equivalent: unread text, the `scoping.as_server` reason.
+- `moolakata.ui.imports.x__cleared__mutmut_6`: equivalent: unread text, same reason upper-cased.
+- `moolakata.ui.imports.x__left_out_read__mutmut_10`: equivalent: `_kept_import(..., None)`; `access._want(None)` is `None`, exactly what `"read"` asks for.
+
+Tried locally first against a scratch copy (note 1): the same 38 killed, 3 survived.
+
+Stubbed at a boundary (note 6): the stream's `server.events.publish` records what it is told, as in batches 41 and 42.
+
+Proof: `EpiphanySoft/MoolaKata:47070480261`, killed 38, survived 3 (the three queued above). Pushed to MojoKata/MoolaKata too.
+
+Doubts:
+
+1. `_14` (`_left_out_read` asking `"write"`) is killed only by the direct test: the save reaches `_left_out_read` only through the version check, after `_left_out_record` already checked write, so through the route a reader is refused 403 first. Also `remove:`: its `"read"` restates nothing a caller needs; it could take the account `_left_out_record` already found.
+2. The two-loans test reads resolved alerts by their title's account name (`Cabin`, `Home`), since a resolved alert answers no `actPath`.
