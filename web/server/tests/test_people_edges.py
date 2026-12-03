@@ -785,3 +785,148 @@ def test_a_relations_word_is_in_the_other_persons_sex_and_great_for_each_generat
     assert tree.word("parent", "female") == "mother"
     assert tree.word("grandchild", "male") == "grandson"
     assert tree.word("grandparent", "female", 2) == "great-great-grandmother"
+
+
+def _listed(g: tree.Graph, ego: str) -> list[tuple]:
+    """Ego's relations in the order they are listed: name, key, word, entered, label."""
+    return [(g.people[r.personId].name, r.key, r.word, r.stored, r.label) for r in g.relations(ego)]
+
+
+def test_a_persons_relations_are_listed_nearest_first_and_the_entered_ones_marked(db):
+    """S10.10.5, S10.10.7: Profile lists a person's relations nearest first: the spouse;
+    children, then parents; siblings, then half-siblings; grandchildren and grandparents, a
+    generation further one step further each, with a great- for each; step-family and in-laws
+    by the table; cousins; then anyone else joined through the tree, a relative. Each kind by
+    name (a person's children oldest first), not by age: Dad before Mum, though she's older.
+    A relation is marked entered when it is a stored child, spouse or couple, or when a
+    stored relationship joins the two (Aunt, entered as family); the rest are worked out."""
+    with db.tx(unscoped="test") as s:
+        ids = _people(s, ("Me", "female"), ("Ur", "male"), ("Old", "male"), ("Gpa", "male"),
+                      ("Dad", "male"), ("Mum", "female"), ("Kid", "male"), ("Gkid", "male"),
+                      ("GGkid", "female"), ("GGGkid", "male"), ("Sis", "female"),
+                      ("Half", "male"), ("Step", "female"), ("Stepkid", "male"),
+                      ("Aunt", "female"), ("Cousin", "male"), ("Cuzkid", "male"),
+                      ("Niece", "female"), ("Sisman", "male"), ("Hub", "male"),
+                      ("Hubmum", "female"), ("Hubsis", "female"), ("Hubkid", "male"),
+                      ("Kidwife", "female"))  # fmt: skip
+        s.get(Person, ids["Mum"]).birthYear = 1955
+        s.get(Person, ids["Dad"]).birthYear = 1958
+        for parent, child in (("Ur", "Old"), ("Old", "Gpa"), ("Gpa", "Dad"), ("Gpa", "Aunt"),
+                              ("Dad", "Me"), ("Mum", "Me"), ("Dad", "Sis"), ("Mum", "Sis"),
+                              ("Dad", "Half"), ("Step", "Half"), ("Step", "Stepkid"),
+                              ("Aunt", "Cousin"), ("Cousin", "Cuzkid"), ("Sis", "Niece"),
+                              ("Me", "Kid"), ("Kid", "Gkid"), ("Gkid", "GGkid"),
+                              ("GGkid", "GGGkid"), ("Hubmum", "Hub"), ("Hubmum", "Hubsis"),
+                              ("Hub", "Hubkid")):  # fmt: skip
+            _rel(s, ids[parent], ids[child], "child")
+        wed = dt.date(2000, 1, 1)
+        _rel(s, ids["Mum"], ids["Dad"], "spouse", fromDate=dt.date(1980, 1, 1), toDate=wed)
+        for a, b in (("Dad", "Step"), ("Me", "Hub"), ("Sis", "Sisman"), ("Kid", "Kidwife")):
+            _rel(s, ids[a], ids[b], "spouse", fromDate=dt.date(2005, 1, 1))
+        _rel(s, ids["Me"], ids["Aunt"], "family", label="Godmother")
+        assert _listed(tree.graph(s, dt.date(2026, 1, 1)), ids["Me"]) == [
+            ("Hub", "spouse", "husband", True, None),
+            ("Kid", "child", "son", True, None),
+            ("Dad", "parent", "father", True, None),
+            ("Mum", "parent", "mother", True, None),
+            ("Sis", "sibling", "sister", False, None),
+            ("Half", "half-sibling", "half-brother", False, None),
+            ("Gkid", "grandchild", "grandson", False, None),
+            ("Gpa", "grandparent", "grandfather", False, None),
+            ("Kidwife", "child-in-law", "daughter-in-law", False, None),
+            ("GGkid", "grandchild", "great-granddaughter", False, None),
+            ("Old", "grandparent", "great-grandfather", False, None),
+            ("Hubmum", "parent-in-law", "mother-in-law", False, None),
+            ("Hubkid", "step-child", "stepson", False, None),
+            ("Step", "step-parent", "stepmother", False, None),
+            ("Aunt", "aunt-uncle", "aunt", True, None),
+            ("GGGkid", "grandchild", "great-great-grandson", False, None),
+            ("Ur", "grandparent", "great-great-grandfather", False, None),
+            ("Niece", "niece-nephew", "niece", False, None),
+            ("Hubsis", "sibling-in-law", "sister-in-law", False, None),
+            ("Sisman", "sibling-in-law", "brother-in-law", False, None),
+            ("Stepkid", "step-sibling", "stepbrother", False, None),
+            ("Cousin", "cousin", "cousin", False, None),
+            ("Cuzkid", "relative", "relative", False, None),
+        ]
+
+
+def test_a_couple_comes_before_children_and_is_entered(db):
+    """S10.10.5: a couple is as near as a spouse, listed before the children, and entered."""
+    with db.tx(unscoped="test") as s:
+        ids = _people(s, ("Ann", "female"), ("Bo", "male"), ("Kid", "male"))
+        _rel(s, ids["Ann"], ids["Bo"], "couple")
+        _rel(s, ids["Ann"], ids["Kid"], "child")
+        assert _listed(tree.graph(s, dt.date(2026, 1, 1)), ids["Ann"]) == [
+            ("Bo", "couple", "couple", True, None),
+            ("Kid", "child", "son", True, None),
+        ]
+
+
+def test_a_widow_lists_her_late_husband_first_and_two_who_died_the_same_day_are_spouses(db):
+    """S10.10.4.2, S10.10.5: a survivor's late husband is still her husband and as near as
+    one, before her children; a husband and wife who died the same day left no survivor, so
+    each is still the other's wife or husband, neither a widow(er)."""
+    with db.tx(unscoped="test") as s:
+        ids = _people(s, ("Ann", "female"), ("Bo", "male"), ("Kid", "male"),
+                      ("Cy", "male"), ("Di", "female"))  # fmt: skip
+        s.get(Person, ids["Bo"]).diedOn = dt.date(2010, 3, 1)
+        for name in ("Cy", "Di"):
+            s.get(Person, ids[name]).diedOn = dt.date(2015, 5, 5)
+        _rel(s, ids["Ann"], ids["Bo"], "spouse", fromDate=dt.date(2000, 1, 1))
+        _rel(s, ids["Cy"], ids["Di"], "spouse", fromDate=dt.date(2000, 1, 1))
+        _rel(s, ids["Ann"], ids["Kid"], "child")
+        g = tree.graph(s, dt.date(2020, 1, 1))
+        assert _listed(g, ids["Ann"]) == [
+            ("Bo", "spouse", "husband", True, None),
+            ("Kid", "child", "son", True, None),
+        ]
+        assert _listed(g, ids["Cy"]) == [("Di", "spouse", "wife", True, None)]
+        assert _listed(g, ids["Di"]) == [("Cy", "spouse", "husband", True, None)]
+
+
+def test_one_both_step_parent_and_parent_in_law_is_named_step_parent(db):
+    """S10.10.5: where two relations are as near, the one the table names first stands. Mae,
+    who married Ann's father, is Ann's stepmother, though she is also the mother of Ann's
+    husband Bo: step-family comes before in-laws."""
+    with db.tx(unscoped="test") as s:
+        ids = _people(s, ("Ann", "female"), ("Dad", "male"), ("Mae", "female"), ("Bo", "male"))
+        _rel(s, ids["Dad"], ids["Ann"], "child")
+        _rel(s, ids["Mae"], ids["Bo"], "child")
+        _rel(s, ids["Dad"], ids["Mae"], "spouse", fromDate=dt.date(2000, 1, 1))
+        _rel(s, ids["Ann"], ids["Bo"], "spouse", fromDate=dt.date(2010, 1, 1))
+        assert _listed(tree.graph(s, dt.date(2026, 1, 1)), ids["Ann"]) == [
+            ("Bo", "spouse", "husband", True, None),
+            ("Dad", "parent", "father", True, None),
+            ("Mae", "step-parent", "stepmother", False, None),
+        ]
+
+
+def test_an_entered_relationship_names_one_the_tree_doesnt_once_in_its_own_words(db):
+    """S10.10.4, S10.10.5: after the worked-out relations come those only entered, by name:
+    a friend or colleague by its relation, a family by its label or, with none, "family".
+    One the tree already names keeps the tree's word (Mum, entered as family too), and one
+    entered twice (Pal, a friend and a colleague) is named once, whichever way the database
+    hands the rows back, so the graph is given them in both orders."""
+    with db.tx(unscoped="test") as s:
+        ids = _people(s, ("Ann", "female"), ("Mum", "female"), ("Pal", "female"),
+                      ("Gm", "female"), ("Fam", "male"))  # fmt: skip
+        rows = [
+            _rel(s, ids["Mum"], ids["Ann"], "child"),
+            _rel(s, ids["Ann"], ids["Mum"], "family", label="Mum"),
+            _rel(s, ids["Ann"], ids["Pal"], "friend"),
+            _rel(s, ids["Ann"], ids["Pal"], "colleague"),
+            _rel(s, ids["Ann"], ids["Gm"], "family", label="Godmother"),
+            _rel(s, ids["Ann"], ids["Fam"], "family"),
+        ]
+        everyone = {p.id: p for p in s.scalars(select(Person))}
+        for given in (rows, rows[::-1]):
+            named = _listed(tree.Graph(everyone, given, dt.date(2026, 1, 1)), ids["Ann"])
+            pal = [x[1:] for x in named if x[0] == "Pal"]
+            assert pal in ([("friend", "friend", True, None)],
+                           [("colleague", "colleague", True, None)])  # fmt: skip
+            assert [x for x in named if x[0] != "Pal"] == [
+                ("Mum", "parent", "mother", True, None),
+                ("Fam", "family", "family", True, None),
+                ("Gm", "family", "Godmother", True, "Godmother"),
+            ]
