@@ -1669,3 +1669,21 @@ def test_a_gift_plan_is_deleted_by_its_owner_alone_and_a_new_one_made_after(serv
     again = make(jane, "GfPln", personId=lisa["id"])
     assert again.status_code == 200, again.text
     assert again.json()["id"] != plan["id"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: deleting a plan shared to change is refused as shared to read "
+    "(See GH #724)",
+)
+def test_a_gift_plan_shared_to_change_is_refused_deletion_as_its_owners(server, jane):
+    """S7.7, S10.3: whom a plan is shared with to change is refused its deletion in words
+    saying it is its owner's to delete, never that it is shared with them to read."""
+    john_id = make_user(server, "john", sex="male").id
+    john = sign_in(server, "john")
+    plan = person(jane)["plan"]
+    assert share(jane, "gift-plan", plan["id"], users={john_id: "write"}).status_code == 200
+    r = remove(john, "GfPln", john.get(f"/ui/api/gift-plans/{plan['id']}").json(), confirm=True)
+    assert r.status_code == 403, r.text
+    words = r.json()["errors"][0]["message"]
+    assert "owner" in words and "to read" not in words, words
