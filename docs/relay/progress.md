@@ -840,3 +840,42 @@ Doubts:
    become `equivalent:` lines and the clock stand-in goes.
 4. The tests are gift tests and went in `test_gifts.py`; nothing in this batch was about
    persons, so `test_people_saves.py` is untouched.
+
+## Batch 47
+
+Files: `web/server/tests/test_gifts.py` (four new tests: a purchase newly linked to a gift is
+one Activity entry, its kind, actor (whoever linked it), subject (the purchase's account) and
+owner (the account's owner) exact, read as the server, and shown to both the account's owner
+and the linker as "John linked a purchase in Card to a gift"; saving the gift again with the
+same purchase, or unlinking it, records nothing more; a plan's lead of 0 days, a 0 budget and a
+note kept, a blank note none, three negative budgets and a lead of 121 each refused at its field
+with code and words, in order; a direct test of `_plan_values` refusing two fields at once, the
+refusal's own code and words the first's; a plan shared to change is never deleted by whom it
+is shared with (403 `read-only`), its owner deletes it (`deletedAt`, `deletedById` hers), then
+makes a new plan for the person).
+
+Counts (25): killed 24, standing 1, queued 0, bug 0, still left 0.
+
+Standing:
+- `moolakata.ui.gifts.x__plan_create__mutmut_18`: standing: filter: `GiftPlan.deleted ==
+  false()`; the save's session is the caller's, whose GiftPlanAccess leaves out a deleted plan
+  (tried: Jane deletes her plan for Lisa and makes a new one; it saves under the change too).
+
+Note 3: `_plan_values__mutmut_46` and `_47` (the refusal's own code and words) are killed by
+the direct test only: through its callers the save (`ui/save.py`, `attempt`) reads only the
+Problem's `errors` and answers `save-refused`, "Nothing was saved.", as batches 43 and 46
+found: `remove:` them (raise with the errors alone), or keep them for the Problem's shape.
+
+Stand-ins: none. All 25 were tried locally first against a scratch copy, with the same result.
+
+Proof: `donclaudio777/MoolaKata:47093248849` (success; branch pushed to dongryphon too, nothing
+dispatched there): killed 24, survived 1 (the one standing). Its one mutate job (25 changes)
+took about 85 minutes.
+
+Doubts:
+1. The delete refusal for a plan shared to change says "This gift plan is shared with you to
+   read." (batch 36, doubt 2): wrong words for that share; only the 403 and its code are pinned.
+2. The Activity entry's text is pinned as user-facing (the Activity screen, S10.8).
+3. The link test's call takes about 1.2 s, a little past the second the brief allows: two users,
+   a share, a gift and three gift saves (each answered with every gift held, batch 39, doubt 1),
+   plus two Activity reads. Each save tells changes apart (the re-save and the unlink kill `_1`).
