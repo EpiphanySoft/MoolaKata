@@ -241,3 +241,45 @@ Proof: `MojoKata/MoolaKata:46985880780` (notes item 10), killed 37, survived 0.
 Doubts:
 
 1. A part's institution is the first line in its own top eight naming a bank (`statements._institution`), so `COMBINED`'s 4821 part, read into an account naming no institution, is named `UMB Bank, n.a. Page 2 of 3` (its page header), not the whole's `UMB Bank, n.a.`; `_hold_parts` takes the whole's only when the part names none. Its layout would then be learned under that page-header key (S1.3.3.4) and not found again for the next statement. The test steers around it (the 4821 part goes to an account naming UMB Bank); whether a part should take the whole's institution first, or the page header be read as no institution, is the owner's (not a survivor's, so not queued as a bug).
+
+## Batch 38
+
+Files: `web/server/tests/test_brokerage.py`, `web/server/tests/test_import_routes.py`.
+
+Counts (31): killed 20, standing 1, queued 10, bug 0, still left 0.
+
+New tests (`test_brokerage.py`): `test_an_account_is_kept_by_snapshots_until_a_trade_of_its_own_names_an_instrument` (S1.3.3.8.1, R3.2: a dividend of a fund, a file's buy naming no security and a deleted buy leave an account kept by snapshots; a live buy naming an instrument ends it, and only for its own account), and `test_a_position_is_matched_by_its_cusip_then_its_symbol_then_its_name_never_a_coin` (S1.3.3.8.2: the CUSIP first, then the symbol in any case, then a fund's name; never a coin sharing a ticker or name, never a deleted instrument, and a blank label matches no instrument named by nothing). Both call the function directly in Jane's scoped session.
+
+Standing:
+
+- `moolakata.ui.imports.x_snapshot_kept__mutmut_8`: standing: filter: `Transaction.deleted == false()`; Transaction's child view reads only live rows, and both callers (`_run_brokerage`, `save_brokerage`) run in the person's session. The deleted buy in the test states the rule and passes under the change.
+
+Queued:
+
+- `moolakata.ui.imports.x_snapshot_kept__mutmut_15`: remove: the `typed` query: `Lot.transactionId` is NOT NULL (a lot is made by a transaction, S2.2; the `Lot` table), so `Lot.transactionId IS NULL` matches no row and `typed` is always None (here set to None).
+- `moolakata.ui.imports.x_snapshot_kept__mutmut_23`: remove: same query (`select(None)`, still None).
+- `moolakata.ui.imports.x_snapshot_kept__mutmut_17`: remove: same query (account condition `None`; no row has no transaction).
+- `moolakata.ui.imports.x_snapshot_kept__mutmut_20`: remove: same query (account condition dropped).
+- `moolakata.ui.imports.x_snapshot_kept__mutmut_24`: remove: same query (another account's lots; none has no transaction).
+- `moolakata.ui.imports.x_snapshot_kept__mutmut_18`: remove: same query (deleted condition `None`).
+- `moolakata.ui.imports.x_snapshot_kept__mutmut_21`: remove: same query (deleted condition dropped).
+- `moolakata.ui.imports.x_snapshot_kept__mutmut_25`: remove: same query (deleted rows only).
+- `moolakata.ui.imports.x_snapshot_kept__mutmut_19`: equivalent: with `transactionId IS NULL` gone, `typed` is any live lot of the account; every lot is made by (and deleted with) a live buy, reinvestment, reward or transfer in naming its instrument (`apply_import`, the transaction save, options' stock leg, giving's transfer in, bitcoin's confirmed transfer), so `traded` is set whenever `typed` is.
+- `moolakata.ui.imports.x_snapshot_kept__mutmut_22`: equivalent: same (condition dropped).
+
+Also, for the docstring: "no lot typed on its own" names a lot the schema no longer has (a lot standing in for missing history is the replay's, never a row); the `remove:` above takes the clause with the query.
+
+Tried locally first against a scratch copy (note 1): the same 20 killed, 11 survived.
+
+Stubbed at a boundary (note 6): none. The buy of no instrument is a file's, through `repo.apply_import` (a CSV row of kind `buy` with no security), since the transaction save refuses a trade without its instrument (`trade-incomplete`); the instruments are made with `repo.instrument` in an unscoped transaction, as the code makes them.
+
+Proof: `MojoKata/MoolaKata:46996014113` (notes item 10), killed 20, survived 11 (the standing one and the ten queued).
+
+### Batch 37 follow-up
+
+Doubt 1 of batch 37 is a bug: a part of a statement of several accounts read into an account naming no institution takes the first bank-like line in its own top eight (`statements._institution`), so `COMBINED`'s checking part is named `UMB Bank, n.a. Page 2 of 3`, a page header. S1.3.3.4 learns a layout per institution so the next statement from it is read with it; `_institution_key` keys it by that page header, which the next statement (another page count, or the header past the top eight) doesn't repeat, so what the person taught is not found again. The kept statement is named by it too (`_keep_file` takes the first saved part's institution: *UMB Bank, n.a. Page 2 of 3 statement, Sep 1 – Sep 30, 2026*, S1.3.3.6). Test `test_a_part_of_a_statement_of_several_accounts_is_named_by_the_statements_institution` (`test_import_routes.py`), xfail(strict, "mutation bug: a statement part is named by a page header near its top"): `COMBINED` uploaded to a checking account ending in 4821 naming no institution gives both parts `UMB Bank, n.a.`, the whole's. It states only the institution, which either fix gives (a part taking the whole's institution first, or a page header read as none).
+
+Doubts:
+
+1. `_find_instrument`'s change dropping `Instrument.deleted == false()` (`_4`) was killed: the Instrument view (household-seen) shows deleted rows in a person's session, so the filter is the code's own, not the view's.
+2. A statement's position of no label, saved for an account kept by snapshots, makes an instrument named `""` (`save_brokerage` passes `p.label` to `repo.instrument`, which keeps it as given). The test makes one to kill `x__find_instrument__mutmut_19` (a blank label would match it by name); whether a blank name should be kept as none is the owner's (`shape:`), not queued as one of this batch's.
