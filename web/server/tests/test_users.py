@@ -1463,3 +1463,121 @@ def test_switching_a_user_on_ends_nothing_mails_them_and_is_the_admins_doing_abo
     assert msg.get_content() == (
         "Hello Jo,\n\nAda Admin made your account active again. You can sign in as before.\n"
     )
+
+
+# ---------- a reactivation asked, a rename and an admin's edit, called directly ----------
+
+
+def _switched_off(server, username: str, joined: bool = True) -> User:
+    u = make_user(server, username)
+    with server.db.tx(unscoped="test") as s:
+        row = s.get(User, u.id)
+        row.active = False
+        if not joined:
+            row.passwordHash = None
+    return u
+
+
+def test_a_reactivation_is_asked_once_a_week_and_is_the_users_own_doing(server, frozen):
+    # S10.1.7: a switched-off user with the right password may ask once a week; a request
+    # asked a week ago to the second may be asked again. S10.8: logged as the user's own
+    # doing, about them, theirs and the admins'.
+    jo = _switched_off(server, "jo")
+    week = dt.timedelta(days=accounts.REACTIVATION_DAYS)
+    entry = (jo.id, "user", jo.id, jo.id, True, "{}")
+    for asked_at, entries in (
+        (None, [entry]),
+        (frozen - week + dt.timedelta(seconds=1), [entry]),
+        (frozen - week, [entry, entry]),
+    ):
+        with server.db.tx(unscoped="test") as s:
+            s.get(User, jo.id).reactivationAskedAt = asked_at
+        with server.db.tx(unscoped="test") as s:
+            assert accounts.ask_reactivation(s, "jo", jo.passwordHash) is True
+        with server.db.read(unscoped="test") as s:
+            recorded = s.get(User, jo.id).reactivationAskedAt
+            rows = s.scalars(select(Activity).where(Activity.kind == "user.reactivation-asked"))
+            assert [
+                (a.actorId, a.subjectKind, a.subjectId, a.ownerId, a.forAdmins, a.detail)
+                for a in rows
+            ] == entries, asked_at
+        assert recorded == (asked_at if asked_at and asked_at > frozen - week else frozen)
+
+
+@pytest.mark.parametrize("case", ["unknown", "password changed since", "not joined"])
+def test_a_reactivation_asked_without_the_password_found_right_is_refused_and_kept_nowhere(
+    server, case
+):
+    # S10.1.7, S13.7.3: the password must have been found right against the hash held now; a
+    # user who hasn't joined has none to find right. Refused (the caller counts it as a failed
+    # sign-in), nothing recorded.
+    jo = _switched_off(server, "jo", joined=case != "not joined")
+    login, checked = {
+        "unknown": ("nobody", jo.passwordHash),
+        "password changed since": ("jo", passwords.hash_password("an older passphrase")),
+        "not joined": ("jo", None),
+    }[case]
+    with server.db.tx(unscoped="test") as s:
+        assert accounts.ask_reactivation(s, login, checked) is False
+    with server.db.read(unscoped="test") as s:
+        assert s.get(User, jo.id).reactivationAskedAt is None
+    assert "user.reactivation-asked" not in kinds(server)
+
+
+def test_a_rename_to_someone_here_is_refused_with_their_name_unless_birth_years_tell_them_apart(
+    server,
+):
+    # S10.10.3: one person, once: a name already here is refused at the name, saying whose,
+    # unless both have birth years and they differ (S10.10.1: the name is the person's).
+    from moolakata import people
+
+    eve = make_user(server, "eve", born=1980)
+    with server.db.tx(unscoped="test") as s:
+        people.make(s, "Zoe Park", "female", birth_year=1990)
+        people.make(s, "Max Ray", "male")
+    with pytest.raises(Problem) as e, server.db.tx(unscoped="test") as s:
+        accounts.rename(s, s.get(User, eve.id), "max ray")
+    assert (e.value.status, e.value.code, e.value.detail, e.value.errors) == (
+        409,
+        "person-exists",
+        "Max Ray is already here.",
+        [FieldError("displayName", "person-exists", "Max Ray is already here.")],
+    )
+    with server.db.tx(unscoped="test") as s:
+        accounts.rename(s, s.get(User, eve.id), "Zoe Park")
+    with server.db.read(unscoped="test") as s:
+        assert s.get(User, eve.id).displayName == "Zoe Park"
+
+
+def test_an_admins_edit_returns_and_logs_the_fields_it_changed_as_the_admins_doing(server):
+    # S10.1.3: an admin corrects an invited user's name and address; S10.8: logged as the
+    # admin's doing, about the user, theirs and the admins', naming the fields changed, in
+    # the order they're checked. Nothing changed, nothing logged.
+    eve = _invited(server, "eve")
+    with server.db.tx(unscoped="test") as s:
+        by = accounts.by_login(s, "admin")
+        admin_id = by.id
+        fields = accounts.update_user(
+            s, server.services, by, s.get(User, eve.id), "Eve Wong", "eve@new.lan"
+        )
+        assert fields == ["displayName", "email"]
+    with server.db.tx(unscoped="test") as s:
+        by = accounts.by_login(s, "admin")
+        same = accounts.update_user(
+            s, server.services, by, s.get(User, eve.id), "Eve Wong", "eve@new.lan"
+        )
+        assert same == []
+    with server.db.read(unscoped="test") as s:
+        assert (s.get(User, eve.id).displayName, s.get(User, eve.id).email) == (
+            "Eve Wong",
+            "eve@new.lan",
+        )
+        (a,) = s.scalars(select(Activity).where(Activity.kind == "user.updated")).all()
+        assert (a.actorId, a.subjectKind, a.subjectId, a.ownerId, a.forAdmins, a.detail) == (
+            admin_id,
+            "user",
+            eve.id,
+            eve.id,
+            True,
+            '{"fields": ["displayName", "email"]}',
+        )
