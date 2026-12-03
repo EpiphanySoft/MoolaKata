@@ -1,6 +1,7 @@
 """A receipt as the screens show it (requirements S9), at its edges: what each reader may do
 with the receipt's links."""
 
+import datetime as dt
 import hashlib
 
 from conftest import make_user, sign_in
@@ -44,3 +45,199 @@ def test_a_link_carries_what_its_reader_may_do_with_it_and_nothing_where_they_do
     changes = Access(mine=False, writable=True, deletable=True, shareable=False, configurable=False)
     assert (own.itemId, own.access) == (t["id"], changes)
     assert (other.itemId, other.access) == (t["id"], None)
+
+
+def _kept_with(server, rid: str, *links: tuple[str, str], statement=()) -> None:
+    """Links of the receipt to each (kind, id), written as an import or the dialog keeps them;
+    an account's a statement when its id is in `statement`."""
+    with server.db.tx(unscoped="test") as s:
+        for kind, item_id in links:
+            s.add(ReceiptLink(id=ids.new_id("RcLnk"), receiptId=rid, kind=kind, itemId=item_id,
+                              statement=item_id in statement))  # fmt: skip
+
+
+def test_a_receipt_names_each_thing_it_is_kept_with_in_full(server):
+    """S9.3: each link of the receipt's dialog names its record, the account it is kept in, its
+    date and amount where it has them, and what its reader may do with it: an expense with no
+    description is an *Expense*, a transaction with no payee a *Transaction*, a tax document
+    names its issuer, and its file's link is none of the reader's to change."""
+    from decimal import Decimal
+
+    from test_assets import item
+    from test_receipts import png, upload
+
+    from moolakata.store.entities.education import Gift, QualifiedExpense
+    from moolakata.store.entities.giving import Donation, Organisation
+    from moolakata.store.entities.taxes import TaxBook, TaxDocument
+
+    jane = make_user(server, "jane")
+    c = sign_in(server, "jane")
+    checking = new_account(c)
+    shop = add(c, checking["id"], "-42.18", "2026-10-02", payee="Corner Store")
+    nameless = add(c, checking["id"], "-7.50", "2026-10-03")
+    coll = new_account(c, name="Collectables", type="collectables")
+    watch = item(c, coll["id"], name="Watch")
+    college = new_account(c, name="College")
+    old = new_account(c, name="Old checking")
+    loan = new_account(c, name="Mortgage", type="mortgage")
+    rid = upload(c, png((4, 0, 4))).json()["id"]
+    with server.db.tx(unscoped="test") as s:
+        books = QualifiedExpense(id=ids.new_id("QExpn"), accountId=college["id"],
+                                 date=dt.date(2026, 8, 1), year=2026, kind="books",
+                                 amount=Decimal("120"), description="Textbooks")  # fmt: skip
+        fees = QualifiedExpense(id=ids.new_id("QExpn"), accountId=college["id"],
+                                date=dt.date(2026, 8, 2), year=2026, kind="tuition",
+                                amount=Decimal("900"))  # fmt: skip
+        red = Organisation(id=ids.new_id("Orgzn"), ownerId=jane.id, name="Red Cross")
+        scarf = Gift(id=ids.new_id("Gift"), ownerId=jane.id, description="Scarf",
+                     cost=Decimal("30"))  # fmt: skip
+        book = TaxBook(id=ids.new_id("TaxBk"), ownerId=jane.id, year=2026)
+        s.add_all([books, fees, red, scarf, book])
+        s.flush()
+        gave = Donation(id=ids.new_id("Dnatn"), ownerId=jane.id, organisationId=red.id,
+                        date=dt.date(2026, 3, 1), kind="cash", amount=Decimal("25"))  # fmt: skip
+        w2 = TaxDocument(id=ids.new_id("TxDoc"), bookId=book.id, direction="received",
+                         form="W-2", issuer="Acme Corp", receiptId=rid)  # fmt: skip
+        s.add_all([gave, w2])
+    _kept_with(server, rid, ("transaction", shop["id"]), ("transaction", nameless["id"]),
+               ("item", watch["id"]), ("expense", books.id), ("expense", fees.id),
+               ("account", old["id"]), ("account", loan["id"]), ("gift", scarf.id),
+               ("donation", gave.id), statement={old["id"]})  # fmt: skip
+    changes = {"mine": False, "writable": True, "deletable": True, "shareable": False,
+               "configurable": False}  # fmt: skip
+    nothing = {"transactionId": None, "accountId": None, "accountName": None, "date": None,
+               "amount": None, "payee": None, "statement": False}  # fmt: skip
+
+    def on(kind, item_id, **kw):
+        return {**nothing, "kind": kind, "itemId": item_id, "access": changes, **kw}
+
+    in_checking = {"accountId": checking["id"], "accountName": "Checking"}
+    in_college = {"accountId": college["id"], "accountName": "College"}
+    want = [
+        on("transaction", shop["id"], transactionId=shop["id"], **in_checking,
+           date="2026-10-02", amount="-42.18", payee="Corner Store", label="Corner Store"),
+        on("transaction", nameless["id"], transactionId=nameless["id"], **in_checking,
+           date="2026-10-03", amount="-7.50", label="Transaction"),
+        on("item", watch["id"], accountId=coll["id"], accountName="Collectables",
+           payee="Watch", label="Watch in Collectables"),
+        on("expense", books.id, **in_college, payee="Textbooks", label="Textbooks in College"),
+        on("expense", fees.id, **in_college, payee="Expense", label="Expense in College"),
+        on("account", old["id"], accountId=old["id"], accountName="Old checking",
+           payee="Statement", label="The statement of Old checking", statement=True),
+        on("account", loan["id"], accountId=loan["id"], accountName="Mortgage",
+           payee="Document", label="A document of Mortgage"),
+        on("gift", scarf.id, amount="30.00", label="The gift Scarf"),
+        on("donation", gave.id, date="2026-03-01", amount="25.00",
+           label="The donation to Red Cross"),
+        {**on("tax-document", w2.id, payee="Acme Corp", label="W-2 in the 2026 tax book"),
+         "access": None},
+    ]  # fmt: skip
+    got = c.get(f"/ui/api/receipts/{rid}").json()["links"]
+    for x in got:
+        # A link's own id and version; a tax document's file has no link of its own.
+        saved = x["kind"] != "tax-document"
+        link_id, version = x.pop("id"), x.pop("version")
+        assert (link_id is not None, version) == ((True, 1) if saved else (False, None))
+
+    def key(x):
+        return (x["kind"], x["itemId"])
+
+    assert sorted(got, key=key) == sorted(want, key=key)
+
+
+def test_a_link_to_a_deleted_record_or_one_in_a_deleted_account_is_left_out(server):
+    """S9.3: the receipt's dialog names no link to a deleted item or expense, nor to one kept in
+    an account deleted, nor a deleted account's statement. A user's session reads none of them
+    (ReceiptLinkAccess); the checks are a second guard, shown with the server's session, where
+    every link is read."""
+    from decimal import Decimal
+
+    from test_assets import item
+    from test_receipts import png, upload
+
+    from moolakata.store.entities.accounts import Account
+    from moolakata.store.entities.assets import Item
+    from moolakata.store.entities.education import QualifiedExpense
+
+    jane = make_user(server, "jane")
+    c = sign_in(server, "jane")
+    coll = new_account(c, name="Collectables", type="collectables")
+    gone = new_account(c, name="Old collectables", type="collectables")
+    closed = new_account(c, name="Closed")
+    watch, ring = item(c, coll["id"], name="Watch"), item(c, coll["id"], name="Ring")
+    vase = item(c, gone["id"], name="Vase")
+    rid = upload(c, png((4, 1, 4))).json()["id"]
+    with server.db.tx(unscoped="test") as s:
+        fees = QualifiedExpense(id=ids.new_id("QExpn"), accountId=coll["id"],
+                                date=dt.date(2026, 8, 2), year=2026, kind="tuition",
+                                amount=Decimal("900"))  # fmt: skip
+        s.add(fees)
+    _kept_with(server, rid, ("item", watch["id"]), ("item", ring["id"]), ("item", vase["id"]),
+               ("expense", fees.id), ("account", closed["id"]),
+               statement={closed["id"]})  # fmt: skip
+    with server.db.tx(unscoped="test") as s:
+        for x in (s.get(Item, watch["id"]), s.get(QualifiedExpense, fees.id),
+                  s.get(Account, gone["id"]), s.get(Account, closed["id"])):  # fmt: skip
+            x.mark_deleted(None)
+        assert not s.get(Item, vase["id"]).deleted, "the item itself is not deleted"
+    with server.db.read(unscoped="test") as s:
+        links = ui_receipts.row(s, s.get(Receipt, rid), access.READ, jane.id).links
+        assert [x.label for x in links] == ["Ring in Collectables"]
+
+
+def test_a_reader_of_its_tax_document_alone_is_told_what_else_it_is_kept_with_and_whose_it_is(
+    server,
+):
+    """S9.3, S9.6: John, reading Jane's tax book, reads the receipt its document names: its
+    document is listed, the transaction he doesn't read is counted, never named. Once Jane is
+    deactivated (S10.1.7) he no longer reads her, so its owner is named as no one."""
+    from edits import share
+    from test_receipts import png, upload
+
+    from moolakata.store.entities.taxes import TaxBook, TaxDocument
+
+    jane = make_user(server, "jane")
+    john = make_user(server, "john")
+    c, j = sign_in(server, "jane"), sign_in(server, "john")
+    t = add(c, new_account(c, name="Private")["id"], "-42.18", "2026-10-02", payee="Secret")
+    rid = upload(c, png((4, 2, 4))).json()["id"]
+    with server.db.tx(unscoped="test") as s:
+        book = TaxBook(id=ids.new_id("TaxBk"), ownerId=jane.id, year=2026)
+        s.add(book)
+        s.flush()
+        s.add(TaxDocument(id=ids.new_id("TxDoc"), bookId=book.id, direction="received",
+                          form="1099-INT", issuer="Bank", receiptId=rid))  # fmt: skip
+    _kept_with(server, rid, ("transaction", t["id"]))
+    assert share(c, "tax-book", book.id, users={john.id: "read"}).status_code == 200
+    seen = j.get(f"/ui/api/receipts/{rid}").json()
+    assert ([x["label"] for x in seen["links"]], seen["alsoKeptWith"], seen["ownerName"]) == (
+        ["1099-INT in the 2026 tax book"],
+        1,
+        "Jane",
+    )
+    with server.db.tx(unscoped="test") as s:
+        s.get(User, jane.id).active = False
+    seen = j.get(f"/ui/api/receipts/{rid}").json()
+    assert (seen["ownerId"], seen["ownerName"], seen["alsoKeptWith"]) == (jane.id, "", 1)
+
+
+def test_a_pruned_receipt_says_when_its_file_was_pruned(server):
+    """S14.10.5: a receipt whose file is pruned shows when, in the list and its dialog."""
+    from test_receipts import png, upload
+
+    from moolakata import clock
+    from moolakata.receipts import retention
+
+    make_user(server, "jane")
+    c = sign_in(server, "jane")
+    rid = upload(c, png((4, 3, 4))).json()["id"]
+    when = dt.datetime(2033, 3, 1, 12, tzinfo=dt.UTC)
+    clock.fix(when)
+    try:
+        with server.db.tx(unscoped="test") as s:
+            r = s.get(Receipt, rid)
+            retention.mark_pruned(s, [r], r.ownerId)
+    finally:
+        clock.fix(None)
+    got = c.get(f"/ui/api/receipts/{rid}").json()["filePrunedAt"]
+    assert dt.datetime.fromisoformat(got) == when
