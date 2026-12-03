@@ -1705,3 +1705,169 @@ def test_a_group_edit_logs_the_fields_it_changed_once_as_the_admins_doing(
     assert _new_activity(server, before) == (
         [("group.updated", admin_id, "group", group_id, None, True, detail)] if fields else []
     )
+
+
+# ---------- a group's members set, called directly ----------
+
+
+def _group(server, name: str, member_ids: list[str]) -> str:
+    with server.db.tx(unscoped="test") as s:
+        return accounts.create_group(s, accounts.by_login(s, "admin"), name, member_ids).id
+
+
+def _set_members(server, group_id: str, member_ids: list[str]) -> None:
+    # As the group save route runs it: through update_group, which records by default.
+    from moolakata.store.entities.users import Group
+
+    with server.db.tx(unscoped="test") as s:
+        g = s.get(Group, group_id)
+        accounts.update_group(s, accounts.by_login(s, "admin"), g, None, None, member_ids)
+
+
+def _members(server, group_id: str) -> list[str]:
+    with server.db.read(unscoped="test") as s:
+        return sorted(accounts.members(s, group_id))
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "added", "removed"),
+    [
+        (["amy"], ["amy", "ben", "cat"], 2, 0),
+        (["amy", "ben"], ["amy"], 0, 1),
+        (["amy"], ["ben", "cat"], 2, 1),
+        (["amy", "ben"], ["ben", "amy"], 0, 0),
+    ],
+)
+def test_a_groups_members_changed_are_logged_once_as_the_admins_doing_counting_each_way(
+    server, before, after, added, removed
+):
+    # S10.1.8: an admin sets a group's members; a member taken out is kept as a deleted
+    # membership, the admin's doing (schema.md §4.1). S10.8: one entry for a change, the
+    # admin's doing, about the group, for the admins, counting those added and removed; none
+    # when the members are the ones it has.
+    from moolakata.store.entities.users import UserGroup
+
+    people = {n: make_user(server, n).id for n in ("amy", "ben", "cat")}
+    group_id = _group(server, "Family", [people[n] for n in before])
+    with server.db.read(unscoped="test") as s:
+        admin_id = accounts.by_login(s, "admin").id
+    ids_before = _activity_ids(server)
+    _set_members(server, group_id, [people[n] for n in after])
+    assert _members(server, group_id) == sorted(people[n] for n in after)
+    with server.db.read(unscoped="test") as s:
+        gone = {
+            m.userId: m.deletedById
+            for m in s.scalars(select(UserGroup).where(UserGroup.groupId == group_id))
+            if m.deleted
+        }
+    assert gone == {people[n]: admin_id for n in before if n not in after}
+    detail = f'{{"added": {added}, "removed": {removed}}}'
+    assert _new_activity(server, ids_before) == (
+        [("group.members", admin_id, "group", group_id, None, True, detail)]
+        if added or removed
+        else []
+    )
+
+
+@pytest.mark.parametrize("who", ["removed", "linked", "unknown"])
+def test_a_group_member_is_a_live_local_user_or_refused_at_its_field(server, who):
+    # S10.1.8: a group holds this server's users; one removed, a linked server's user (S10.3.3,
+    # signing in there) or no user at all is refused at the members, saying so (R3.7).
+    from moolakata import ids
+    from moolakata.store.entities.links import Link
+
+    amy = make_user(server, "amy")
+    group_id = _group(server, "Family", [amy.id])
+    other = make_user(server, "ben").id
+    with server.db.tx(unscoped="test") as s:
+        if who == "removed":
+            s.get(User, other).mark_deleted(None)
+        elif who == "linked":
+            link = Link(
+                id=ids.new_id("Link"),
+                state="active",
+                role="joiner",
+                peerName="doe-parents",
+                householdName="Jeremy & Candace",
+                address="https://parents.test",
+                peerKey="k" * 43,
+            )
+            s.add(link)
+            s.flush()
+            ben = s.get(User, other)
+            ben.linkId, ben.remoteId, ben.passwordHash = link.id, "User_x", None
+        else:
+            other = ids.new_id("User")
+    ids_before = _activity_ids(server)
+    with pytest.raises(Problem) as e:
+        _set_members(server, group_id, [amy.id, other])
+    assert (e.value.status, e.value.code, e.value.errors) == (
+        422,
+        "user-unknown",
+        [FieldError("memberIds", "user-unknown", "Choose existing users.")],
+    )
+    assert _members(server, group_id) == [amy.id]
+    assert _new_activity(server, ids_before) == []
+
+
+@pytest.mark.parametrize("swap", [None, "inactive"])
+def test_the_admins_group_keeps_an_active_admin_refused_with_the_words_shown(server, swap):
+    # S10.1.8: the last active admin can't be removed from the Admins group, nor swapped for
+    # a user who is switched off (S10.1.7); refused at its members, saying so (R3.7).
+    with server.db.read(unscoped="test") as s:
+        admin_id = accounts.by_login(s, "admin").id
+        admins = accounts.admins_group(s).id
+    wanted = []
+    if swap:
+        amy = _switched_off(server, "amy")
+        wanted = [amy.id]
+    with pytest.raises(Problem) as e:
+        _set_members(server, admins, wanted)
+    words = "The Admins group must keep at least one active admin."
+    assert (e.value.status, e.value.code, e.value.detail, e.value.errors) == (
+        409,
+        "last-admin",
+        words,
+        [FieldError("memberIds", "last-admin", words)],
+    )
+    assert _members(server, admins) == [admin_id]
+
+
+def test_the_last_admin_may_be_swapped_for_an_active_user_at_once(server):
+    # S10.1.8: the Admins group keeps an active admin; one added in the same change counts.
+    amy = make_user(server, "amy")
+    with server.db.read(unscoped="test") as s:
+        admins = accounts.admins_group(s).id
+    _set_members(server, admins, [amy.id])
+    with server.db.read(unscoped="test") as s:
+        assert accounts.admin_ids(s) == [amy.id]
+
+
+def test_the_only_admin_may_leave_another_group(server):
+    # S10.1.8: only the Admins group must keep an admin; the last admin leaving any other
+    # group is no loss of an admin.
+    amy = make_user(server, "amy")
+    with server.db.read(unscoped="test") as s:
+        admin_id = accounts.by_login(s, "admin").id
+    group_id = _group(server, "Family", [admin_id, amy.id])
+    _set_members(server, group_id, [amy.id])
+    assert _members(server, group_id) == [amy.id]
+
+
+def test_a_users_groups_set_from_their_side_keep_each_groups_other_members(server):
+    # S10.1.8: a user's groups set from Users changes only that user's place in each group;
+    # every other member stays.
+    amy, ben = make_user(server, "amy"), make_user(server, "ben")
+    family = _group(server, "Family", [amy.id])
+    friends = _group(server, "Friends", [amy.id, ben.id])
+
+    def groups_of(ben_groups: list[str]) -> None:
+        with server.db.tx(unscoped="test") as s:
+            by = accounts.by_login(s, "admin")
+            accounts.set_user_groups(s, by, s.get(User, ben.id), ben_groups)
+
+    groups_of([family, friends])
+    assert _members(server, family) == sorted([amy.id, ben.id])
+    assert _members(server, friends) == sorted([amy.id, ben.id])
+    groups_of([])
+    assert (_members(server, family), _members(server, friends)) == ([amy.id], [amy.id])
