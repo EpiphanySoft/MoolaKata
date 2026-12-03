@@ -175,3 +175,60 @@ Doubts:
   (S7.9.1: sharing never reads the money of those it is shared with).
 - The trial left Jane's deleted fund in the funds test as a statement of the rule though it
   can't tell `funds_8` apart in her session; drop it if it reads as a test of nothing.
+
+## Batch 36
+
+Files: `web/server/tests/test_giving_edges.py`: `test_a_plan_chosen_that_isnt_there_is_not_found`
+now asks for the plan on the giving screen, the organisations and the donations, and pins the
+404's words too; imports `Problem`, `User`, `moolakata.ui.giving` (as `giving_ui`) and `Caller`; a
+new section "The plan's checks and the organisations listed (S7.9.1, S7.9.5)":
+`test_a_plan_takes_any_target_and_typed_income_more_than_zero` (a percentage, an amount and a
+typed income of exactly 1), `test_a_refused_plan_or_organisation_is_its_first_refusals_code_and_words`
+(direct `_plan_checked` and `_org_values`),
+`test_organisations_are_listed_by_name_case_aside_each_as_saved_with_this_years_giving` (Jane
+without a plan: "[Local] Food Bank", "animal Rescue", "Zoo Friends", each record's every field;
+two gifts and one of the year before to one, a fund contribution naming it, none to another),
+`test_a_plan_shared_from_another_year_lists_its_owners_organisations` (John reads Jane's 2025
+plan), `test_an_organisation_of_a_plan_shared_to_read_is_not_changed_even_read_as_the_server`
+(direct `_writable_org` in an unscoped session, at read and at write). Nothing stubbed.
+
+Counts (40): killed 31, standing 0, queued 9, bug 0, still left 0.
+
+`_writable_org_5` (the `writable` permission) is the access check that restates the session's
+scoping, tested in an unscoped session: killed.
+
+Queued:
+
+- `moolakata.ui.giving.x__plan_checked__mutmut_29`: equivalent: `body.percent and` already refuses 0, so `0 <` and `0 <=` refuse alike.
+- `moolakata.ui.giving.x__plan_checked__mutmut_52`: equivalent: the same for the amount (`body.amount and`).
+- `moolakata.ui.giving.x__plan_checked__mutmut_96`: equivalent: the same for the typed income (`body.income and`).
+- `moolakata.ui.giving.x__plan_checked__mutmut_144`: equivalent: `GivingPlanRecord` adds no field to `PlanIn` (and a Model forbids extras), so `include=None` dumps the same fields.
+- `moolakata.ui.giving.x__orgs_view__mutmut_4`: equivalent: with no plan chosen, the givers are the caller whether `_shown` finds the caller's own plan (its owner) or none.
+- `moolakata.ui.giving.x__orgs_view__mutmut_11`: equivalent: the same.
+- `moolakata.ui.giving.x__orgs_view__mutmut_13`: remove: `giving.givers` never reads its session `s`.
+- `moolakata.ui.giving.x__writable_org__mutmut_6`: equivalent: without its name `access.need` says the entity's own, "organisation", the same words.
+- `moolakata.ui.giving.x__writable_org__mutmut_12`: equivalent: the same.
+
+Also for the owner (coordinator's note 3), killed by a direct test of the rule:
+
+- `moolakata.ui.giving.x__plan_checked__mutmut_133`, `_134`, `x__org_values__mutmut_82`, `_83`:
+  remove: the problem's own code and words reach no one (the save answers `save-refused`, each
+  refusal at its field); its rule, the first refusal's code and words, is
+  `errors.refuse_all(e)`'s, which says it once.
+
+Tried each change before the proof against `test_giving_edges.py` and `test_giving.py`, on a
+copy of `src/` in the scratchpad (the unchanged copy passing first): the 31 killed, the 9 queued
+survived. Copy deleted.
+
+Proof: `EpiphanySoft/MoolaKata:47106385768`: its first attempt failed in setup (a 403 on the Deno
+download, one test-map job); the coordinator reran its failed jobs: killed 31, survived 9 (the 9
+queued). About 40 minutes in all.
+
+Doubts:
+
+- The save takes and keeps an organisation on a fund contribution (`_record`), though the
+  dialog hides the field for one; `_given_to_11` and `_12` are killed by such a contribution not
+  counting as given to it. Should the owner make that shape impossible, they are `shape:`.
+- `_orgs_view_41` (sorting by `.upper()`) is killed only by a name with a character between `Z`
+  and `a` (a bracket); the test states "a bracket sorts before the letters", the order `.lower()`
+  gives.
