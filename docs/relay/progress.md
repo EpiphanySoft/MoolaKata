@@ -484,3 +484,26 @@ Doubts:
 - The two-step test sets `twoStepAt` straight in the database after sign-in (no seed): the profile reads only that date, and the full turn-on is covered by test_twostep.py.
 - The unconfirmed marriage is one an admin recorded between two users (S10.10.4: neither spouse's side confirmed; a spouse who records it confirms their own side).
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 35 killed, mutmut_10 survived; the scratch copy is deleted.
+
+## Batch 23
+
+Files: `web/server/tests/test_auth_edges.py` (a new section at its end, "Profile's own fields saved, called directly (S12.2.16)": `_profile_change` (calls `profile.change` in an unscoped session as the user's own save does, the body their current profile with the values given in it, and returns the activity rows it wrote, every field) and `_profile`, and four tests: `test_a_profile_change_is_logged_once_as_the_users_own_naming_the_fields_sent` (parametrized: every field at once, sex alone, the birth day alone, nothing sent; the one `profile.updated` row's every field, none when nothing was sent, and the profile after: each field sent kept, the rest as they were), `test_a_profile_takes_each_value_on_its_bounds` (a name of 80 characters, an avatar of exactly `AVATAR_MAX`, 1 January and 31 December, the years 1900 and 2100, each alert-email and the btc choice), `test_a_profile_refuses_a_value_past_its_bounds_at_its_field_with_the_words_shown` (a name with a tab, day 32, the years 1899 and 2101, no budget to follow: the `FieldError` whole) and `test_a_budget_followed_is_logged_as_the_users_doing_about_that_budget` (a budget made through the route, then followed: the one `budget.activated` row's every field)). Nothing stubbed; the body is a plain namespace in place of the route's `UserRecord`.
+
+Counts (93): killed 89, standing 0, queued 4, bug 0, still left 0.
+
+Killed by the proof: every survivor of `change` but the four queued (26: a name of 80 taken; 44, 45, 52, 53: a name off one line refused, its code and words; 61-64, 85-87, 113-115, 206-208, 235-238, 263-266: each field's name in the log; 73: an avatar of its full size taken; 116, 120-122: the birthday saved only when one of its parts is sent, the day alone included; 148-155: every day of the year, none past the 31st; 173-176, 178-190: years 1900 to 2100, the refusal's field, code and words; 214-217, 244, 245: each choice offered taken; 272-285: no budget refused at its field with its words; 296-309, 298, 299, 304, 305: the `budget.activated` row; 313-330: the `profile.updated` row).
+
+Queued:
+
+- `moolakata.ui.profile.x_change__mutmut_23`: remove: `(body.displayName or "")`; `UserRecord.displayName` is a required `str`, so the save never lets None through (note 7: not pinned; `.strip()` and the blank check do the work).
+- `moolakata.ui.profile.x_change__mutmut_105`: equivalent: `people.change(None, me, {"sex": ...})`; `people.change` reads its session only when the values hold a name, which sex never is. A `remove:` of the argument would be the owner's call.
+- `moolakata.ui.profile.x_change__mutmut_191`: equivalent: `people.change(None, me, {birthday})`; as mutmut_105, no name among the values.
+- `moolakata.ui.profile.x_change__mutmut_310`: equivalent: `u.updatedAt = None`; the line is there to make the user's row written so its version moves with the person's fields, and setting None writes it too: the save's `_touch` (store/mapping.py) stamps `updatedAt` with now and moves the version either way. It could differ only under a stopped clock at the instant of the user's last save, which no real save meets.
+
+Proof: EpiphanySoft/MoolaKata:47093432818, success: killed 89, survived 4 (the four queued above). Its one mutate job, auth.n-1 (93 changes), about 20 minutes (5:37 to 5:57 AM); the run 5:11 to 5:57 AM.
+
+Doubts:
+
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 89 killed by the new tests alone, the four queued survived; the scratch copy is deleted.
+- `test_profile_refuses_each_field_at_its_own` (through the route) already had some refusals; the new ones are called directly, covering only the bounds and words it lacked.
+- The birth-day-alone case first gives the person a birthday of 11 April, so sending the day alone (12) is what the save's `sent` would hold for a change of day.
