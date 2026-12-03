@@ -114,3 +114,7 @@ Doubts:
   its period and its start together; the database only checks pledge with start
   (`pledge_from`), not pledge with period, so a row written outside the save could have a
   pledge without a period.
+
+## Split
+
+On Dec 3 the coordinator split this lane again: batches 40 to 43 (ui/giving, loans) moved to lane 12 (branch `h1-29-lane-12`, proofs on donclaudio777). This lane does 34 to 39.
