@@ -176,6 +176,21 @@ def test_too_many_password_asks_from_an_address_are_slowed_to_a_stop(client, ser
     assert r.status_code == 429 and r.headers["retry-after"] == "7"
 
 
+def test_password_asks_count_against_the_address_they_come_from_with_the_words_shown(
+    client, server
+):
+    """S13.7.5: the asks are counted by the client's address (the test client calls from
+    127.0.0.1); once its window is full, the next ask is refused with the words the person sees
+    and when to try again."""
+    asks = server.password_asks
+    for _ in range(asks.limit):
+        asks.hit("127.0.0.1")
+    r = client.post("/ui/api/password-reset/confirm", json={"token": "x", "password": NEW_PW})
+    problem(r, 429, "rate-limited", "Too many attempts. Try again in a moment.")
+    assert asks.seconds - 10 < int(r.headers["retry-after"]) <= asks.seconds
+    assert asks.count("127.0.0.1") == asks.limit, "a refused ask isn't counted"
+
+
 def test_an_address_that_isnt_one_is_not_remembered(server):
     """S10.1.9: a sign-in through a test client or a socket has no address to keep."""
     from moolakata.ui import session
