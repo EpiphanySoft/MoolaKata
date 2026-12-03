@@ -4,6 +4,7 @@ with the receipt's links."""
 import datetime as dt
 import hashlib
 
+import pytest
 from conftest import make_user, sign_in
 from sqlalchemy import select
 from test_accounts import add, new_account
@@ -218,11 +219,43 @@ def test_a_reader_of_its_tax_document_alone_is_told_what_else_it_is_kept_with_an
     with server.db.tx(unscoped="test") as s:
         s.get(User, jane.id).active = False
     seen = j.get(f"/ui/api/receipts/{rid}").json()
+    # As the code is: R3.14 keeps her named (#741), and this "" goes with its fix.
     assert (seen["ownerId"], seen["ownerName"], seen["alsoKeptWith"]) == (jane.id, "", 1)
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a receipt's owner made inactive is named as no one (#741)",
+)
+def test_a_receipts_owner_made_inactive_is_still_named_where_it_is_read(server):
+    """R3.14, S10.1.7: an inactive user stays named where a record already names them. John,
+    reading Jane's receipt through the tax book she shared, sees her named as its owner after
+    she is made inactive."""
+    from edits import share
+    from test_receipts import png, upload
+
+    from moolakata.store.entities.taxes import TaxBook, TaxDocument
+
+    jane = make_user(server, "jane")
+    john = make_user(server, "john")
+    c, j = sign_in(server, "jane"), sign_in(server, "john")
+    rid = upload(c, png((4, 4, 4))).json()["id"]
+    with server.db.tx(unscoped="test") as s:
+        book = TaxBook(id=ids.new_id("TaxBk"), ownerId=jane.id, year=2026)
+        s.add(book)
+        s.flush()
+        s.add(TaxDocument(id=ids.new_id("TxDoc"), bookId=book.id, direction="received",
+                          form="1099-INT", issuer="Bank", receiptId=rid))  # fmt: skip
+    assert share(c, "tax-book", book.id, users={john.id: "read"}).status_code == 200
+    with server.db.tx(unscoped="test") as s:
+        s.get(User, jane.id).active = False
+    seen = j.get(f"/ui/api/receipts/{rid}").json()
+    assert (seen["ownerId"], seen["ownerName"]) == (jane.id, "Jane")
+
+
 def test_a_pruned_receipt_says_when_its_file_was_pruned(server):
-    """S14.10.5: a receipt whose file is pruned shows when, in the list and its dialog."""
+    """S14.10.5: a receipt whose file is pruned shows when, in the list and its dialog; Keep's
+    tooltip and warning say nothing then (S14.10.3)."""
     from test_receipts import png, upload
 
     from moolakata import clock
@@ -239,5 +272,130 @@ def test_a_pruned_receipt_says_when_its_file_was_pruned(server):
             retention.mark_pruned(s, [r], r.ownerId)
     finally:
         clock.fix(None)
-    got = c.get(f"/ui/api/receipts/{rid}").json()["filePrunedAt"]
-    assert dt.datetime.fromisoformat(got) == when
+    got = c.get(f"/ui/api/receipts/{rid}").json()
+    assert dt.datetime.fromisoformat(got["filePrunedAt"]) == when
+    assert (got["keptState"], got["kept"], got["keptWhy"], got["keptWarn"]) == (
+        "pruned",
+        "File pruned Mar 1, 2033",
+        None,
+        None,
+    )
+
+
+T0 = dt.datetime(2033, 3, 1, 12, tzinfo=dt.UTC)
+
+
+@pytest.fixture
+def frozen():
+    from moolakata import clock
+
+    clock.fix(T0)
+    yield
+    clock.fix(None)
+
+
+def test_a_receipts_dialog_says_what_was_read_when_what_it_matches_and_how_long_it_is_kept(
+    server, frozen
+):
+    """S9.8.1: the dialog says how the receipt was read, by what and when; S9.3: the
+    transactions it may be attached to name their payees; S14.10.3: a file kept until a day
+    more than 90 days off says that day and why, a period of one year in the singular, and
+    shows no warning."""
+    from edits import attach, saved
+    from test_receipts import png, upload
+    from test_retention import cat
+
+    from moolakata.receipts import reading
+
+    make_user(server, "jane")
+    c = sign_in(server, "jane")
+    doctor, _ = cat(server, "Doctor", 1)
+    acct = new_account(c)
+    t = add(c, acct["id"], "-42.18", "2032-10-02", payee="Clinic", categoryId=doctor)
+    other = add(c, acct["id"], "-42.18", "2032-10-03", payee="Corner Store")
+    rid = upload(c, png((5, 0, 5))).json()["id"]
+    saved(attach(c, rid, t["id"]))
+    with server.db.tx(unscoped="test") as s:
+        lines = ["CORNER STORE", "OCT 2, 2032", "TOTAL 42.18"]
+        reading.save_reading(s, s.get(Receipt, rid), lines, "ocr", "tesseract 5.5")
+    d = c.get(f"/ui/api/receipts/{rid}").json()
+    assert (d["readMethod"], d["readEngine"], dt.datetime.fromisoformat(d["readAt"])) == (
+        "ocr",
+        "tesseract 5.5",
+        T0,
+    )
+    assert d["matches"] == [
+        {"transactionId": other["id"], "accountName": "Checking", "date": "2032-10-03",
+         "amount": "-42.18", "payee": "Corner Store"},
+    ]  # fmt: skip
+    kept = {k: d[k] for k in ("keptState", "kept", "keptUntil", "keptSoon", "keptWhy", "keptWarn")}
+    assert kept == {
+        "keptState": "until",
+        "kept": "Kept until Oct 2033",
+        "keptUntil": "2033-10-02",
+        "keptSoon": False,
+        "keptWhy": "Kept until Oct 2033: Doctor keeps receipts 1 year",
+        "keptWarn": None,
+    }
+
+
+def test_a_receipts_save_changes_only_what_it_names_and_its_amount_unsigned(server):
+    """S9.8: a save that names some fields leaves the rest as they are, its tags and Keep
+    included; a set of tags changed by what it adds keeps the others, and one taken away is
+    the saver's, who is named as having taken it away (schema.md §4.1). A receipt's amount is
+    how much was paid, kept without its sign."""
+    from edits import change, edit, saved, tag
+    from test_receipts import png, upload
+
+    from moolakata.store.entities.receipts import ReceiptTag
+
+    jane = make_user(server, "jane")
+    c = sign_in(server, "jane")
+    food, work = tag(c, "Food"), tag(c, "Work")
+    rid = upload(c, png((5, 1, 5))).json()["id"]
+    path = f"/ui/api/receipts/{rid}"
+    saved(edit(c, "Rcpt", path, tagIds=[food], keep=True))
+    got = saved(edit(c, "Rcpt", path, notes="Lunch"))
+    assert (got["notes"], got["tagIds"], got["keep"]) == ("Lunch", [food], True)
+    got = saved(change(c, "Rcpt", c.get(path).json(), tagIds={"add": [work]}))
+    assert (got["tags"], got["keep"]) == (["food", "work"], True)
+    got = saved(edit(c, "Rcpt", path, tagIds=[work], amount="-42.18"))
+    assert (got["tags"], got["amount"]) == (["work"], "42.18")
+    with server.db.read(unscoped="test") as s:
+        gone = s.get(ReceiptTag, (rid, food))
+        assert (gone.deleted, gone.deletedById) == (True, jane.id)
+
+
+def test_a_receipt_is_deleted_only_by_its_owner_who_is_named_in_activity(server):
+    """S9.7: someone who may write what a receipt is kept with may not delete it, before
+    anything else is asked: it is its owner's to delete, once nothing links to it. Its row
+    names who deleted it (schema.md §4.1), and Activity says so (S10.8)."""
+    from edits import attach, detach, drop, saved, share
+    from test_receipts import png, upload
+
+    jane = make_user(server, "jane")
+    john = make_user(server, "john")
+    c, j = sign_in(server, "jane"), sign_in(server, "john")
+    acct = new_account(c)
+    t = add(c, acct["id"], "-5.00", "2026-10-02")
+    rid = upload(c, png((5, 2, 5))).json()["id"]
+    saved(attach(c, rid, t["id"]))
+    assert share(c, "account", acct["id"], users={john.id: "write"}).status_code == 200
+    assert j.get(f"/ui/api/receipts/{rid}").json()["access"]["writable"]
+    r = drop(j, "Rcpt", f"/ui/api/receipts/{rid}")
+    (err,) = r.json()["errors"]
+    assert (r.status_code, err["code"], err["message"]) == (
+        403,
+        "owner-only",
+        "Only the receipt's owner can do this.",
+    )
+    assert detach(c, rid, t["id"]).status_code == 200
+    assert drop(c, "Rcpt", f"/ui/api/receipts/{rid}").status_code == 200
+    with server.db.read(unscoped="test") as s:
+        assert s.get(Receipt, rid).deletedById == jane.id
+    entry = c.get("/ui/api/activity").json()["items"][0]  # the newest
+    assert (entry["kind"], entry["actorId"], entry["text"]) == (
+        "receipt.deleted",
+        jane.id,
+        "Jane deleted a receipt",
+    )
