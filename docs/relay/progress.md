@@ -391,3 +391,36 @@ Doubts:
 
 1. x_oldest_first_key__mutmut_6 survived the existing `test_people_order.py::test_children_are_listed_oldest_first` because its two children born days apart in one month were in name order too; the new test, in `test_people_edges.py` as the coordinator asked, has them in the opposite order. The rule belongs in `test_people_order.py`; a later pass may move it there.
 2. A marriage whose end date is the day of a spouse's death leaves a widow(er) in the tree, not an ex (xǁGraphǁ__init____mutmut_75), as batch 42's doubt 2 files it jointly: pinned as is.
+
+## Batch 45
+
+65 survivors in `moolakata/people/tree.py` `Graph.relations` (S10.10.5, S10.10.7: Profile's relationships, nearest first).
+
+Files: `web/server/tests/test_people_edges.py`: helper `_listed` (ego's relations in order: name, key, word, entered, label) and new tests `test_a_persons_relations_are_listed_nearest_first_and_the_entered_ones_marked` (one 24-person tree read from Me: spouse; child, then parents by name, Dad before the older Mum; sister, half-brother; grandson, grandfather; daughter-in-law, great-granddaughter, great-grandfather, mother-in-law, stepson, stepmother; aunt (entered as family too: marked entered), great-great-grandson, great-great-grandfather, niece; both kinds of sister/brother-in-law, stepbrother; cousin; a relative; each with its key, word and entered flag), `test_a_couple_comes_before_children_and_is_entered`, `test_a_widow_lists_her_late_husband_first_and_two_who_died_the_same_day_are_spouses` (S10.10.4.2), `test_one_both_step_parent_and_parent_in_law_is_named_step_parent` (a tie of rank keeps the relation put first), `test_an_entered_relationship_names_one_the_tree_doesnt_once_in_its_own_words` (friend, colleague, family with and without a label; one the tree names keeps its word; one entered twice named once; `tree.Graph` given the rows in both orders, since `graph` reads them with no ORDER BY). Rows written straight through the test session; no stubs.
+
+Counts: killed 48, standing 0, queued 17, bug 0, still left 0 (65).
+
+Killed: xǁGraphǁrelations__mutmut_8, 18, 31, 51, 62, 71, 87, 88, 89, 92, 93, 94, 109, 110, 113, 126, 139, 140, 141, 160, 172, 185, 196, 208, 219, 230, 258, 266, 290, 312, 322, 323, 326, 328, 329, 335, 338, 342, 343, 346, 349, 350, 351, 352, 355, 356, 357, 358. All tried on a scratch copy before the proof (note 1): each failed the two people test files, the unchanged copy passing and imported from the copy; the 17 below survived there too.
+
+Queued:
+
+- xǁGraphǁrelations__mutmut_41: `equivalent:` a parent at rank 2 for 1: rank 1 then holds only "child", which sorts before "parent", and rank 2 only "sibling", which sorts after it, so the order is the same; no put of rank below 2 after it can name a parent (a child or a spouse that is also a parent is an impossible shape).
+- xǁGraphǁrelations__mutmut_136: `equivalent:` a cousin at rank 9 for 8: rank 9 holds only "ex-spouse", which sorts after "cousin", and a cousin also an ex-spouse stays a cousin either way (a tie keeps the first); only an ancestor seven generations up who is also a cousin (an ancestor loop, refused by `check`) would differ.
+- xǁGraphǁrelations__mutmut_147: `equivalent:` a niece or nephew at rank 7 for 6: "niece-nephew" sorts last in rank 6 and first in rank 7, and a person also put at rank 6 or 7 keeps the same relation either way.
+- xǁGraphǁrelations__mutmut_153: `remove:` `if sp not in self._p(ego)`: a parent's spouse who is ego's other parent is already a parent (rank 1, kept over 5), and their children are all ego's siblings, which the step-sibling guard skips; the guard restates both.
+- xǁGraphǁrelations__mutmut_165: `remove:` `if sc not in full | half`: a step-parent's child who is a sibling or half-sibling was already put at rank 2 or 3, kept over the step-sibling's 7.
+- xǁGraphǁrelations__mutmut_178: `remove:` `if sc not in self._c(ego)`: ego's own child was already put as a child at rank 1, kept over the step-child's 5.
+- xǁGraphǁrelations__mutmut_243: `equivalent:` an ex-spouse at rank 10 for 9: rank 10 holds only "relative", which sorts after "ex-spouse", and an ex later reached as a relative stays an ex either way (a tie keeps the first).
+- xǁGraphǁrelations__mutmut_276: `equivalent:` a relative at rank 11 for 10: no other relation has rank 10 or 11 but a grandparent or grandchild six or seven generations out, and nothing sorts after a relative but the entered ones (99).
+- xǁGraphǁrelations__mutmut_284, 285, 286: `equivalent:` `in_order`'s default `(99, "", 0)` is read only for the entered relations, which all take it alike (the depth `_` is never read), so they sort among themselves by name whatever its values.
+- xǁGraphǁrelations__mutmut_293, 294, 295, 296: `equivalent:` the `(False, 0, 0, 0, name)` near key: it is compared only with others of the same rank and key, all of which take it, so only the name decides.
+- xǁGraphǁrelations__mutmut_337, 344: `equivalent:` an entered relation's `stored` given as None or False: the loop after marks it entered by its pair, which is always in `stored_pairs` (it is made from the same rows). (`remove:` too: the `True` in the append, or the loop's work for these, restates the other.)
+
+Proof: donclaudio777/MoolaKata:47077848457, killed 48, survived 17 (the 17 queued above). Its one mutate job (65 changes) ran 4:06 AM to 4:58 AM (52 minutes); the whole run, from 3:37 AM, took 82 minutes.
+
+Doubts:
+
+1. Within a rank the order is the key's alphabetical order, not a stated one: children before parents ("child" < "parent"), grandchildren before grandparents, child-in-law before step-parent. Pinned as is: S10.10.7 says only "nearest first". Worth a line there if the owner agrees with it.
+2. x_8 (`<=`): where two relations are as near (Mae, Ann's stepmother and mother-in-law), the one put first stands, step-family before in-laws; S10.10.5 doesn't say. Pinned as the code has it.
+3. A person entered twice (a friend and a colleague) is named once, by whichever row the database hands back first (`graph` has no ORDER BY): the test accepts either. If the owner wants a fixed choice, or both shown, that's theirs.
+4. Not a survivor's, so not counted: Profile shows an ex-spouse twice, as the entered marriage's row (word "spouse", since the tree's "ex-spouse" relation isn't marked entered) and under "Worked Out from These" as ex-husband; likewise a "widowed" relation (the one who died's view). The entered tuple is ("parent", "child", "spouse", "couple") and a marriage's row is never in `stored`. Worth a look.
