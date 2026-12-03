@@ -424,3 +424,34 @@ Doubts:
 2. x_8 (`<=`): where two relations are as near (Mae, Ann's stepmother and mother-in-law), the one put first stands, step-family before in-laws; S10.10.5 doesn't say. Pinned as the code has it.
 3. A person entered twice (a friend and a colleague) is named once, by whichever row the database hands back first (`graph` has no ORDER BY): the test accepts either. If the owner wants a fixed choice, or both shown, that's theirs.
 4. Not a survivor's, so not counted: Profile shows an ex-spouse twice, as the entered marriage's row (word "spouse", since the tree's "ex-spouse" relation isn't marked entered) and under "Worked Out from These" as ex-husband; likewise a "widowed" relation (the one who died's view). The entered tuple is ("parent", "child", "spouse", "couple") and a marriage's row is never in `stored`. Worth a look.
+
+## Batch 45 follow-up
+
+1. Doubt 3 is a bug. S10.10.6 shows a person's relationships, stored and worked out, on Profile, in the gift plan and on the Gifts screen (*Lisa, your granddaughter*), and S10.10.5 works them out as of a date: what a person is shown is a function of the data and the day. One entered both as a friend and as a colleague is named by whichever row `tree.graph`'s unordered `select(Relationship)` returns first, so the same page can name them differently from one load to the next with nothing changed. No requirement says which of the two words (or both), so the test asserts only that the answer doesn't depend on row order.
+   - `bug:` `Graph.relations` names one entered twice (friend and colleague) by whichever row the database returns first (`graph` reads with no ORDER BY). Test `test_people_edges.py::test_one_entered_twice_is_named_alike_whatever_order_the_database_returns_the_rows` (`xfail(strict=True)`; `tree.relations` read twice in one session with SQLite's `PRAGMA reverse_unordered_selects` off, then on, set back off in a `finally`: today friend, then colleague). Which word is meant is the owner's (a fixed choice, or both shown).
+2. Doubt 4 is a bug, seen through the routes. S10.10.5's table words a marriage ended by divorce *ex-wife, ex-husband* and one ended by death *widow, widower*; S10.10.6 has Profile list the user's own relationships and then those worked out from them. Jane, who divorced Bart and was married to John when she died: `/ui/api/relationships` gives both marriages' rows, and `/ui/api/profile`'s `relations` gives John as `widower` and Bart as `ex-husband`, each `stored: false`. Profile (`web/ui/screens/profile.js`) words a row by a stored relation of the same person, else by the row's relation, so each row reads "spouse", and both are listed again under "Worked Out from These". The cause: `Graph.relations` marks a relation entered when its key is parent, child, spouse or couple, or a row in `stored` joins the two, but marriages never go into `stored`, so "ex-spouse" and "widowed" are never marked. (A survivor's late husband is key "spouse", so a widow sees him once.)
+   - `bug:` Profile shows an ex-spouse, and the widow(er) of a user who died, twice: the marriage's row worded "spouse", and again under "Worked Out from These" as ex-husband / widower (`Graph.relations` never marks an "ex-spouse" or "widowed" relation entered). Test `test_people_edges.py::test_profile_shows_an_ex_or_a_widower_once_worded_for_what_they_are_now` (`xfail(strict=True)`; through `/ui/api/relationships` and `/ui/api/profile`: both rows there, both relations `stored: true` with words widower and ex-husband; fails today at `stored`).
+
+## Batch 46
+
+24 survivors in `moolakata/people/tree.py` `relation_to` (4) and `moolakata/ui/people.py` `_rows` (14), `_rel_out` (6) (S10.10.4, S10.10.6: the people list and a person's relationships).
+
+Files: `web/server/tests/test_people_edges.py`: `sqlalchemy.text` imported; new tests `test_each_persons_relation_to_the_viewer_is_as_of_the_day_asked_today_by_default` (`tree.relation_to` direct: Bo, married to Ann 2000 to 2018, her husband in 2010 and her ex-husband today, keyed by his id; Pal, related to no one, absent), `test_the_people_list_names_each_by_name_with_their_relation_wedding_and_who_added_them` (through `/ui/api/persons`, Zed added before Abe: by name; relation Godmother (entered family's label), none, you, husband, son; wedding on Jane and John; createdBy Jane on those she added, none on users' own persons), `test_a_relationship_reads_its_label_start_and_confirmation_and_is_changed_by_those_in_it` (through `/ui/api/relationships`: a child and a labelled, dated family, neither with a confirmation, whole `access` of those in it; an admin's friendship between two others, read only), and the follow-up's two bug tests (above). Rows through the API, and Jane's death written straight through a test session; no stubs.
+
+Counts: killed 23, standing 0, queued 1, bug 0, still left 0 (24).
+
+Killed: x_relation_to__mutmut_2, 3, 5, 6; x__rows__mutmut_8, 17, 21, 24, 25, 28, 31, 32, 44, 48, 68, 76, 96; x__rel_out__mutmut_19, 20, 54, 67, 70, 71. All tried on a scratch copy before the proof (note 1): each failed the new tests, the unchanged copy passing and imported from the copy; x__rows__mutmut_26 survived there too.
+
+Queued:
+
+- x__rows__mutmut_26: `equivalent:` `s.get(User, p.ownerId) if p.ownerId or True`: with no `ownerId` (a user's own person) `s.get(User, None)` returns None (with an SQLAlchemy warning nothing reads), so `createdBy` is None either way.
+
+Also queued for killed ones (note 3):
+
+- x_relation_to__mutmut_3, 6: `remove:` `relation_to`'s `day`: both callers (`ui/people.py` `_rows`, `education` at line 134) pass none, so it is always today; killed by the direct test of a past day.
+
+Proof: donclaudio777/MoolaKata:47092971960, killed 23, survived 1 (x__rows__mutmut_26, queued above). Its two mutate jobs ran from 5:48 AM: 4 changes to 6:14 AM (26 minutes), 20 changes to 6:37 AM (49 minutes); the whole run, from 5:08 AM, took 89 minutes.
+
+Doubts:
+
+1. The people list's `createdBy` for a user's own person is None (made by `make_user` / the welcome with no owner); pinned as is. Batch 40's doubt 3 says an invited user's person takes the inviter as creator, so the two kinds of users' persons differ there.
