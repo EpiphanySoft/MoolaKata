@@ -91,6 +91,62 @@ def test_a_new_persons_sex_is_one_of_the_two(db):
     )
 
 
+# ---- Who reads and changes a person (S10.10.1, S10.10.2) ----
+
+
+def _ids(s, *usernames):
+    return [s.scalars(select(User.id).where(User.username == n)).one() for n in usernames]
+
+
+def test_a_user_reads_the_households_people_by_name_and_owns_those_they_may_change(server, two):
+    """S10.10.2: everyone but the people private to others, by name; *owner* of themself
+    and of those they added who aren't users, *read* of any other."""
+    with server.db.tx(unscoped="test") as s:
+        jane, john = _ids(s, "jane", "john")
+        for name, owner, private in (("Zed Doe", jane, False), ("Mia Doe", john, True),
+                                     ("Abe Doe", john, False)):  # fmt: skip
+            people.make(s, name, "female", owner).private = private
+        s.flush()
+        mine = {"Abe Doe", "Jane", "John", "Mia Doe", "Zed Doe"}
+        seen = [(p.name, how) for p, how in people.visible(s, jane) if p.name in mine]
+    assert seen == [("Abe Doe", "read"), ("Jane", "owner"), ("John", "read"), ("Zed Doe", "owner")]
+
+
+def test_a_person_unseen_is_not_found_and_one_seen_but_not_theirs_is_read_only(server, two):
+    """S10.10.2: whatever session asks, a person the user doesn't read is not found, and
+    one they read but may not change is refused with who changes them."""
+    with server.db.tx(unscoped="test") as s:
+        jane, john = _ids(s, "jane", "john")
+        zed, mia = (
+            people.make(s, "Zed Doe", "male", jane),
+            people.make(s, "Mia Doe", "female", jane),
+        )
+        mia.private = True
+        s.flush()
+        assert people.get(s, john, zed.id) is zed
+        assert people.get(s, jane, zed.id, "owner") is zed
+        refusals = []
+        for person, need in ((mia.id, "read"), (new_id("Persn"), "read"), (zed.id, "owner")):
+            with pytest.raises(Problem) as e:
+                people.get(s, john, person, need)
+            refusals.append((e.value.status, e.value.code, e.value.detail))
+    assert refusals == [
+        (404, "not-found", "Not found"),
+        (404, "not-found", "Not found"),
+        (403, "person-read-only", "Only the person, whoever added them, or an admin changes them."),
+    ]
+
+
+def test_a_users_birth_year_is_their_persons_and_no_user_has_none(server):
+    """S10.10.1: a user's birthday is their person's."""
+    make_user(server, "jane", born=1979)
+    make_user(server, "john", sex="male")
+    with server.db.read(unscoped="test") as s:
+        jane, john = _ids(s, "jane", "john")
+        years = [people.birth_year(s, u) for u in (jane, john, "Usr_nobody")]
+    assert years == [1979, None, None]
+
+
 # ---- Joining and asking to share (S10.10.1, S10.10.3) ----
 
 
@@ -109,7 +165,11 @@ def test_a_user_not_offered_is_never_joined(db):
         p = people.make(s, "Ruth", "female")
         with pytest.raises(Problem) as e:
             people.join(s, "Usr_nobody", p, object())
-    assert (e.value.status, e.value.code) == (409, "cannot-join")
+    assert (e.value.status, e.value.code, e.value.detail) == (
+        409,
+        "cannot-join",
+        "That user can't be joined to this person.",
+    )
 
 
 def _user(s, name: str, username: str, person_id: str | None = None, remote: bool = True):
@@ -158,6 +218,53 @@ def test_a_person_is_offered_the_remote_users_of_their_name_whose_own_person_is_
     # Whatever session asks, as the server does: a removed user is never offered.
     with server.db.tx(unscoped="test") as s:
         assert [u.id for u in people.may_join(s, jane_id, s.get(Person, bart))] == [offered_id]
+
+
+def test_a_joined_remote_users_own_person_is_removed_by_whoever_joined_them(server, two):
+    """S10.10.1: the remote user is the person here from then on, and their own person goes,
+    removed by the one who joined them."""
+    jane, _ = two
+    bart = add(jane, "Bart Doe", "male")["id"]
+    with server.db.tx(unscoped="test") as s:
+        jane_id = s.scalars(select(User.id).where(User.username == "jane")).one()
+        remote = _user(s, "Bart Doe", "bart1")
+        remote_id, own = remote.id, remote.personId
+    r = jane.post(f"/ui/api/persons/{bart}/join", json={"userId": remote_id})
+    assert r.status_code == 200, r.text
+    with server.db.read(unscoped="test") as s:
+        gone = s.get(Person, own)
+        assert (s.get(User, remote_id).personId, gone.deleted, gone.deletedById) == (
+            bart,
+            True,
+            jane_id,
+        )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: may_join asks _bare in the caller's session, so a remote user whose "
+    "person a gift plan the caller can't read names is offered, and joining removes that person",
+)
+def test_a_remote_user_whose_person_anything_here_names_is_offered_to_no_one(
+    server, two, admin_client
+):
+    """S10.10.1, S10.2: whether anything here names a remote user's own person is the
+    server's to say, not the asker's: an admin, who changes any person but reads only what
+    is shared with them, is never offered, nor can join, one whose person Jane's gift plan
+    names, so her plan never names a removed person."""
+    jane, _ = two
+    bart = add(jane, "Bart Doe", "male")["id"]
+    with server.db.tx(unscoped="test") as s:
+        jane_id = s.scalars(select(User.id).where(User.username == "jane")).one()
+        offered, named = _user(s, "Bart Doe", "bart1"), _user(s, "Bart Doe", "bart2")
+        s.add(GiftPlan(id=new_id("GfPln"), ownerId=jane_id, personId=named.personId))
+        offered_id, named_id, named_person = offered.id, named.id, named.personId
+    seen = admin_client.get(f"/ui/api/persons/{bart}").json()
+    assert [u["id"] for u in seen["sameAs"]] == [offered_id]
+    r = admin_client.post(f"/ui/api/persons/{bart}/join", json={"userId": named_id})
+    problem(r, 409, "cannot-join", "That user can't be joined to this person.")
+    with server.db.read(unscoped="test") as s:
+        assert not s.get(Person, named_person).deleted
 
 
 def test_a_person_is_bare_until_a_live_gift_plan_gift_or_relationship_names_them(server, two):
@@ -219,6 +326,26 @@ def test_a_new_user_named_as_a_user_here_is_a_person_of_their_own_added_by_their
     assert (row["name"], row["createdBy"]) == ("Jane", admin)
 
 
+def test_one_person_once_reads_everyone_of_the_name_but_the_removed_whoever_asks(server, two):
+    """S10.10.3: the check reads as the server, so it finds a person private to someone
+    else, ignoring case and the spaces around a name, with who added them; a removed one is
+    no longer here, and the person being changed is left out."""
+    with server.db.tx(unscoped="test") as s:
+        jane, _ = _ids(s, "jane", "john")
+        theirs = people.make(s, "Ruth Doe", "female", jane, 1950)
+        theirs.private = True
+        nobodys = people.make(s, "ruth doe", "female", None, 1960)
+        people.make(s, "RUTH DOE", "female", jane).mark_deleted(jane)
+        s.flush()
+        found = people.same_name(s, "  Ruth DOE ")
+        but = people.same_name(s, "Ruth Doe", exclude=nobodys.id)
+    assert sorted(found, key=lambda n: n.birthYear) == [
+        people.Named(theirs.id, "Ruth Doe", 1950, True, jane, "Jane"),
+        people.Named(nobodys.id, "ruth doe", 1960, False, None, None),
+    ]
+    assert [n.id for n in but] == [theirs.id]
+
+
 def test_asking_to_share_a_person_already_seen_or_not_there(two):
     jane, john = two
     mine = add(jane, "Ruth Doe", private=True)
@@ -271,6 +398,43 @@ def test_only_a_marriage_is_confirmed_and_by_its_other_spouse(two):
             "not-yours-to-confirm", "Only the other spouse confirms this.")  # fmt: skip
     problem(jane.post(f"/ui/api/relationships/{new_id('Rltn')}/confirm"), 404, "not-found",
             "Not found")  # fmt: skip
+
+
+def test_an_admin_confirms_a_marriage_for_people_who_arent_users(two, admin_client):
+    """S10.10.4: a marriage an admin enters between two people who aren't users counts at
+    once; one between two other users waits for either of them."""
+    jane, john = two
+    lisa, bart = add(admin_client, "Lisa Doe"), add(admin_client, "Bart Doe", "male")
+    theirs = relate(admin_client, lisa["id"], bart["id"], "spouse", fromDate="2009-11-02")
+    users = relate(admin_client, me(jane), me(john), "spouse", fromDate="2010-11-02")
+    assert (theirs["confirmed"], theirs["waitingFor"]) == (True, [])
+    assert (users["confirmed"], len(users["waitingFor"]), users["canConfirm"]) == (False, 2, False)
+
+
+def test_a_marriage_or_couple_ends_at_its_end_or_either_ones_death_whichever_is_first(db):
+    """S10.10.4.2: a death ends a marriage, and a couple, on its date; a divorce before it
+    ends it then; a death ends no other relationship."""
+    died, divorced = dt.date(2020, 5, 1), dt.date(2019, 3, 1)
+    cases = [
+        ("spouse", 1, None, died),
+        ("spouse", 2, None, died),
+        ("couple", 1, None, died),
+        ("couple", 2, None, died),
+        ("spouse", 1, divorced, divorced),
+        ("couple", 2, dt.date(2021, 1, 1), died),
+        ("friend", 1, None, None),
+        ("spouse", None, None, None),
+    ]
+    with db.tx(unscoped="test") as s:
+        ends = []
+        for i, (relation, who, to, _) in enumerate(cases):
+            ids = _people(s, (f"Ann {i}", "female"), (f"Bo {i}", "male"))
+            r = _rel(s, ids[f"Ann {i}"], ids[f"Bo {i}"], relation, toDate=to)
+            if who is not None:
+                s.get(Person, (r.person1Id, r.person2Id)[who - 1]).diedOn = died
+            s.flush()
+            ends.append(people.ended_on(s, r))
+    assert ends == [end for *_, end in cases]
 
 
 # ---- What is worked out for no one (S10.10.4, S8.14.1) ----
