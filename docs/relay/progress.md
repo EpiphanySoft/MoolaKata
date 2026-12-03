@@ -713,3 +713,63 @@ Doubts:
    birth year saves without **A different person**. The test pins that, as code and dialog
    agree; if the owner reads S10.10.3 as refusing every name match unless the box is ticked,
    the test's last save becomes a 409 and `_4` is the fix.
+
+## Batch 45
+
+Files: `web/server/tests/test_gifts.py` (two new tests: a gift as the Gifts list reads it,
+whole, with its fields, what paid for it (the purchase it links, a second gift linking another
+of the card's, and none once its purchase is deleted) and its receipt (the owner's access to
+it and to its link to the gift, and her tag on it); the Gifts list by status, then the latest
+year first with a gift of no occasion first of all, then description, and a status or a person
+picked listing every gift that has it, with a gift not picked read first and last).
+
+Counts (28): killed 19, standing 0, queued 9, bug 0, still left 0.
+
+Queued:
+- `moolakata.ui.gifts.x__paid__mutmut_20`: equivalent: unread text: the `unscoped=` reason
+  "what paid for a gift".
+- `moolakata.ui.gifts.x__paid__mutmut_21`: equivalent: unread text: as _20.
+- `moolakata.ui.gifts.x__gift_out__mutmut_24`: equivalent: unread text: the `unscoped=` reason
+  "the people a gift is for".
+- `moolakata.ui.gifts.x__gift_out__mutmut_25`: equivalent: unread text: as _24.
+- `moolakata.ui.gifts.x__paid__mutmut_3`: equivalent: `if t_id` only spares a read: with no
+  purchase the query looks for a transaction whose id is null, and there is none, so `t` is
+  None either way.
+- `moolakata.ui.gifts.x__paid__mutmut_30`: equivalent: `if a is not None` only spares a read:
+  with the account unseen the next line answers "an account not shared" whatever `full` is.
+- `moolakata.ui.gifts.x__paid__mutmut_36`: remove: `a is None or` restates `full is None`: a
+  transaction is seen as its account is (schema.md §7, child) and goes with it when it is
+  deleted, so the account and the transaction are unseen together (tried: a deleted account's
+  purchase reads both None), and `and` answers the same; `full = s.get(Transaction, t_id)`
+  first, then its account, would do.
+- `moolakata.ui.gifts.x__gift_out__mutmut_76`: remove: `_paid`'s `viewer` parameter is never
+  read: the session's scoping decides what the viewer sees.
+- `moolakata.ui.gifts.x_gifts_view__mutmut_30`: shape: `x.occasionYear or 9999` (to 10000)
+  differs only beside a gift in year 9999 or later, which Save takes (`occasionYear` has no
+  bound, only "not 0" with an occasion): bounding the year makes it equivalent. As it is, a gift
+  of no occasion ties with year 9999 and sorts after years 10000 on, though the order means it
+  to come first of all.
+
+Stand-ins: none. All 28 were tried locally first against a scratch copy, with the same result.
+
+Proof: `donclaudio777/MoolaKata:47068026129` (success; moved there from dongryphon at the
+coordinator's word, nothing dispatched on dongryphon, though the branch is pushed there too):
+killed 19, survived 9 (the nine queued).
+
+### Batch 44 follow-up
+
+- `moolakata.ui.gifts.x_refuse_clash__mutmut_11`, `_14`, `_15`, `_20`, `_22`, `_23`, `_25`,
+  `_30`, `_32`, `_33`, `_35`, `_36`, `_37`, `_38`, `_39`, `_40`, `_51` to `_63` (29, killed by
+  the direct `refuse_clash` test only, and staying killed): remove: through its callers
+  (`_person_create`, `_person_update`) only the refusal's status (409) and its `errors` are
+  read (the save answers `save-refused`, "Nothing was saved."; the dialog asks
+  `/persons/clash` who it is): its own code, words, `seen` and `extra` could go, raising
+  `refuse("name", "person-exists", f"{other.name} is already here.", 409)`.
+
+Doubts:
+1. The whole-gift test's receipt is checked by its id, access, tags and link (the fields the
+   changes touch), not its every field: the receipt's own row is `ui/receipts.py`'s, tested
+   there.
+2. `_30` (gifts_view) is a real if far edge: a gift of no occasion sorts with year-9999 gifts
+   and after any later year. If the owner bounds the year at Save, it is equivalent; else the
+   sort key could put no occasion first outright (`x.occasionYear is not None`, then the year).
