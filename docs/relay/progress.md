@@ -335,3 +335,20 @@ Doubts:
 - mutmut_46: the same doubt as batch 3's mutmut_152: equivalent only while `EMAIL_CHANGE_HOURS` is 24 and `LINK_LIFE` a day.
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 8 killed by the new test alone, mutmut_46 survived; the scratch copy is deleted.
 - The helper's background task was reported finished several times while it still ran (its log held only the run's id); a second helper started on `--run` was stopped by its PID, and the first was waited on to its real end. Nothing was dispatched twice.
+
+## Batch 16
+
+Files: `web/server/tests/test_users.py` (at the end of its section "an email change, called directly": `_email_link` (an email-change link made by `_issue`, as `request_email_change` makes one) and three tests in unscoped sessions, as the route runs, with batch 9's `frozen` clock: `test_a_confirmed_email_change_takes_effect_tells_the_old_address_and_is_the_users_own_doing` (the address set, the notice to the old address with its subject and every word, the activity row's every field and its detail), `test_an_email_change_confirming_the_address_held_tells_no_one` (S10.1.9: the old address is told once a change took effect; nothing changed, nothing mailed) and `test_an_email_change_link_of_a_user_removed_or_switched_off_changes_nothing` (a removed user still marked active, and one switched off: refused with the words shown, address kept, nothing mailed or logged)). Nothing stubbed: `server.services`' mailer writes to the test server's mail folder.
+
+Counts (33): killed 33, standing 0, queued 0, bug 0, still left 0.
+
+Killed by the proof: every survivor of `confirm_email_change` (16: a removed user still active refused; 39, 46-49, 54: the notice goes to the old address, only when it changed; 60-65: its subject and body; 68-90: the activity row's kind, actor, subject, owner, admins' flag and detail).
+
+Proof: MojoKata/MoolaKata:47004341725, success: killed 33, survived 0. Its one mutate job, auth.n-1, about 52 minutes (7:02 to 7:54 PM); the run 6:34 to 7:54 PM.
+
+Doubts:
+
+- The same-address case (a link to the address the user holds) is reachable: `_email_problems` lets a user ask for their own address, so the link is mailed and, when opened, logs `user.email-changed` though nothing changed. The test pins only that nothing is mailed; whether such a request should be refused at Profile, or not logged, is the owner's call.
+- `svc: Services | None = None`: the one caller (the confirm route) always passes services, so the `svc is not None` half of the guard is reached only one way; the default could be removed (not a survivor here: mutmut_48 was killed by the notice test).
+- A user with no address (`old` None) isn't reached through S10.1.1 (every user has an email), so no test states it.
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): all 33 killed by the new tests alone; the scratch copy is deleted.
