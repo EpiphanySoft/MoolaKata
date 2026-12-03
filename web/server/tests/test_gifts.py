@@ -723,6 +723,72 @@ def test_a_persons_dates_in_a_year_each_with_its_kind_count_and_budget(server, j
         assert ("wedding" in keys[2009], "wedding" in keys[2010]) == (False, True)
 
 
+def test_a_plans_occasions_read_whole_each_with_its_label_and_next_date(server, jane):
+    """S7.7.1, S7.7.2: a plan's occasions read with every field they were saved with, a
+    label (a holiday by its own name, an anniversary with no name called one, any other by
+    its name) and the next date from today (Oct 11, 2026) on: today's own, one already past
+    this year next year's, and none for a holiday once its shipped table runs out."""
+    p = person(
+        jane,
+        name="Ann Lee",
+        occasions=[
+            {"kind": "holiday", "holiday": "diwali", "budget": "40"},
+            {"kind": "anniversary", "month": 10, "day": 11, "year": 2015, "budget": "75"},
+            {"kind": "custom", "name": "First job", "month": 3, "day": 2, "year": 2020},
+        ],
+    )
+
+    def occasions(c=jane):
+        got = c.get(f"/ui/api/gift-plans/{p['plan']['id']}").json()["occasions"]
+        # Made in one save at one frozen instant: their order is no rule of this test's.
+        return {o.pop("label"): o for o in got}
+
+    ids = {o["kind"]: o["id"] for o in p["plan"]["occasions"]}
+    blank = {"name": None, "holiday": None, "month": None, "day": None, "year": None}
+    assert occasions() == {
+        "Diwali": {
+            **blank,
+            "id": ids["holiday"],
+            "kind": "holiday",
+            "holiday": "diwali",
+            "budget": "40.00",
+            "next": "2026-11-08",
+            "version": 1,
+        },
+        "Anniversary": {
+            **blank,
+            "id": ids["anniversary"],
+            "kind": "anniversary",
+            "month": 10,
+            "day": 11,
+            "year": 2015,
+            "budget": "75.00",
+            "next": "2026-10-11",
+            "version": 1,
+        },
+        "First job": {
+            **blank,
+            "id": ids["custom"],
+            "kind": "custom",
+            "name": "First job",
+            "month": 3,
+            "day": 2,
+            "year": 2020,
+            "budget": None,
+            "next": "2027-03-02",
+            "version": 1,
+        },
+    }
+    # Diwali 2030 is past by December, and the table stops at 2030 (signed in afresh: the
+    # first session has long run out).
+    clock.fix(dt.datetime(2030, 12, 1, 12, tzinfo=dt.UTC))
+    assert {k: o["next"] for k, o in occasions(sign_in(server, "jane")).items()} == {
+        "Diwali": None,
+        "Anniversary": "2031-10-11",
+        "First job": "2031-03-02",
+    }
+
+
 def test_a_plan_with_no_budget_has_none_for_the_year_not_zero(jane):
     """S7.7.1, R3.11: a plan with no yearly budget and no budget on any of its dates has no
     budget for the year, which isn't a budget of 0."""
@@ -1062,3 +1128,114 @@ def test_a_shared_plans_gift_counts_in_its_purchases_year_for_every_reader(serve
         got[who] = (sp["byYear"], sp["byPerson"][0]["spent"])
     counted = ([{"label": "2026", "amount": "35.00"}], "35.00")
     assert got == {"jane": counted, "bart": counted}
+
+
+def test_a_remote_user_offered_as_a_person_names_their_server(server, jane):
+    """S10.3.3.1, S10.10.1: a linked server's user offered as one who may be a person here
+    shows under its server's name, or its link address when the server sent none."""
+    from sqlalchemy import select
+
+    from moolakata import ids
+    from moolakata.links.manage import apply_directory
+    from moolakata.store.entities.links import Link
+    from moolakata.store.entities.users import User
+
+    sam = person(jane, name="Sam Lee", sex="male")
+    servers = {
+        "r-named": ("https://doe.example", {"household": {"serverName": "doe-parents"}}),
+        "r-bare": ("https://roe.example", {}),
+    }
+    users = {}
+    with server.db.tx(unscoped="test: two linked servers' users") as s:
+        for rid, (address, directory) in servers.items():
+            link = Link(id=ids.new_id("Link"), state="active", role="inviter", address=address)
+            s.add(link)
+            s.flush()
+            sam_there = {"id": rid, "username": "sam", "displayName": "Sam Lee", "sex": "male"}
+            apply_directory(s, link, {**directory, "users": [sam_there]})
+            users[rid] = (
+                s.scalars(select(User).where(User.linkId == link.id, User.remoteId == rid)).one().id
+            )
+    row = jane.get(f"/ui/api/persons/{sam['id']}").json()
+    assert sorted(row["sameAs"], key=lambda r: r["server"]) == [
+        {"id": users["r-named"], "name": "Sam Lee", "server": "doe-parents"},
+        {"id": users["r-bare"], "name": "Sam Lee", "server": "https://roe.example"},
+    ]
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["as-stored", "reversed"])
+def test_deleting_a_person_goes_on_past_a_gift_that_stays_in_any_row_order(server, jane, reverse):
+    """S7.8.6: a gift that stays with a deleted person (one given) never stops an idea for
+    them alone from going, whichever order the database gives their gifts in: SQLite's
+    `reverse_unordered_selects` turns that order round, and the rule holds both ways."""
+    from sqlalchemy import event
+
+    from moolakata.store.entities.education import Gift
+
+    sam = person(jane, name="Sam Lee", sex="male")
+    book = gift(jane, people=[sam["id"]], description="Book", status="given", cost="20")
+    kite = gift(jane, people=[sam["id"]], description="Kite", status="idea")
+    sam_now = jane.get(f"/ui/api/persons/{sam['id']}").json()
+
+    def order(conn):
+        conn.exec_driver_sql(f"PRAGMA reverse_unordered_selects = {'ON' if reverse else 'OFF'}")
+
+    # For the delete alone; what follows reads by id, in no order.
+    event.listen(server.db.engine, "begin", order)
+    try:
+        r = remove(jane, "Persn", sam_now)
+    finally:
+        event.remove(server.db.engine, "begin", order)
+    assert r.status_code == 200, r.text
+    with server.db.read(unscoped="test: the gifts' rows") as s:
+        gone = {g["description"]: s.get(Gift, g["id"]).deleted for g in (book, kite)}
+    assert gone == {"Book": False, "Kite": True}
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: deleting a person leaves another user's ideas and planned gifts for "
+    "them alone, and their place in another user's shared idea",
+)
+def test_deleting_a_person_deletes_every_users_ideas_for_them_alone(server, jane):
+    """S7.8.6: ideas and planned gifts for a deleted person alone go with them, and a shared
+    idea loses only them, whoever's they are, as the person's gift plans do (S7.8.6, every
+    plan for them): John's, which Jane, who deletes Sam, can't see."""
+    from sqlalchemy import select
+    from test_people import add as add_person
+
+    from moolakata.store.entities.education import Gift, GiftPerson, Person
+
+    make_user(server, "john", sex="male")
+    john = sign_in(server, "john")
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    sam = person(jane, name="Sam Lee", sex="male")
+    ann = add_person(john, "Ann Roe")
+    kite = gift(john, people=[sam["id"]], description="Kite", status="idea")
+    drum = gift(john, people=[sam["id"]], description="Drum", status="planned")
+    puzzle = gift(john, people=[sam["id"], ann["id"]], description="Puzzle", status="idea")
+    r = remove(jane, "Persn", jane.get(f"/ui/api/persons/{sam['id']}").json())
+    assert r.status_code == 200, r.text
+
+    def stamp(x):
+        return (x.deletedAt, x.deletedById)
+
+    with server.db.read(unscoped="test: John's rows") as s:
+        at = s.get(Person, sam["id"]).deletedAt
+        place = s.scalars(
+            select(GiftPerson).where(
+                GiftPerson.giftId == puzzle["id"], GiftPerson.personId == sam["id"]
+            )
+        ).one()
+        got = {
+            "Kite": stamp(s.get(Gift, kite["id"])),
+            "Drum": stamp(s.get(Gift, drum["id"])),
+            "Puzzle": stamp(s.get(Gift, puzzle["id"])),
+            "Puzzle's Sam": stamp(place),
+        }
+    assert got == {
+        "Kite": (at, jane_id),
+        "Drum": (at, jane_id),
+        "Puzzle": (None, None),
+        "Puzzle's Sam": (at, jane_id),
+    }
