@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from moolakata.importers import csvfile, ofx
-from moolakata.importers.parsed import ReadError, Row, Security
+from moolakata.importers.parsed import Position, ReadError, Row, Security
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -1158,6 +1158,155 @@ def test_an_ofx_brokers_income_and_other_actions_name_their_security():
         Row(dt.date(2026, 2, 5), "split", D(0), "P2", security=key),
         Row(dt.date(2026, 2, 6), "return-of-capital", D("12.00"), "C1", security=key),
         Row(dt.date(2026, 2, 7), "fee", D("-3.00"), "E1", security=key),
+    ]
+
+
+def _seclist(items: bytes) -> dict[str, Security]:
+    """The securities of a broker's OFX file whose securities list is `items`."""
+    data = (FIX / "brokerage.ofx").read_bytes()
+    start = data.index(b"<SECLIST>") + len(b"<SECLIST>")
+    end = data.index(b"</SECLIST>")
+    return ofx.read(data[:start] + items + data[end:]).securities
+
+
+def _secinfo(key: bytes, kind: bytes, name: bytes, ticker: bytes | None = None) -> bytes:
+    tick = b"" if ticker is None else b"<TICKER>" + ticker
+    return b"<SECINFO><SECID><UNIQUEID>%s<UNIQUEIDTYPE>%s</SECID><SECNAME>%s%s</SECINFO>" % (
+        key,
+        kind,
+        name,
+        tick,
+    )
+
+
+def test_an_ofx_brokers_securities_are_read_whole_by_their_kind_id_name_and_ticker():
+    """S1.3.2: each security of a broker's file is kept under the id the file names it by,
+    with its ticker trimmed and in capitals (none when the file gives none), its name, its
+    class by its kind of security, and its id as its CUSIP only when the file says it is one.
+    Only a mutual fund named a money market, in any case, is a money market fund; a stock or
+    ETF so named is still a stock."""
+    got = _seclist(
+        b"<STOCKINFO>"
+        + _secinfo(b"922908769", b"CUSIP", b"Vanguard Total Stock Market ETF", b" vti ")
+        + b"</STOCKINFO>\n<STOCKINFO>"
+        + _secinfo(b"US0000000001", b"ISIN", b"Example Money Market ETF")
+        + b"</STOCKINFO>\n<MFINFO>"
+        + _secinfo(b"31617H102", b"CUSIP", b"Fidelity Government MONEY MARKET", b"SPAXX")
+        + b"</MFINFO>\n<MFINFO>"
+        + _secinfo(b"922908710", b"CUSIP", b"Vanguard 500 Index Admiral", b"VFIAX")
+        + b"</MFINFO>\n<DEBTINFO>"
+        + _secinfo(b"912828XX1", b"CUSIP", b"US Treasury 2030")
+        + b"<PARVALUE>1000<DEBTTYPE>COUPON</DEBTINFO>\n<OTHERINFO>"
+        + _secinfo(b"X1", b"OTHER", b"Gold certificate", b"GLDC")
+        + b"</OTHERINFO>\n"
+    )
+    assert got == {
+        "922908769": Security(
+            "922908769", "VTI", "Vanguard Total Stock Market ETF", "equity", "922908769"
+        ),
+        "US0000000001": Security("US0000000001", None, "Example Money Market ETF", "equity"),
+        "31617H102": Security(
+            "31617H102", "SPAXX", "Fidelity Government MONEY MARKET", "money-market", "31617H102"
+        ),
+        "922908710": Security(
+            "922908710", "VFIAX", "Vanguard 500 Index Admiral", "mutual-fund", "922908710"
+        ),
+        "912828XX1": Security("912828XX1", None, "US Treasury 2030", "bond", "912828XX1"),
+        "X1": Security("X1", "GLDC", "Gold certificate", "other"),
+    }
+
+
+def _optinfo(key: bytes, name: bytes, ticker: bytes, terms: bytes, under: bytes = b"") -> bytes:
+    return b"<OPTINFO>%s%s<SHPERCTRCT>100%s</OPTINFO>\n" % (
+        _secinfo(key, b"OTHER", name, ticker),
+        terms,
+        b"" if not under else b"<SECID><UNIQUEID>%s<UNIQUEIDTYPE>CUSIP</SECID>" % under,
+    )
+
+
+def test_an_ofx_option_is_named_by_its_occ_ticker_its_name_or_its_terms_in_that_order():
+    """S3.2.1: a broker's option is named by the OCC ticker its ticker is written as, else the
+    one its name is written as, else the one its terms make (its underlying's ticker, its
+    right, strike and expiry); terms without an underlying's ticker or with a strike of 0 make
+    none, and the file's own ticker is kept. A contract holds the shares the file gives."""
+    stocks = (
+        b"<STOCKINFO>"
+        + _secinfo(b"111111111", b"CUSIP", b"Example Co", b"XYZ")
+        + b"</STOCKINFO>\n<STOCKINFO>"
+        + _secinfo(b"222222222", b"CUSIP", b"No Ticker Co")
+        + b"</STOCKINFO>\n"
+    )
+    put = b"<OPTTYPE>PUT<STRIKEPRICE>10.00<DTEXPIRE>20260918"
+    call = b"<OPTTYPE>CALL<STRIKEPRICE>20.00<DTEXPIRE>20261218"
+    got = _seclist(
+        stocks
+        # Its ticker is OCC's, its name isn't, and it names no underlying.
+        + _optinfo(b"O1", b"PUT APPLE INC $150", b"aapl  260918p00150000", put)
+        # Its name is OCC's dated form, its ticker isn't, and it names no underlying.
+        + _optinfo(b"O2", b"AAPL 09/18/2026 150.00 P", b"APPLE PUT", put)
+        # Neither is: its terms, a put on XYZ.
+        + _optinfo(b"O3", b"PUT EXAMPLE $10", b"XYZ SEP 26 PUT", put, b"111111111")
+        # Its underlying has no ticker.
+        + _optinfo(b"O4", b"CALL NO TICKER $20", b"NTC DEC 26 CALL", call, b"222222222")
+        # A strike of 0.
+        + _optinfo(
+            b"O5",
+            b"CALL EXAMPLE $0",
+            b"XYZ ZERO CALL",
+            b"<OPTTYPE>CALL<STRIKEPRICE>0<DTEXPIRE>20261218",
+            b"111111111",
+        )
+    )
+    options = {
+        k: (s.symbol, s.instrumentClass, s.multiplier) for k, s in got.items() if k[0] == "O"
+    }
+    assert options == {
+        "O1": ("AAPL260918P00150000", "option", 100),
+        "O2": ("AAPL260918P00150000", "option", 100),
+        "O3": ("XYZ260918P00010000", "option", 100),
+        "O4": ("NTC DEC 26 CALL", "option", 100),
+        "O5": ("XYZ ZERO CALL", "option", 100),
+    }
+
+
+def test_an_ofx_contract_of_0_shares_gives_no_shares_a_contract():
+    """S3.2.1: an option's SHPERCTRCT of 0 says nothing of its shares a contract: the file
+    gives none, rather than a contract of no shares."""
+    got = _seclist(
+        b"<OPTINFO>"
+        + _secinfo(b"O1", b"OTHER", b"A contract", b"AAPL260918P00150000")
+        + b"<OPTTYPE>PUT<STRIKEPRICE>150<DTEXPIRE>20260918<SHPERCTRCT>0</OPTINFO>\n"
+    )
+    assert got["O1"].multiplier is None
+
+
+def test_an_ofx_brokers_period_balance_and_positions_are_on_the_days_written():
+    """S1.3.2, S14.9.3: a broker's statement covers the period written for it, beyond its rows,
+    and its cash balance and every position (its security's id, units and market value) are
+    on the statement's day as written, never moved by an evening's time in UTC, whatever day a
+    position's price is from."""
+    data = (
+        (FIX / "brokerage.ofx")
+        .read_bytes()
+        .replace(b"<DTASOF>20260930", b"<DTASOF>20260930230000[-5:EST]")
+        .replace(
+            b"<DTSTART>20260101<DTEND>20260930",
+            b"<DTSTART>20251231230000[-5:EST]<DTEND>20261001230000[-5:EST]",
+        )
+        .replace(
+            b"<DTPRICEASOF>20260930</INVPOS></POSSTOCK>",
+            b"<DTPRICEASOF>20260929</INVPOS></POSSTOCK>\n<POSMF><INVPOS>"
+            + _sec(b"31617H102")
+            + b"<HELDINACCT>CASH<POSTYPE>LONG<UNITS>120.5<UNITPRICE>1.00<MKTVAL>120.50"
+            b"<DTPRICEASOF>20260930230000[-5:EST]</INVPOS></POSMF>",
+        )
+    )
+    p = ofx.read(data)
+    assert (p.coveredFrom, p.coveredTo) == (dt.date(2025, 12, 31), dt.date(2026, 10, 1))
+    assert p.balances == [(dt.date(2026, 9, 30), D("2317.40"))]
+    assert p.positions == [
+        Position("922908769", dt.date(2026, 9, 30), D(15), D("4500.00")),
+        Position("31617H102", dt.date(2026, 9, 30), D("120.5"), D("120.50")),
     ]
 
 
