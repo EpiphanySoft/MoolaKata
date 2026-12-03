@@ -1395,3 +1395,71 @@ def test_an_email_change_link_of_a_user_removed_or_switched_off_changes_nothing(
             assert s.get(User, u.id).email == u.email, u.username
     assert mails(server) == []
     assert "user.email-changed" not in kinds(server)
+
+
+# ---------- switching a user off and on, called directly ----------
+
+
+def test_switching_a_user_off_ends_their_sessions_alone_and_is_the_admins_doing_about_them(
+    server,
+):
+    # S10.1.7: switched off, the user's sessions end at once, and the ended ones are returned
+    # so their pages are told (S10.1.5); no one else's session ends. S10.8: logged as the
+    # admin's doing, about the user, theirs and the admins'. Nothing is mailed.
+    from moolakata.auth import sessions
+    from moolakata.auth.tokens import digest
+
+    jo, kit = make_user(server, "jo"), make_user(server, "kit")
+    with server.db.tx(unscoped="test") as s:
+        jos = sorted(digest(sessions.create(s, jo.id, False)) for _ in range(2))
+        kits = [digest(sessions.create(s, kit.id, False))]
+    with server.db.tx(unscoped="test") as s:
+        by = accounts.by_login(s, "admin")
+        ended = accounts.set_active(s, server.services, by, s.get(User, jo.id), False)
+        assert sorted(ended) == jos
+        admin_id = by.id
+    with server.db.read(unscoped="test") as s:
+        assert s.get(User, jo.id).active is False
+        assert list(s.scalars(select(Session.tokenHash).where(Session.userId == jo.id))) == []
+        assert list(s.scalars(select(Session.tokenHash).where(Session.userId == kit.id))) == kits
+        (a,) = s.scalars(select(Activity).where(Activity.kind == "user.deactivated")).all()
+        assert (a.actorId, a.subjectKind, a.subjectId, a.ownerId, a.forAdmins, a.detail) == (
+            admin_id,
+            "user",
+            jo.id,
+            jo.id,
+            True,
+            "{}",
+        )
+    assert mails(server) == []
+
+
+def test_switching_a_user_on_ends_nothing_mails_them_and_is_the_admins_doing_about_them(server):
+    # S10.1.7: made active again, their request to be is answered and a user who has joined is
+    # told, by name, who did it; nothing ends, so nothing is returned. S10.8: logged as the
+    # admin's doing, about the user, theirs and the admins'.
+    jo = make_user(server, "jo")
+    with server.db.tx(unscoped="test") as s:
+        u = s.get(User, jo.id)
+        u.active, u.reactivationAskedAt = False, dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
+    with server.db.tx(unscoped="test") as s:
+        by = accounts.by_login(s, "admin")
+        assert accounts.set_active(s, server.services, by, s.get(User, jo.id), True) == []
+        admin_id = by.id
+    with server.db.read(unscoped="test") as s:
+        u = s.get(User, jo.id)
+        assert (u.active, u.reactivationAskedAt) == (True, None)
+        (a,) = s.scalars(select(Activity).where(Activity.kind == "user.reactivated")).all()
+        assert (a.actorId, a.subjectKind, a.subjectId, a.ownerId, a.forAdmins, a.detail) == (
+            admin_id,
+            "user",
+            jo.id,
+            jo.id,
+            True,
+            "{}",
+        )
+    (msg,) = mails(server)
+    assert (msg["To"], msg["Subject"]) == ("jo@home.lan", "Your MoolaKata account is active again")
+    assert msg.get_content() == (
+        "Hello Jo,\n\nAda Admin made your account active again. You can sign in as before.\n"
+    )
