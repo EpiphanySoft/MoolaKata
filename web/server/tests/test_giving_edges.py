@@ -290,3 +290,152 @@ def test_only_an_item_over_5000_needs_an_appraisal(jane):
         "A piano to Goodwill is over $5,000: it needs a qualified appraisal."
     ]
     assert any("Form 8283" in n for n in notes)
+
+
+# ---- What a year's giving reads (S7.9.1, S7.9.3, S7.9.4) ----
+
+
+def test_a_years_giving_and_income_run_from_its_january_1_to_its_december_31(jane):
+    """A year's donations and income take its first and last days and nothing either side."""
+    food = org(jane, "Food Bank")
+    bank = new_account(jane, name="Checking")
+    salary = _cat(jane, "Salary")
+    for day, amount in (("2024-12-31", "1"), ("2025-01-01", "20"), ("2025-12-31", "300"),
+                        ("2026-01-01", "4000")):  # fmt: skip
+        made(make(jane, "Dnatn", date=day, kind="cash", organisationId=food["id"], amount=amount))
+        add(jane, bank["id"], amount, day, categoryId=salary)
+    rows = jane.get("/ui/api/giving/donations", params={"year": 2025}).json()["items"]
+    assert [(d["date"], d["amount"]) for d in rows] == [
+        ("2025-12-31", "300.00"),
+        ("2025-01-01", "20.00"),
+    ]
+    assert jane.get("/ui/api/giving", params={"year": 2025}).json()["income"] == "320.00"
+
+
+def test_a_gift_is_named_by_its_fund_or_organisation_and_generically_once_that_is_deleted(jane):
+    """A contribution is named by its donor-advised fund and any other gift by its
+    organisation; deleting either keeps the gift, named "Donor-advised fund" or "An
+    organisation"."""
+    fund = new_account(jane, name="Giving fund", type="daf", institution="Fidelity Charitable")
+    bank = new_account(jane, name="Checking")
+    add(jane, bank["id"], "20000.00", "2026-01-02")
+    red = org(jane, "Red Cross")
+    made(make(jane, "Dnatn", date="2026-03-01", kind="daf-contribution", dafAccountId=fund["id"],
+              fromAccountId=bank["id"], amount="4000"))  # fmt: skip
+    made(make(jane, "Dnatn", date="2026-03-02", kind="cash", organisationId=red["id"],
+              amount="50"))  # fmt: skip
+
+    def names():
+        rows = jane.get("/ui/api/giving/donations").json()["items"]
+        return [(d["kind"], d["name"], d["organisationId"]) for d in rows]
+
+    assert names() == [("cash", "Red Cross", red["id"]), ("daf-contribution", "Giving fund", None)]
+    saved(remove(jane, "Acct", jane.get(f"/ui/api/accounts/{fund['id']}").json()))
+    saved(remove(jane, "Orgzn", red))
+    assert names() == [
+        ("cash", "An organisation", None),
+        ("daf-contribution", "Donor-advised fund", None),
+    ]
+
+
+def test_charitable_spending_is_money_out_named_by_its_payee_or_giving(jane):
+    """S7.9.3: spending in a charitable category is a cash gift named by its payee, "Giving"
+    without one; nothing or money in (a refund) there is no gift."""
+    bank = new_account(jane, name="Checking")
+    giving = _cat(jane, "Giving")
+    add(jane, bank["id"], "-0.01", "2026-03-01", categoryId=giving)
+    add(jane, bank["id"], "-25.00", "2026-03-02", categoryId=giving, payee="Food Bank")
+    add(jane, bank["id"], "0.00", "2026-03-03", categoryId=giving, payee="Nothing given")
+    add(jane, bank["id"], "0.50", "2026-03-04", categoryId=giving, payee="A refund")
+    rows = jane.get("/ui/api/giving/donations").json()["items"]
+    assert [(d["date"], d["kind"], d["name"], d["amount"]) for d in rows] == [
+        ("2026-03-02", "cash", "Food Bank", "25.00"),
+        ("2026-03-01", "cash", "Giving", "0.01"),
+    ]
+
+
+def test_without_a_plan_a_donor_advised_fund_counts_when_funded(jane):
+    """S7.9.4: with no plan, money into the fund counts and its grants don't."""
+    fund = new_account(jane, name="Giving fund", type="daf")
+    bank = new_account(jane, name="Checking")
+    add(jane, bank["id"], "20000.00", "2026-01-02")
+    library = org(jane, "Library Foundation")
+    made(make(jane, "Dnatn", date="2026-03-01", kind="daf-contribution", dafAccountId=fund["id"],
+              fromAccountId=bank["id"], amount="4000"))  # fmt: skip
+    made(make(jane, "Dnatn", date="2026-06-01", kind="daf-grant", dafAccountId=fund["id"],
+              organisationId=library["id"], amount="1000", granted=True))  # fmt: skip
+    v = jane.get("/ui/api/giving").json()
+    assert v["plan"] is None and v["given"] == "4000.00"
+
+
+@pytest.mark.parametrize("basis", ["gross", "agi"])
+def test_a_typed_income_is_the_plans_whatever_its_transactions(jane, basis):
+    """S7.9.1: a plan on gross income or AGI takes the income typed, not the year's income
+    transactions."""
+    bank = new_account(jane, name="Checking")
+    add(jane, bank["id"], "9000.00", "2026-01-02", categoryId=_cat(jane, "Salary"))
+    saved(giving_plan(jane, 2026, percent="10", incomeBasis=basis, income="120000"))
+    v = jane.get("/ui/api/giving").json()
+    assert v["income"] == "120000.00" and v["target"] == "12000.00"
+
+
+def _uid(c) -> str:
+    return c.get("/ui/api/session").json()["user"]["id"]
+
+
+def test_read_as_the_server_a_years_gifts_leave_out_what_is_deleted(server, jane):
+    """The tax panels and the pledge alert read donations as the server, where no access view
+    hides a deleted row (S8.9, S7.9.5): a deleted donation, organisation or account counts for
+    nothing there, as it doesn't for its owner."""
+    from moolakata import giving
+
+    uid = _uid(jane)
+    bank = new_account(jane, name="Checking")
+    card = new_account(jane, name="Old savings", type="savings")
+    giving_cat, salary = _cat(jane, "Giving"), _cat(jane, "Salary")
+    red, parish = org(jane, "Red Cross"), org(jane, "Parish")
+    made(make(jane, "Dnatn", date="2026-03-01", kind="cash", organisationId=red["id"],
+              amount="50"))  # fmt: skip
+    gone = made(make(jane, "Dnatn", date="2026-03-02", kind="cash", organisationId=parish["id"],
+                     amount="70"))  # fmt: skip
+    add(jane, bank["id"], "-25.00", "2026-03-03", categoryId=giving_cat, payee="Red Cross")
+    add(jane, card["id"], "-40.00", "2026-03-04", categoryId=giving_cat, payee="Parish")
+    add(jane, bank["id"], "900.00", "2026-01-02", categoryId=salary)
+    add(jane, card["id"], "8000.00", "2026-01-02", categoryId=salary)
+    saved(remove(jane, "Dnatn", gone))
+    saved(remove(jane, "Orgzn", red))
+    saved(remove(jane, "Acct", jane.get(f"/ui/api/accounts/{card['id']}").json()))
+    with server.db.read(unscoped="test") as s:
+        gifts = giving.donations(s, [uid], 2026)
+        assert [(g.amount, g.name, g.organisation) for g in gifts] == [
+            (25, "Red Cross", None),
+            (50, "An organisation", None),
+        ]
+        assert giving.income(s, None, [uid], 2026) == 900
+    assert jane.get("/ui/api/giving").json()["income"] == "900.00"
+
+
+def test_no_income_is_a_decimal_nothing(server, jane):
+    """Income worked out from no transactions is Decimal 0, as every sum of money is."""
+    from decimal import Decimal
+
+    from moolakata import giving
+
+    with server.db.read(unscoped="test") as s:
+        earned = giving.income(s, None, [_uid(jane)], 2026)
+    assert earned == 0 and type(earned) is Decimal
+
+
+def test_a_users_giving_plans_come_newest_first(server, jane):
+    """The plans a user reads are listed newest year first, whatever order they were made in."""
+    import datetime as dt
+
+    from moolakata import giving
+
+    for i, year in enumerate((2024, 2025, 2026)):
+        # Made a second apart, so the order they were made in is their ids' order too.
+        clock.fix(T0 + dt.timedelta(seconds=i))
+        saved(giving_plan(jane, year, percent="10"))
+    uid = _uid(jane)
+    with server.db.read(user=uid) as s:
+        assert [p.year for p, _ in giving.plans(s, uid)] == [2026, 2025, 2024]
