@@ -386,6 +386,71 @@ def test_a_relationship_is_changed_by_those_in_it_and_once_gone_is_not_found(two
     refused(change(jane, "Rltn", r, fromDate="2018-01-01"), None, "not-found", "Not found", 404)
 
 
+def test_a_relationship_is_added_by_one_in_it_or_an_admin_and_changed_by_either_side(two):
+    """S10.10.4: a user adds relationships they are in, never one between others, nor one
+    changed to leave them out; either side changes it, the child as well as the parent."""
+    jane, john = two
+    words = "You add relationships you are in; an admin adds any."
+    lisa, bart = add(jane, "Lisa Doe"), add(jane, "Bart Doe", "male")
+    others = make(john, "Rltn", person1Id=lisa["id"], person2Id=bart["id"], relation="friend")
+    refused(others, None, "not-in-it", words, 403)
+    mum = relate(jane, lisa["id"], me(jane), "child")
+    assert (mum["person1"]["id"], mum["person2"]["id"]) == (lisa["id"], me(jane))
+    mum = saved(change(jane, "Rltn", mum, fromDate="1980-04-02"))
+    assert mum["fromDate"] == "1980-04-02"
+    refused(change(jane, "Rltn", mum, person2Id=bart["id"]), None, "not-in-it", words, 403)
+
+
+def test_only_a_family_keeps_a_label_trimmed_and_a_blank_one_is_none(two):
+    """S10.10.4: a family relationship takes a label of its own (*Godmother*), kept without
+    the spaces around it, none when blank or not given; the other relations have none."""
+    jane, _ = two
+    a = me(jane)
+    ids = [add(jane, n)["id"] for n in ("Abe Doe", "Bea Doe", "Cy Doe", "Di Doe")]
+    made = [
+        relate(jane, a, ids[0], "family", label="  Godmother "),
+        relate(jane, a, ids[1], "family", label="   "),
+        relate(jane, a, ids[2], "family"),
+        relate(jane, a, ids[3], "friend", label="Pal"),
+    ]
+    assert [x["label"] for x in made] == ["Godmother", None, None, None]
+
+
+def test_a_relationship_is_entered_once_per_pair_relation_and_start(two):
+    """S10.10.4: the same relation between the same two from the same day (or with no start)
+    is entered once; two parents of one child, a friend who is a colleague too, a couple
+    married twice, and one removed and entered again are each their own."""
+    jane, john = two
+    a = me(jane)
+    zed, lisa, bart = (
+        add(jane, "Zed Doe", "male"),
+        add(jane, "Lisa Doe"),
+        add(jane, "Bart Doe", "male"),
+    )
+    relate(jane, a, zed["id"], "child")
+    relate(john, me(john), zed["id"], "child")
+    relate(jane, a, lisa["id"], "friend")
+    relate(jane, a, lisa["id"], "colleague")
+    refused(make(jane, "Rltn", person1Id=lisa["id"], person2Id=a, relation="friend"),
+            "relation", "relationship-exists", "That relationship is already here.",
+            409)  # fmt: skip
+    relate(jane, a, bart["id"], "spouse", fromDate="1990-01-01", toDate="1995-01-01")
+    relate(jane, a, bart["id"], "spouse", fromDate="2000-01-01", toDate="2005-01-01")
+    gone = relate(jane, a, bart["id"], "colleague")
+    assert remove(jane, "Rltn", gone).status_code == 200
+    relate(jane, a, bart["id"], "colleague")
+
+
+def test_saving_a_relationship_is_in_its_makers_activity(two):
+    """S10.8: a relationship saved is an entry naming who saved it, theirs to see."""
+    jane, _ = two
+    uid = jane.get("/ui/api/session").json()["user"]["id"]
+    relate(jane, me(jane), add(jane, "Lisa Doe")["id"], "friend")
+    got = [(x["kind"], x["actorId"], x["text"])
+           for x in jane.get("/ui/api/activity").json()["items"]]  # fmt: skip
+    assert ("relationship.saved", uid, "Jane saved a relationship") in got
+
+
 def test_only_a_marriage_is_confirmed_and_by_its_other_spouse(two):
     """S10.10.4: confirming a relationship that isn't a marriage, one already confirmed on
     the caller's side, or one no longer there is refused."""
@@ -949,14 +1014,14 @@ def test_each_persons_relation_to_the_viewer_is_as_of_the_day_asked_today_by_def
 
 @pytest.mark.xfail(
     strict=True,
-    reason="mutation bug: one entered both as a friend and as a colleague is named by "
+    reason="mutation bug (#748): one entered both as a friend and as a colleague is named by "
     "whichever row the database returns first",
 )
 def test_one_entered_twice_is_named_alike_whatever_order_the_database_returns_the_rows(db):
     """S10.10.5, S10.10.6: what a person is shown changes only with the data. Pal, entered as
     Ann's friend and as her colleague, is named alike however the database orders rows it
     isn't asked to order (SQLite's reverse_unordered_selects off, then on). No requirement
-    says which of the two words, so only the sameness is asserted."""
+    says which of the two words, so only the sameness is asserted. (See GH #748)"""
     with db.tx(unscoped="test") as s:
         ids = _people(s, ("Ann", "female"), ("Pal", "female"))
         _rel(s, ids["Ann"], ids["Pal"], "friend")
@@ -1024,14 +1089,15 @@ def test_a_relationship_reads_its_label_start_and_confirmation_and_is_changed_by
 
 @pytest.mark.xfail(
     strict=True,
-    reason="mutation bug: Profile shows an ex-spouse, or the widower of a user who died, "
-    "twice: the marriage's row worded spouse, and again as worked out",
+    reason="mutation bug (#749): Profile shows an ex-spouse, or the widower of a user who "
+    "died, twice: the marriage's row worded spouse, and again as worked out",
 )
 def test_profile_shows_an_ex_or_a_widower_once_worded_for_what_they_are_now(server, two):
     """S10.10.5, S10.10.6: Profile lists the user's own relationships and then those worked
     out from them; a marriage ended is one relation, worded for what it is now. Jane divorced
     Bart and was married to John when she died: Bart is her ex-husband and John her widower,
-    each entered (the marriage's row names them), so neither is listed again as worked out."""
+    each entered (the marriage's row names them), so neither is listed again as worked out.
+    (See GH #749)"""
     jane, john = two
     bart = add(jane, "Bart Doe", "male")
     relate(jane, me(jane), bart["id"], "spouse", fromDate="1990-01-01", toDate="1995-01-01")

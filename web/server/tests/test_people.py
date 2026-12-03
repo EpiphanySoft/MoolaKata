@@ -350,6 +350,53 @@ def test_wash_sales_count_the_spouse_on_the_day_of_the_sale(server, two):
     assert realized() == "0.00", "married on the day: the whole loss is disallowed"
 
 
+def _losses_each_washed_by_the_others_buy(jane, john):
+    """Jane and John each sell at a 500 loss and the other buys the same within 30 days: the
+    two losses' realized amounts, Jane's then John's (S3.8)."""
+    mine = new_account(jane, name="Jane's brokerage", type="brokerage")
+    his = new_account(john, name="John's brokerage", type="brokerage")
+    for c, acct, symbol in ((jane, mine, "AAPL"), (john, his, "MSFT")):
+        trade(c, acct["id"], "2025-03-01", "buy", "10", "200", symbol)
+        trade(c, acct["id"], "2026-06-01", "sell", "10", "150", symbol)
+    trade(john, his["id"], "2026-06-10", "buy", "10", "155", "AAPL")
+    trade(jane, mine["id"], "2026-06-10", "buy", "10", "155", "MSFT")
+
+    def realized():
+        return [
+            next(r for r in c.get("/ui/api/positions").json()["closed"] if r["symbol"] == sym)[
+                "realized"
+            ]
+            for c, sym in ((jane, "AAPL"), (john, "MSFT"))
+        ]
+
+    assert realized() == ["-500.00", "-500.00"], "not married: each buy is its buyer's own"
+    return realized
+
+
+def test_a_marriage_entered_or_removed_works_out_both_spouses_wash_sales_again(two):
+    """S3.8, S10.10.4: each spouse's loss is washed by the other's buy while they are married,
+    so entering or removing a marriage works out both users' wash sales again, whichever of
+    them is the relationship's first person."""
+    jane, john = two
+    realized = _losses_each_washed_by_the_others_buy(jane, john)
+    wed = relate(jane, me(jane), me(john), "spouse", fromDate="2009-06-14")
+    assert realized() == ["0.00", "0.00"], "married: each loss is washed by the other's buy"
+    assert remove(jane, "Rltn", wed).status_code == 200
+    assert realized() == ["-500.00", "-500.00"], "the marriage removed"
+
+
+def test_a_marriage_changed_to_another_spouse_works_out_the_one_left_outs_wash_sales_too(two):
+    """S3.8, S10.10.4: a marriage changed from John to Lisa, who isn't a user, works out again
+    the wash sales of both who were in it before as well as those in it now."""
+    jane, john = two
+    lisa = add(jane, "Lisa Doe")
+    realized = _losses_each_washed_by_the_others_buy(jane, john)
+    wed = relate(jane, me(jane), me(john), "spouse", fromDate="2009-06-14")
+    assert realized() == ["0.00", "0.00"]
+    assert saved(change(jane, "Rltn", wed, person2Id=lisa["id"]))["relation"] == "spouse"
+    assert realized() == ["-500.00", "-500.00"], "Jane married Lisa instead"
+
+
 def test_a_marriage_counts_once_either_spouse_confirms_it(server, two, admin_client):
     """S10.10.4: one side's confirmation makes a marriage count, for wash sales, a joint tax
     book and gifts alike. One an admin entered for two users waits for either of them."""
