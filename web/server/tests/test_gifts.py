@@ -1430,3 +1430,150 @@ def test_gifts_are_listed_by_status_then_the_latest_year_first_and_filtered_whol
     assert listed() == ["Flute", "Easel", "Cards", "Bell", "Drum", "Apron"]
     assert listed(status="planned") == ["Cards", "Bell", "Drum", "Apron"]
     assert listed(person=lisa["id"]) == ["Cards", "Bell", "Apron"]
+
+
+def test_a_new_gift_goes_in_the_callers_plan_or_the_one_shared_to_change_for_all_its_people(
+    server, jane
+):
+    """S7.8.5: a gift John adds is his, unless every person it is for he plans only through
+    one other user's plan shared with him to change: then it goes in that plan, its owner's.
+    His own plan for a person comes first, and a plan shared with him to read, or a person
+    with no plan, keeps the gift his."""
+    from moolakata.store.entities.education import Gift
+
+    john_id = make_user(server, "john", sex="male").id
+    john = sign_in(server, "john")
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    lisa, kim = person(jane), person(jane, name="Kim Doe")
+    ann = person(jane, name="Ann Roe")
+    r = make(jane, "Persn", name="Max Smith", sex="male")
+    assert r.status_code == 200, r.text
+    max_ = r.json()
+    for who, perm in ((lisa, "write"), (kim, "read"), (ann, "write")):
+        r = share(jane, "gift-plan", who["plan"]["id"], users={john_id: perm})
+        assert r.status_code == 200, r.text
+    r = make(john, "GfPln", personId=ann["id"])
+    assert r.status_code == 200, r.text
+
+    def owner(*who):
+        g = gift(john, people=[w["id"] for w in who])
+        with server.db.read(unscoped="test: whose plan a gift went in") as s:
+            return s.get(Gift, g["id"]).ownerId
+
+    assert owner(lisa) == jane_id, "though he has a plan of his own for another"
+    assert owner(ann) == john_id, "his own plan first"
+    assert owner(kim) == john_id, "a plan shared to read"
+    assert owner(max_) == john_id, "no plan"
+    assert owner(kim, lisa) == john_id, "not one plan to change for all"
+
+
+def test_a_gifts_cost_is_zero_or_more(jane):
+    """S7.8.1: a gift that cost nothing has a cost of 0; below that is refused."""
+    lisa = person(jane)
+    assert gift(jane, people=[lisa["id"]], status="given", cost="0")["cost"] == "0.00"
+    r = make(jane, "Gift", people=[lisa["id"]], description="Mug", cost="-0.01")
+    assert r.status_code == 422, r.text
+    assert [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]] == [
+        ("cost", "amount-invalid", "Zero or more.")
+    ]
+
+
+def test_a_gift_refused_at_several_fields_names_each_and_carries_the_firsts_code_and_words():
+    """Each field refused at once, in the form's order; the refusal itself is the first's."""
+    from moolakata.errors import Problem
+    from moolakata.ui.gifts import GiftIn, _check_gift
+
+    body = GiftIn(people=[], description="  ", status="lost", cost="-1", occasion="birthday",
+                  link="nope")  # fmt: skip
+    with pytest.raises(Problem) as e:
+        _check_gift(None, None, body)
+    p = e.value
+    assert (p.status, p.code, p.detail) == (422, "description-missing", "What it is.")
+    assert [(x.field, x.code, x.message) for x in p.errors] == [
+        ("description", "description-missing", "What it is."),
+        ("status", "status-invalid", "Idea, planned, bought, given, received."),
+        ("people", "people-missing", "Who it is for."),
+        ("cost", "amount-invalid", "Zero or more."),
+        ("occasionYear", "year-missing", "The year of the occasion."),
+        ("link", "link-invalid", "A web address starting with https:// or http://."),
+    ]
+
+
+def test_a_purchase_is_linked_with_write_on_its_account_and_unlinked_freely(server, jane):
+    """S7.8.4: linking a purchase may put it under Gifts, so it takes write on its account;
+    read is refused. Taking the link away again asks nothing of the account."""
+    john_id = make_user(server, "john", sex="male").id
+    john = sign_in(server, "john")
+    card = new_account(jane, name="Card", type="credit-card")
+    t = add(jane, card["id"], "-35.00", "2026-10-09", payee="Michaels")
+    assert share(jane, "account", card["id"], users={john_id: "read"}).status_code == 200
+    ann = person(john, name="Ann Roe")
+    r = make(john, "Gift", people=[ann["id"]], description="Paints", transactionId=t["id"])
+    assert r.status_code == 403, r.text
+    assert [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]] == [
+        (None, "share-read-only", "You can read this account but not change it.")
+    ]
+    assert share(jane, "account", card["id"], users={john_id: "write"}).status_code == 200
+    g = gift(john, people=[ann["id"]], description="Paints", transactionId=t["id"])
+    assert g["paid"]["transactionId"] == t["id"]
+    assert share(jane, "account", card["id"], users={john_id: "read"}).status_code == 200
+    g = saved(change(john, "Gift", g, transactionId=None))
+    assert g["paid"] is None
+
+
+def test_a_gift_keeps_a_year_only_with_an_occasion_and_a_thank_you_only_once_received(jane):
+    """S7.8.1: an idea with no occasion has no year; a store is kept trimmed and a blank store
+    or note is none; a thank-you is kept only on a received gift (S7.8.3)."""
+    lisa = person(jane)
+
+    def kept(**kw):
+        g = gift(jane, people=[lisa["id"]], **kw)
+        return {k: g[k] for k in ("occasion", "occasionYear", "store", "notes", "thankYou")}
+
+    none = {"occasion": None, "occasionYear": None, "store": None, "notes": None,
+            "thankYou": False}  # fmt: skip
+    assert kept(occasionYear=2026, store="  Michaels ", notes="") == {**none, "store": "Michaels"}
+    assert kept(store="   ", notes="Wrap it", status="given", thankYou=True) == {
+        **none,
+        "notes": "Wrap it",
+    }
+    assert kept(status="received") == none
+    assert kept(status="received", thankYou=True) == {**none, "thankYou": True}
+
+
+def test_a_person_left_out_of_a_gift_goes_at_the_saves_instant_and_keeps_it(
+    server, jane, monkeypatch
+):
+    """S7.8.1, schema.md §4.1: a person left out of a gift is marked deleted by whoever saved,
+    at the one instant of the save the person added in it is linked at; a later save keeps
+    that when and who; named again, they are back."""
+    from sqlalchemy import select
+
+    from moolakata.store.entities.education import GiftPerson
+
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    lisa, sam = person(jane), person(jane, name="Sam Lee", sex="male")
+    ann = person(jane, name="Ann Roe")
+    g = gift(jane, people=[lisa["id"], sam["id"]])
+    # A clock a microsecond on at each reading: one instant for the save's people is the
+    # code's choice, not a frozen clock's.
+    ticks = iter(T0 + dt.timedelta(hours=1, microseconds=i) for i in range(10**6))
+    monkeypatch.setattr(clock, "now", lambda: next(ticks))
+    g = saved(change(jane, "Gift", g, people=[lisa["id"], ann["id"]]))
+    monkeypatch.setattr(clock, "now", lambda: T0 + dt.timedelta(hours=2))
+    g = saved(change(jane, "Gift", g, description="Chess set"))
+
+    def places():
+        with server.db.read(unscoped="test: a gift's people, gone or not") as s:
+            rows = s.scalars(select(GiftPerson).where(GiftPerson.giftId == g["id"]))
+            return {x.personId: (x.createdAt, x.deletedAt, x.deletedById) for x in rows}
+
+    at = places()[ann["id"]][0]
+    assert at > T0
+    assert places() == {
+        lisa["id"]: (T0, None, None),
+        sam["id"]: (T0, at, jane_id),
+        ann["id"]: (at, None, None),
+    }
+    saved(change(jane, "Gift", g, people=[lisa["id"], ann["id"], sam["id"]]))
+    assert places()[sam["id"]] == (T0, None, None)
