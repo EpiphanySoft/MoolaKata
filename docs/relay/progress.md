@@ -77,3 +77,64 @@ Doubts:
   the field for that kind, so it sends none), while `_donation_update` ignores one sent with a
   change. The new test pins the change's side (none); the create's side is for the owner to
   weigh (refuse it, or drop it as the change does).
+
+## Batch 42
+
+Files: `web/server/tests/test_loans_history_edges.py` (new; `test_loans_edges.py` is main's, its
+helpers imported): `test_read_as_the_server_a_loans_deleted_terms_are_no_terms`,
+`test_read_as_the_server_a_deleted_payment_or_part_of_a_split_counts_for_nothing` (both in the
+`unscoped` session: a budget's month reads `loan_of` and `history` as the server, S7.3, so the
+`deleted` filters there are the only ones), `test_a_record_with_no_payment_recorded_has_no_start`
+(direct, note 3), `test_a_loan_secured_by_a_home_has_its_servicer_check` (a home with no value
+typed, so `terms_of` reads the session). Nothing stubbed.
+
+Counts (39): killed 5, standing 1, queued 33, bug 0, still left 0.
+
+Killed: `loan_of_5`, `history_13`, `history_23`, `_record_starts_4`, `servicer_check_41`.
+
+Standing:
+
+- `moolakata.loans.x_modes__mutmut_7`: standing: filter: `Transaction.deleted == false()`; `modes`' only callers (`ui/loans.py`: the loan's view, candidates, the payoff plans) read in the user's session (`db.read(user=...)`), whose Transaction view (`Seen.child("accountId")`) hides a deleted row.
+
+Queued:
+
+- `moolakata.loans.x__record_starts__mutmut_4`: remove: the `if real else None` guard (killed by the direct test): `split_for`, its one caller, always passes the payment being split, which is recorded.
+- `moolakata.loans.x_servicer_check__mutmut_31`: remove: `clock.today()` passed to `history` restates its default (`today or clock.today()`).
+- `moolakata.loans.x_history__mutmut_22`: equivalent: without the transaction-id filter every live split is read, but only the loan's own transactions' are looked up (`splits.get(t.id)`); the filter keeps the read small.
+- `moolakata.loans.x_history__mutmut_50`: equivalent: a row of 0 is skipped just above, so `< 0` and `<= 0` read the same rows as draws.
+- `moolakata.loans.x_history__mutmut_70`, `_72`, `_74`, `_75`: equivalent: each default (`""` for no category, `""` for one not shipped) only leads to `by_part`'s own default, principal; no part's key is `""`, `None` or `"XXXX"`. `by_part.get(keys.get(sp.categoryId), "principal")` reads the same (the owner may remove the two defaults).
+- `moolakata.loans.x_history__mutmut_104`, `_109`, `_112`: equivalent: in `history`, Automatic can't change the result: with no payment recorded (`paid` false), assumed and recorded here both assume until today and there is nothing to split; with one, Automatic is recorded here whatever the connection. A 0.00 row (`>= 0`) or the connection test only matter where the mode doesn't (`row.paymentsMode or RECORDED` would read the same; the owner may weigh `remove:`).
+- `moolakata.loans.x_settle__mutmut_6`: equivalent: `covered` is read only when assumed days are added (`if assume`).
+- `moolakata.loans.x_settle__mutmut_9`: equivalent: `catch_up=None` reads as False.
+- `moolakata.loans.x_settle__mutmut_17`, `_28`: equivalent: the sort's tie-break tag never decides: a recorded payment dated on a payment day pays that day, so no assumed one shares its date (and the sort is stable with the recorded ones first).
+- `moolakata.loans.x_settle__mutmut_85`, `_88`: equivalent: given the walk, `split_for` reads `draws` and `catch_up` only to build one.
+- `moolakata.loans.x_settle__mutmut_89`, `_96`: equivalent: without the walk, `split_for` builds the same one from the payments before (speed only: a walk per payment instead of one).
+- `moolakata.loans.x_day_of__mutmut_12`: equivalent: the loop's starting guess; the day a payment goes with is never before the one `months_between - 1` names, so starting one lower walks one step more to the same day.
+- `moolakata.loans.x__covered__mutmut_23`, `moolakata.loans.xǁ_Walkerǁ_day_for__mutmut_9`: equivalent: at `low == k`, taking `low` is taking `k`.
+- `moolakata.loans.x__owed_before__mutmut_13`, `x_balance_on__mutmut_12`, `x_balance_on__mutmut_19`: equivalent: the sum's start is added to a Decimal (the principal, or `ZERO`), so int 0 keeps the result a Decimal of the same value.
+- `moolakata.loans.xǁ_Walkerǁ__init____mutmut_13`, `_20`, `_23`: equivalent: `low` starting one past the record's first day reads the same: `settled` is the day of the first payment recorded, which pays that day itself (`day_of`), and the days walked before it (assumed) are all below `low` either way; with catch-up off `low` is never read.
+- `moolakata.loans.x__due__mutmut_2`, `_59`: equivalent: `balance_on`, read to the day before, already leaves out a payment dated on the day (or on `e`).
+- `moolakata.loans.x__due__mutmut_89`: equivalent: the row's balance is read by no caller (`_as_scheduled` reads its parts, `_missed` sets its own).
+- `moolakata.loans.x_split_for__mutmut_11`: equivalent: the payment looked up (`walker.look`, `_record_starts`) is read only by its day and whether it is assumed, never its amount.
+- `moolakata.loans.x_split_for__mutmut_17`: equivalent: `settled` only sets the oldest day unpaid, which only catching up reads.
+- `moolakata.loans.x_split_for__mutmut_91`: equivalent: at `rest == 0` the branch leaves every part as it was and rest 0 (`Decimal("0")` for `0.00`: the same value; Money writes cents).
+
+Tried each change before the proof on a copy of `src/` in the scratchpad (the unchanged copy
+passing first): 5 killed, 34 survived. The pure functions' equivalents were also checked by
+running 3,000 random loans (amortized and daily, HELOC draws, resets, typed payments, split and
+whole payments, both modes) through `settle`, `summary`, `split_new` and `balance_on` with each
+change: every output the same, `_record_starts_4` differing only through the direct call. Copy
+and scripts deleted.
+
+Proof: proof pending (donclaudio777/MoolaKata:47091211648, mutate loans.n-1): its test map, stats and plan
+jobs passed; the one mutate job (all 39 changes) was still running at 6:30 AM, about 92 minutes
+in. Expected from the local tries: killed 5 (the five above), survived 34 (the standing one and the
+33 queued).
+
+Doubts:
+
+- `history`'s Automatic (`_104`, `_109`, `_112`): it can't change what `history` gives, so it
+  reads as dead logic; queued as equivalents rather than `remove:`, since the owner may want the
+  mode read the same way everywhere (`modes` does matter for the screen).
+- 33 of 39 queued, nearly all equivalents of one kind: redundant bounds and defaults in the
+  schedule's walk. Queued one line each as the brief asks; the owner may settle them in bulk.
