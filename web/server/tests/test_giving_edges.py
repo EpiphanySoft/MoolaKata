@@ -13,6 +13,7 @@ from test_giving import T0, _cat, org
 
 from moolakata import clock, giving
 from moolakata.errors import Problem
+from moolakata.store.entities.accounts import Transaction
 from moolakata.store.entities.giving import Donation, GivingPlan, Organisation
 from moolakata.store.entities.users import User
 from moolakata.ui import giving as giving_ui
@@ -728,18 +729,14 @@ def _listed(c, **params) -> list[dict]:
 def test_organisations_are_listed_by_name_case_aside_each_as_saved_with_this_years_giving(jane):
     """S7.9.5: without a plan, one's own organisations, in alphabetical order whatever the
     case of their names (a bracket sorts before the letters, as in any list), each as saved
-    with what was given to it this year: every gift to it added up, and nothing for money put
-    into a donor-advised fund, though the contribution names it."""
+    with what was given to it this year: every gift to it added up."""
     local = org(jane, "[Local] Food Bank", ein="36-2167053", deductible=False,
                 causes=["Hunger"], pledge="25", pledgeEvery="month",
                 notes="Pledge card in the desk.")  # fmt: skip
     org(jane, "animal Rescue")
     zoo = org(jane, "Zoo Friends")
-    fund = new_account(jane, name="Giving fund", type="daf")
     for day, amount in (("2026-02-01", "100"), ("2026-03-01", "50.25"), ("2025-12-31", "7")):
         made(make(jane, "Dnatn", date=day, kind="cash", organisationId=zoo["id"], amount=amount))
-    made(make(jane, "Dnatn", date="2026-04-01", kind="daf-contribution", dafAccountId=fund["id"],
-              organisationId=zoo["id"], amount="1000"))  # fmt: skip
     made(make(jane, "Dnatn", date="2026-05-01", kind="cash", organisationId=local["id"],
               amount="25"))  # fmt: skip
     assert _listed(jane) == [
@@ -786,3 +783,154 @@ def test_an_organisation_of_a_plan_shared_to_read_is_not_changed_even_read_as_th
     with server.db.read(unscoped="test: only the check") as s:
         him = Caller(s.get(User, john_id), None, False)
         assert giving_ui._writable_org(s, him, parish["id"]).id == parish["id"]
+
+
+# ---- A donation as listed, and what recording one makes (S7.9.1, S7.9.3, S7.9.4) ----
+
+
+def _donations(c, keys, **params) -> list[dict]:
+    items = c.get("/ui/api/giving/donations", params=params).json()["items"]
+    return [{k: d[k] for k in keys} for d in sorted(items, key=lambda d: d["date"])]
+
+
+def test_a_donation_is_listed_as_saved_and_counted_as_the_plan_counts(jane):
+    """S7.9.3, S7.9.4: each donation is listed with what it was saved with (goods' description,
+    shares' symbol and number, notes), counted as the year's plan counts (here a fund when it
+    grants, not when it is funded); a gift that is only a transaction in Giving has no record
+    of its own, and is its transaction's to change."""
+    saved(giving_plan(jane, 2026, targetKind="amount", amount="5000", dafCounted="granted"))
+    food = org(jane, "Food Bank")
+    bank = new_account(jane, name="Checking")
+    fund = new_account(jane, name="Giving fund", type="daf")
+    brk, lot = _brokerage(jane)
+    made(make(jane, "Dnatn", date="2026-02-01", kind="goods", organisationId=food["id"],
+              amount="80", description="A winter coat",
+              notes="Receipt in the drawer."))  # fmt: skip
+    made(make(jane, "Dnatn", date="2026-03-01", kind="securities", organisationId=food["id"],
+              fromAccountId=brk["id"], lotId=lot["lotId"], quantity="2",
+              amount="600"))  # fmt: skip
+    made(make(jane, "Dnatn", date="2026-04-01", kind="daf-contribution", dafAccountId=fund["id"],
+              fromAccountId=bank["id"], amount="1000"))  # fmt: skip
+    made(make(jane, "Dnatn", date="2026-05-01", kind="daf-grant", dafAccountId=fund["id"],
+              organisationId=food["id"], amount="300"))  # fmt: skip
+    t = add(jane, bank["id"], "-25.00", "2026-06-01", categoryId=_cat(jane, "Giving"),
+            payee="Parish")  # fmt: skip
+    keys = ("kind", "name", "counted", "description", "symbol", "quantity", "notes")
+    assert _donations(jane, keys) == [
+        {"kind": "goods", "name": "Food Bank", "counted": True, "description": "A winter coat",
+         "symbol": None, "quantity": None, "notes": "Receipt in the drawer."},
+        {"kind": "securities", "name": "Food Bank", "counted": True, "description": None,
+         "symbol": "VTI", "quantity": "2.0", "notes": None},
+        {"kind": "daf-contribution", "name": "Giving fund", "counted": False,
+         "description": None, "symbol": None, "quantity": None, "notes": None},
+        {"kind": "daf-grant", "name": "Food Bank", "counted": True, "description": None,
+         "symbol": None, "quantity": None, "notes": None},
+        {"kind": "cash", "name": "Parish", "counted": True, "description": None, "symbol": None,
+         "quantity": None, "notes": None},
+    ]  # fmt: skip
+    (paid,) = _donations(jane, ("id", "transactionId", "access", "version"), year=2026)[4:]
+    assert paid == {
+        "id": None,
+        "transactionId": t["id"],
+        "access": {"mine": True, "writable": True, "deletable": True, "shareable": False,
+                   "configurable": True},
+        "version": None,
+    }  # fmt: skip
+
+
+def test_recording_a_transaction_as_cash_files_it_under_giving_unless_it_is_split(jane):
+    """S7.9.3, S7.3.1: an uncategorised transaction a cash donation records is filed under
+    Giving, whatever other transaction is split, and so is one whose parts were all taken out;
+    a split one keeps its parts."""
+    food = org(jane, "Food Bank")
+    bank = new_account(jane, name="Checking")
+    giving_cat, gifts = _cat(jane, "Giving"), _cat(jane, "Gifts")
+    parts = [{"categoryId": giving_cat, "amount": "-30.00"}, {"categoryId": gifts,
+             "amount": "-20.00"}]  # fmt: skip
+    split = add(jane, bank["id"], "-50.00", "2026-04-01", splits=parts)
+    plain_txn = add(jane, bank["id"], "-75.00", "2026-04-02")
+    unsplit = add(jane, bank["id"], "-40.00", "2026-04-03", splits=[
+        parts[0], {"categoryId": gifts, "amount": "-10.00"}])  # fmt: skip
+    ops = [
+        {"op": "delete", "entity": "Split", "id": p["id"], "version": p["version"]}
+        for p in unsplit["splits"]
+    ]
+    r = jane.post("/ui/api/save", json={"ops": ops})
+    assert r.status_code == 200, r.text
+    for t in (split, plain_txn, unsplit):
+        made(make(jane, "Dnatn", date=t["date"], kind="cash", organisationId=food["id"],
+                  transactionId=t["id"]))  # fmt: skip
+    got = {
+        t["id"]: jane.get(f"/ui/api/transactions/{t['id']}").json()
+        for t in (split, plain_txn, unsplit)
+    }
+    assert got[split["id"]]["categoryId"] is None
+    assert len(got[split["id"]]["splits"]) == 2
+    assert got[plain_txn["id"]]["categoryId"] == giving_cat
+    assert got[unsplit["id"]]["categoryId"] == giving_cat
+
+
+def test_what_a_donation_pays_is_made_by_its_recorder_and_paid_to_whom_it_was_given(server, jane):
+    """S7.9.1, S7.9.3: the transactions a donation makes in the plan owner's accounts are
+    paid to the organisation, to the fund, or into the fund from the account it came from,
+    and are made by whoever recorded it: here John, writing Jane's plan."""
+    john, john_id = _john(server)
+    hers = saved(giving_plan(jane, 2026, percent="10"))
+    share(jane, "giving-plan", hers["id"], users={john_id: "write"})
+    food = org(jane, "Food Bank")
+    bank = new_account(jane, name="Jane's checking")
+    fund = new_account(jane, name="Jane's fund", type="daf")
+    for a in (bank, fund):
+        share(jane, "account", a["id"], users={john_id: "write"})
+    paid = made(make(john, "Dnatn", planId=hers["id"], date="2026-04-01", kind="cash",
+                     organisationId=food["id"], fromAccountId=bank["id"], amount="30"))  # fmt: skip
+    funded = made(make(john, "Dnatn", planId=hers["id"], date="2026-04-02",
+                       kind="daf-contribution", dafAccountId=fund["id"],
+                       fromAccountId=bank["id"], amount="100"))  # fmt: skip
+    granted = made(make(john, "Dnatn", planId=hers["id"], date="2026-04-03", kind="daf-grant",
+                        dafAccountId=fund["id"], organisationId=food["id"],
+                        amount="40"))  # fmt: skip
+    out = paid["transactionId"], funded["transactionId"], granted["transactionId"]
+    with server.db.read(unscoped="test: who made the rows") as s:
+        rows = [s.get(Transaction, x) for x in out]
+        into = s.get(Transaction, rows[1].transferId)
+        made_by = {t.createdById for t in (*rows, into)}
+        payees = [t.payee for t in (*rows, into)]
+    assert payees == ["Food Bank", "Jane's fund", "Food Bank", "Jane's checking"]
+    assert made_by == {john_id}
+
+
+def test_a_donation_into_anothers_plan_draws_only_on_the_owners_accounts_the_writer_changes(
+    server, jane
+):
+    """S7.9.1: into Jane's plan, John pays from one of her accounts he may change, or none:
+    his own, one of hers he can't see and one that isn't there are each refused at the field
+    in the same words, which never name her."""
+    john, john_id = _john(server)
+    hers = saved(giving_plan(jane, 2026, percent="10"))
+    share(jane, "giving-plan", hers["id"], users={john_id: "write"})
+    food = org(jane, "Food Bank")
+    unseen = new_account(jane, name="Jane's savings", type="savings")
+    his = new_account(john, name="John's checking")
+    cash = {"date": "2026-04-01", "kind": "cash", "organisationId": food["id"], "amount": "30"}
+    for account_id in (his["id"], unseen["id"], new_id("Acct")):
+        refused(make(john, "Dnatn", planId=hers["id"], fromAccountId=account_id, **cash),
+                "fromAccountId", "account-not-plans",
+                "One of the plan owner's accounts you can change, or none.")  # fmt: skip
+
+
+def test_ones_own_donation_draws_only_on_an_account_one_may_change(server, jane):
+    """S7.9.3, S10.3.2: Jane's own donation pays from an account she may change; one John
+    shares with her to read is refused."""
+    john, _ = _john(server)
+    food = org(jane, "Food Bank")
+    his = new_account(john, name="John's checking")
+    share(john, "account", his["id"], users={_uid(jane): "read"})
+    r = make(jane, "Dnatn", date="2026-04-01", kind="cash", organisationId=food["id"],
+             fromAccountId=his["id"], amount="30")  # fmt: skip
+    assert r.status_code == 403, r.text
+    (e,) = r.json()["errors"]
+    assert (e["code"], e["message"]) == (
+        "share-read-only",
+        "You can read this account but not change it.",
+    )
