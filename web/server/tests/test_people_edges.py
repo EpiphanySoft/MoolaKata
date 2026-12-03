@@ -7,7 +7,7 @@ import datetime as dt
 import pytest
 from conftest import make_user, sign_in
 from edits import change, make, new_id, remove, saved
-from sqlalchemy import select
+from sqlalchemy import select, text
 from test_people import T0, add, me, relate
 
 from moolakata import clock, people, settings
@@ -930,3 +930,119 @@ def test_an_entered_relationship_names_one_the_tree_doesnt_once_in_its_own_words
                 ("Fam", "family", "family", True, None),
                 ("Gm", "family", "Godmother", True, "Godmother"),
             ]
+
+
+def test_each_persons_relation_to_the_viewer_is_as_of_the_day_asked_today_by_default(db):
+    """S10.10.5, S10.10.6 (*Lisa, your granddaughter*): each person's relation to the viewer,
+    by their id, as of the day asked: Bo, married to Ann from 2000 to 2018, was her husband
+    in 2010 and is her ex-husband today; Pal, related to no one, has none."""
+    with db.tx(unscoped="test") as s:
+        ids = _people(s, ("Ann", "female"), ("Bo", "male"), ("Pal", "female"))
+        _rel(s, ids["Ann"], ids["Bo"], "spouse", fromDate=dt.date(2000, 1, 1),
+             toDate=dt.date(2018, 1, 1))  # fmt: skip
+        for day, word in ((dt.date(2010, 1, 1), "husband"), (None, "ex-husband")):
+            got = tree.relation_to(s, ids["Ann"], day) if day else tree.relation_to(s, ids["Ann"])
+            assert {k: (r.personId, r.word) for k, r in got.items()} == {
+                ids["Bo"]: (ids["Bo"], word)
+            }
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: one entered both as a friend and as a colleague is named by "
+    "whichever row the database returns first",
+)
+def test_one_entered_twice_is_named_alike_whatever_order_the_database_returns_the_rows(db):
+    """S10.10.5, S10.10.6: what a person is shown changes only with the data. Pal, entered as
+    Ann's friend and as her colleague, is named alike however the database orders rows it
+    isn't asked to order (SQLite's reverse_unordered_selects off, then on). No requirement
+    says which of the two words, so only the sameness is asserted."""
+    with db.tx(unscoped="test") as s:
+        ids = _people(s, ("Ann", "female"), ("Pal", "female"))
+        _rel(s, ids["Ann"], ids["Pal"], "friend")
+        _rel(s, ids["Ann"], ids["Pal"], "colleague")
+        named = []
+        try:
+            for on in ("OFF", "ON"):
+                s.execute(text(f"PRAGMA reverse_unordered_selects = {on}"))
+                got = tree.relations(s, ids["Ann"], dt.date(2026, 1, 1))
+                named.append([(r.personId, r.key, r.word, r.stored) for r in got])
+        finally:
+            s.execute(text("PRAGMA reverse_unordered_selects = OFF"))
+        assert named[0] == named[1]
+
+
+# ---- The people and relationships lists (S10.10.6) ----
+
+
+def test_the_people_list_names_each_by_name_with_their_relation_wedding_and_who_added_them(two):
+    """S10.10.6, S10.10.7, S7.7.1: the household's people by name, each with their relation to
+    the caller (themself *you*, an entered family by its label), the start of the marriage
+    they are in, and who added them (a user's own person no one)."""
+    jane, john = two
+    zed = add(jane, "Zed Doe", "male")
+    abe = add(jane, "Abe Doe")
+    relate(jane, me(jane), zed["id"], "child")
+    relate(jane, me(jane), me(john), "spouse", fromDate="2009-11-02")
+    relate(jane, me(jane), abe["id"], "family", label="Godmother")
+    rows = jane.get("/ui/api/persons").json()["items"]
+    assert [(x["name"], x["relation"], x["wedding"], x["createdBy"]) for x in rows] == [
+        ("Abe Doe", "Godmother", None, "Jane"),
+        ("Ada Admin", None, None, None),
+        ("Jane", "you", "2009-11-02", None),
+        ("John", "husband", "2009-11-02", None),
+        ("Zed Doe", "son", None, "Jane"),
+    ]
+
+
+def test_a_relationship_reads_its_label_start_and_confirmation_and_is_changed_by_those_in_it(
+    two, admin_client
+):
+    """S10.10.4, S10.10.6: a person's relationships each with its label and start; only a
+    marriage has a confirmation; those in it may change it, anyone else only reads it."""
+    jane, _ = two
+    zed, abe = add(jane, "Zed Doe", "male"), add(jane, "Abe Doe")
+    relate(jane, me(jane), zed["id"], "child")
+    relate(jane, me(jane), abe["id"], "family", label="Godmother", fromDate="2015-06-01")
+    lisa, bart = add(admin_client, "Lisa Doe"), add(admin_client, "Bart Doe", "male")
+    relate(admin_client, lisa["id"], bart["id"], "friend")
+    keys = ("mine", "writable", "deletable", "shareable", "configurable")
+    theirs = dict(zip(keys, (True, True, True, False, False), strict=True))
+    others = dict.fromkeys(keys, False)
+
+    def listed(**params):
+        rows = jane.get("/ui/api/relationships", params=params).json()["items"]
+        return [(x["relation"], x["label"], x["fromDate"], x["confirmed"], x["access"])
+                for x in rows]  # fmt: skip
+
+    assert listed() == [
+        ("child", None, None, None, theirs),
+        ("family", "Godmother", "2015-06-01", None, theirs),
+    ]
+    assert listed(person=lisa["id"]) == [("friend", None, None, None, others)]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: Profile shows an ex-spouse, or the widower of a user who died, "
+    "twice: the marriage's row worded spouse, and again as worked out",
+)
+def test_profile_shows_an_ex_or_a_widower_once_worded_for_what_they_are_now(server, two):
+    """S10.10.5, S10.10.6: Profile lists the user's own relationships and then those worked
+    out from them; a marriage ended is one relation, worded for what it is now. Jane divorced
+    Bart and was married to John when she died: Bart is her ex-husband and John her widower,
+    each entered (the marriage's row names them), so neither is listed again as worked out."""
+    jane, john = two
+    bart = add(jane, "Bart Doe", "male")
+    relate(jane, me(jane), bart["id"], "spouse", fromDate="1990-01-01", toDate="1995-01-01")
+    relate(jane, me(jane), me(john), "spouse", fromDate="2000-01-01")
+    with server.db.tx(unscoped="test") as s:
+        s.get(Person, me(jane)).diedOn = dt.date(2015, 1, 1)
+    rows = jane.get("/ui/api/relationships").json()["items"]
+    other = [x["person2" if x["person1"]["name"] == "Jane" else "person1"]["name"] for x in rows]
+    assert sorted(other) == ["Bart Doe", "John"]
+    relations = jane.get("/ui/api/profile").json()["relations"]
+    assert [(x["name"], x["word"], x["stored"]) for x in relations] == [
+        ("John", "widower", True),
+        ("Bart Doe", "ex-husband", True),
+    ]
