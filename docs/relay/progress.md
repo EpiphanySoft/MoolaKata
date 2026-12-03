@@ -53,3 +53,64 @@ Doubts:
 - Read as the server, a contribution to a deleted fund keeps the fund's name (`s.get` finds the
   deleted account), while its owner sees "Donor-advised fund": the tax panel and the giving page
   can name the same gift differently. No survivor shows it; for the owner to weigh.
+
+## Batch 34
+
+Files: `web/server/tests/test_giving_edges.py`: its imports moved to the top (batch 33's tests
+imported `giving`, `Decimal` and `dt` inside themselves), and new tests:
+`test_a_split_transaction_is_its_parts_each_in_its_own_category` (direct `giving.parts`, a
+plain transaction and a split one), `test_a_years_income_counts_a_split_by_its_live_parts_within_the_year`
+(a split income transaction on 2025-12-31 and one in 2026, then one part deleted and the other
+raised to the whole in one save), `test_a_percentage_target_is_that_share_of_the_income_to_the_dollar`
+(15% of $10,003 typed), and a section "Pledges (S7.9.5)" of plain-value tests (an
+`Organisation` as its save leaves it and `Gift`s, no database):
+`test_a_pledges_period_begins_on_the_first_of_its_month_or_year`,
+`test_this_periods_pledge_is_short_what_was_given_from_its_first_day` (a gift on the 1st and
+one the day before; pins `Decimal`),
+`test_a_monthly_pledge_falls_due_each_25th_across_the_new_year_oldest_paid_first` (set in
+November, a gift on its first day; its `today` is a `_Today`, a date that fails the test once
+asked whether a period is due 1,000 times, so a count made endless fails at once), `test_a_yearly_pledge_falls_due_each_december_1`. Nothing
+stubbed.
+
+Counts (27): killed 17, standing 0, queued 10, bug 0, still left 0.
+
+`parts_7` and `_8` (the year's first and last days) are killed by batch 33's
+`test_a_years_giving_and_income_run_from_its_january_1_to_its_december_31`, counted here.
+
+Queued:
+
+- `moolakata.giving.x_parts__mutmut_1`: equivalent: with no categories or no accounts, the queries' empty `IN` finds nothing, as the early return gives.
+- `moolakata.giving.x_parts__mutmut_29`: equivalent: `join(Transaction)` without its clause takes Split's one foreign key to Transaction, the same join.
+- `moolakata.giving.x_parts__mutmut_31`: equivalent: the same.
+- `moolakata.giving.x_target__mutmut_10`: remove: the 10% default for a percentage plan without one: a save refuses it (`ui/giving.py`, percent-invalid, R3.11), so `plan.percent` is always set.
+- `moolakata.giving.x_target__mutmut_11`: remove: the same.
+- `moolakata.giving.x_pledge_short__mutmut_1`: remove: `or o.pledgeEvery not in (...)` restates the save, which keeps a pledge and its period together (`pledge` 0 or none clears both); `if not o.pledge` alone decides.
+- `moolakata.giving.x_pledge_unmet__mutmut_1`: remove: the same, and `pledgeFrom` too (the database's `pledge_from` check: pledge and pledgeFrom null together).
+- `moolakata.giving.x_pledge_unmet__mutmut_2`: remove: the same.
+- `moolakata.giving.x_pledge_unmet__mutmut_23`: equivalent: a yearly pledge's `pledgeFrom` is always January 1 (the save sets it by `period_of`), so `replace(month=12)` keeps day 1 without `day=1`.
+- `moolakata.giving.x_pledge_unmet__mutmut_60`: equivalent: what is given is never negative (donations are more than zero, charitable spending is counted negated) and the pledge more than zero; `/` and `//` truncate alike, short of a quotient within 1e-28 of a whole number, which cents can't reach.
+
+Also for the owner (coordinator's note 3), killed by a direct test of the rule:
+
+- `moolakata.giving.x_parts__mutmut_11`, `_41`: remove: no caller reads `Part.categoryId` (`donations` and `_income` read a part's transaction and amount); its rule, each part in its own category (S7.3.1), is pinned by `test_a_split_transaction_is_its_parts_each_in_its_own_category`.
+
+Tried each change before the proof against `test_giving_edges.py` and `test_giving.py`, on a
+copy of `src/` in the scratchpad (the unchanged copy passing first): the 17 killed
+(`pledge_unmet_39` by a timeout: December's next month is the same year's January, an endless
+loop), the 10 queued survived. Copy deleted.
+
+Proof: `EpiphanySoft/MoolaKata:47066756570`: killed 16, survived 10 (the 10 queued), not run 1:
+`pledge_unmet_39` (December's next month the same year's January, an endless loop) grew its
+worker past 3.0 GB before mutmut's time limit and was stopped, which counts not run. Bounded by
+`_Today` (f0790fc6) and proved again: `EpiphanySoft/MoolaKata:47077297460`: killed 17,
+survived 10 (the 10 queued). Each took about an hour.
+
+Doubts:
+
+- `_Today` is a test device, not a plain value: an endless loop is otherwise either a timeout
+  or a memory stop, and the memory stop counts not run. Any other survivor that makes a loop
+  endless and keeps appending (here `due`) will meet the same; worth a line in the brief.
+- `pledge_short_1`, `pledge_unmet_1` and `_2` queued `remove:` rest on the save keeping a pledge,
+  its period and its start together; the database only checks pledge with start
+  (`pledge_from`), not pledge with period, so a row written outside the save could have a
+  pledge without a period.
