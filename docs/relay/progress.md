@@ -453,3 +453,57 @@ Doubts:
    person's or another user's occasion: Save allows it (free text), and a gift moved from one
    person to another keeps its key. If Save is made to refuse a key naming no date of the
    gift's owner's plans for its people (batch 38 doubt 2), these become `shape:`.
+
+## Batch 40
+
+Files: `web/server/tests/test_gifts.py` (three new tests: the nth weekday of a month counts
+from one and -1 is the last, read directly from `holidays._nth`; a plan's next date is the
+nearest from today on, today's own (0 days), one already past this year next year's, and the
+wedding anniversary among them, each whole; deleting a person marks what goes with them (their
+plans, whoever's; ideas and planned gifts for them alone; their place in a shared idea) as
+deleted by whoever deleted them at the person's one instant, a plan's `updatedAt` and version
+with it, and leaves a plan, gift or place already deleted with its own when and who, a given
+gift coming first not stopping the ideas after it).
+
+Counts (25): killed 23, standing 0, queued 2, bug 0, still left 0.
+
+Queued:
+- `moolakata.gifts.x_delete_person__mutmut_7`: equivalent: SQLAlchemy 2.1 skips its check for
+  `synchronize_session=None` and syncs only for "auto", "evaluate" or "fetch", so None does
+  what False does (tried: a loaded row stays stale under both).
+- `moolakata.gifts.holidays.x__nth__mutmut_13`: shape: `_nth` is never given 0 (the holidays
+  give 2, 3 and 4, and 0 names no weekday); refusing 0 would make it impossible.
+
+Note 3: `_nth__mutmut_10` (the last, -1) and `_14` (the first) are killed by the direct test of
+`_nth`'s rule, but no holiday asks for a first or last weekday (Mother's Day the 2nd, Father's
+Day the 3rd, Thanksgiving the 4th): `remove:` the -1 branch (`else days[n]`) and the docstring's
+"n = -1 for the last", or keep it for a holiday dated by its last weekday. `_14` is the general
+rule's own bound, with nothing to remove.
+
+Stand-in: `clock.now` replaced in the delete test, during the delete alone, by a clock a
+microsecond on at each reading (the wall clock is the boundary), so the one instant is the
+code's and not a frozen clock's.
+
+Proof: `dongryphon/MoolaKata:47023779760` (success): killed 23, survived 2 (the two queued).
+All 25 were also tried locally first against a scratch copy, with the same result.
+
+Doubts:
+1. `_3`, `_5`, `_52`, `_54`, `_56` and `_58` (the delete's `now` dropped, so `mark_deleted`
+   reads the clock again) differ only by microseconds on a moving clock. They are killed by
+   pinning that everything deleted with the person carries the person's `deletedAt` (one
+   delete, one "when", schema.md §4.1). If the coordinator reads that as no rule, they become
+   `equivalent:` lines and the clock stand-in goes.
+2. Seen while settling `_46`, not this batch's to change: another user's idea or planned gift
+   for the person alone stays when the person is deleted (a probe: John's idea for Sam, Jane
+   deletes Sam, John's idea isn't deleted and reads "Sam Lee (deleted)"). `delete_person`
+   finds every link (GiftPersons has no view), but `s.get(Gift, ...)` on the deleter's session
+   gives None for a gift she can't read, and the gift is skipped. S7.8.6 doesn't limit this to
+   the deleter's gifts, and the plans for the person go whoever's. A shared idea of John's
+   keeps Sam the same way. Possibly a bug for the coordinator to file. Nothing was tested or
+   changed for it.
+3. The delete test takes about 1.4 s, more than the second the brief allows. Each of its five
+   gifts tells a change apart, and each gift save answers with every gift held (batch 39,
+   doubt 1).
+4. `_49` (`continue` to `break`) is killed because the given gift's link is read before the
+   idea's. The links query has no order, so this rests on rows coming back in the order they
+   were inserted (they did in both runs).
