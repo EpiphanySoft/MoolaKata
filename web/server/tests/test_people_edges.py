@@ -11,7 +11,7 @@ from sqlalchemy import select
 from test_people import T0, add, me, relate
 
 from moolakata import clock, people, settings
-from moolakata.errors import Problem
+from moolakata.errors import FieldError, Problem
 from moolakata.people import tree
 from moolakata.store.entities.education import Gift, GiftPerson, GiftPlan, Person, Relationship
 from moolakata.store.entities.links import Link
@@ -539,14 +539,31 @@ def test_spouses_file_jointly_married_at_the_years_end_or_until_one_died_in_it(d
         bo = _user(s, "Bo 12", "bo12", lo, remote=False)
         _rel(s, lo, hi, "spouse", confirmed1At=T0)
         assert people.joint_filers(s, ann.id, bo.id, 2025) is False
-        # Ann's other relationships, an earlier marriage among them, come before this one.
-        a, b = _user(s, "Ann 13", "ann13", remote=False), _user(s, "Bo 13", "bo13", remote=False)
-        kids = _people(s, ("Kid 13", "female"), ("Ex 13", "male"))
-        _rel(s, a.personId, kids["Kid 13"], "child")
-        _rel(s, a.personId, kids["Ex 13"], "spouse", confirmed1At=T0,
+
+
+def test_spouses_file_jointly_past_their_other_relationships_in_any_row_order(db):
+    """S8.14.1: Ann's child and her earlier marriage are passed over to find her marriage to
+    Bo, whichever order the database gives her relationships in (it promises none): SQLite's
+    `reverse_unordered_selects` turns that order round, so in one of the two reads another
+    relationship comes before the marriage asked of."""
+    with db.tx(unscoped="test") as s:
+        a, b = _user(s, "Ann", "ann", remote=False), _user(s, "Bo", "bo", remote=False)
+        kids = _people(s, ("Kid", "female"), ("Ex", "male"))
+        _rel(s, a.personId, kids["Kid"], "child")
+        _rel(s, a.personId, kids["Ex"], "spouse", confirmed1At=T0,
              fromDate=dt.date(2001, 1, 1), toDate=dt.date(2005, 1, 1))  # fmt: skip
-        _rel(s, a.personId, b.personId, "spouse", confirmed1At=T0, fromDate=dt.date(2010, 1, 1))
-        assert people.joint_filers(s, a.id, b.id, 2025) is True
+        wed = _rel(s, a.personId, b.personId, "spouse", confirmed1At=T0,
+                   fromDate=dt.date(2010, 1, 1))  # fmt: skip
+        firsts, joint = set(), []
+        try:
+            for reverse in ("OFF", "ON"):
+                s.connection().exec_driver_sql(f"PRAGMA reverse_unordered_selects = {reverse}")
+                firsts.add(people.live_relationships(s, [a.personId])[0].id)
+                joint.append(people.joint_filers(s, a.id, b.id, 2025))
+        finally:
+            s.connection().exec_driver_sql("PRAGMA reverse_unordered_selects = OFF")
+    assert joint == [True, True]
+    assert firsts != {wed.id}, "in one of the two orders another relationship comes first"
 
 
 def test_no_one_is_their_own_ancestor_however_many_generations_back(db):
@@ -560,10 +577,71 @@ def test_no_one_is_their_own_ancestor_however_many_generations_back(db):
                             relation="child")  # fmt: skip
         with pytest.raises(Problem) as e:
             people.check(s, loop)
-        assert (e.value.status, e.value.code) == (422, "ancestor-loop")
+        words = "No one is their own ancestor."
+        assert (e.value.status, e.value.code, e.value.detail) == (422, "ancestor-loop", words)
+        assert e.value.errors == [FieldError("person2Id", "ancestor-loop", words)]
         fine = Relationship(id=new_id("Rltn"), person1Id=ids["Kid"], person2Id=ids["New"],
                             relation="child")  # fmt: skip
         people.check(s, fine)
+
+
+def test_a_relationships_refusals_are_all_given_the_first_its_problems_own(db):
+    """R3.7: every refusal of a relationship's fields comes at once, each at its field; the
+    problem's own code and words are the first's."""
+    with db.tx(unscoped="test") as s:
+        ids = _people(s, ("Ann", "female"))
+        bad = Relationship(id=new_id("Rltn"), person1Id=ids["Ann"], person2Id=ids["Ann"],
+                           relation="cousin")  # fmt: skip
+        with pytest.raises(Problem) as e:
+            people.check(s, bad)
+    assert (e.value.status, e.value.code, e.value.detail) == (
+        422, "relation-invalid", "One of the relations.")  # fmt: skip
+    assert e.value.errors == [
+        FieldError("relation", "relation-invalid", "One of the relations."),
+        FieldError("person2Id", "same-person", "Two different people."),
+    ]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a relationship ending the day it begins is let through, though it "
+    "holds on no day and its refusal says it ends after it begins",
+)
+def test_a_relationship_ends_after_the_day_it_begins(db):
+    """S10.10.4: a relationship holds from its start up to, not on, its end, so one ending
+    the day it begins never held: refused at its end, "It ends after it begins."."""
+    day = dt.date(2020, 1, 1)
+    with db.tx(unscoped="test") as s:
+        ids = _people(s, ("Ann", "female"), ("Bo", "male"))
+        same = Relationship(id=new_id("Rltn"), person1Id=ids["Ann"], person2Id=ids["Bo"],
+                            relation="friend", fromDate=day, toDate=day)  # fmt: skip
+        with pytest.raises(Problem) as e:
+            people.check(s, same)
+    assert e.value.errors == [FieldError("toDate", "dates-invalid", "It ends after it begins.")]
+
+
+def test_at_most_one_spouse_at_a_time_a_marriage_ending_the_day_the_other_begins(db):
+    """S10.10.4.1, S10.10.4.2: a marriage holds from its start up to, not on, its end, so
+    Ann may marry again on the day a divorce ends her marriage to Bo, or have had a marriage
+    end the day that one began; one overlapping it by any day is refused at its start."""
+    words = "At most one spouse at a time."
+    wed, split = dt.date(2000, 1, 1), dt.date(2005, 1, 1)
+    with db.tx(unscoped="test") as s:
+        ids = _people(s, ("Ann", "female"), ("Bo", "male"), ("Cy", "male"))
+        _rel(s, ids["Ann"], ids["Bo"], "spouse", fromDate=wed, toDate=split)
+
+        def to_cy(**dates):
+            x, y = people.ordered("spouse", ids["Ann"], ids["Cy"])
+            r = Relationship(id=new_id("Rltn"), person1Id=x, person2Id=y, relation="spouse",
+                             **dates)  # fmt: skip
+            people.check(s, r)
+
+        to_cy(fromDate=split)
+        to_cy(fromDate=dt.date(1990, 1, 1), toDate=wed)
+        with pytest.raises(Problem) as e:
+            to_cy(fromDate=dt.date(1990, 1, 1), toDate=dt.date(2000, 1, 2))
+    assert (e.value.status, e.value.code, e.value.detail) == (422, "one-spouse", words)
+    assert e.value.errors == [FieldError("fromDate", "one-spouse", words)]
 
 
 # ---- The family tree (S10.10.5) ----
