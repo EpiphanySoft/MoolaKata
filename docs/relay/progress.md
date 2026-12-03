@@ -828,7 +828,7 @@ also tried locally first against a scratch copy, with the same result.
 
 Doubts:
 1. The whose-plan test takes about 1.8 s on a loaded machine, past the second the brief
-   allows: four users' records and five gift saves, each answered with every gift held
+   allows: two users, five people and five gift saves, each answered with every gift held
    (batch 39, doubt 1). Trimmed already (no third user, no deleted plan, one order per pair);
    each save left tells changes apart.
 2. With two people planned through two different users' plans shared to change, the gift is
