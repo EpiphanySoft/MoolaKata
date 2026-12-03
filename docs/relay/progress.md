@@ -773,3 +773,70 @@ Doubts:
 2. `_30` (gifts_view) is a real if far edge: a gift of no occasion sorts with year-9999 gifts
    and after any later year. If the owner bounds the year at Save, it is equivalent; else the
    sort key could put no occasion first outright (`x.occasionYear is not None`, then the year).
+
+## Batch 46
+
+Files: `web/server/tests/test_gifts.py` (six new tests: whose plan a new gift goes in, read
+from the gift's row (John's for his own plan's person, a plan shared to read, a person with no
+plan, and people not all planned through one plan to change; Jane's for her plan shared with
+him to change, though he has a plan of his own for another); a cost of 0 kept and below it
+refused at `cost`, code and words exact; a direct test of `_check_gift` refusing six fields at
+once, each at its field in order, the refusal's own code and words the first's; linking a
+purchase refused on an account shared to read (403 `share-read-only`, its words) and taken on
+one shared to change, and unlinking it again with read alone; a gift keeps a year only with an
+occasion, a store trimmed, a blank store or note as none, a thank-you only once received; a
+person left out of a gift is deleted by whoever saved at the save's one instant, the one a
+person added then is linked at, a later save keeps that when and who, named again they are back).
+
+Counts (31): killed 23, standing 1, queued 7, bug 0, still left 0.
+
+Standing:
+- `moolakata.ui.gifts.x__owner_for__mutmut_9`: standing: filter: `GiftPlan.deleted == false()`;
+  the save's session is the caller's (`db.tx(user=…)`), whose GiftPlanAccess leaves out a
+  deleted plan (tried: John's own deleted plan for Lisa, the gift still goes in Jane's).
+
+Queued:
+- `moolakata.ui.gifts.x__owner_for__mutmut_2`: remove: the early query for the caller's own
+  plan restates the loop: `visible_plans` gives the caller's own plan for a person whenever they
+  have one (it ranks theirs first), `not x.perms.mine` leaves it out, so that person's `here` is
+  empty, the intersection too, and the answer `c.id` either way; with `mine` always None
+  (this change) every answer is the same.
+- `moolakata.ui.gifts.x__owner_for__mutmut_4`: remove: as _2 (`where(None, …)` is `WHERE
+  NULL`, so `mine` is always None).
+- `moolakata.ui.gifts.x__owner_for__mutmut_5`: remove: as _4.
+- `moolakata.ui.gifts.x__owner_for__mutmut_6`: remove: as _4.
+- `moolakata.ui.gifts.x__owner_for__mutmut_10`: remove: as _2 (`select(None)` reads a NULL
+  column, so `mine` is always None).
+- `moolakata.ui.gifts.x__owner_for__mutmut_13`: remove: as _2 (`deleted != false()` finds only
+  a deleted plan, which the session's view never gives, so `mine` is always None).
+- `moolakata.ui.gifts.x__categorise__mutmut_3`: remove: `if t_id else None` is never reached
+  falsy: the only caller, `_linked`, returns first when there is no purchase (`if not after`),
+  so `_categorise` is always given an id; `s.get(Transaction, t_id)` would do.
+
+Note 3: `_check_gift__mutmut_100` and `_101` (the refusal's own code and words) are killed by
+the direct test only: through its callers the save (`ui/save.py`, `attempt`) reads only a
+Problem's `errors` when it has any and answers `save-refused`, "Nothing was saved.", as batch
+43 found for `check_person_fields`: `remove:` them (raise with the errors alone), or keep them
+for the Problem's shape.
+
+Stand-ins: `clock.now` replaced in the people test, during one save, by a clock a microsecond
+on at each reading (as batch 40's delete test), so the one instant is the code's.
+
+Proof: `donclaudio777/MoolaKata:47081181958` (success; branch pushed to dongryphon too, nothing
+dispatched there): killed 23, survived 8 (the one standing and the seven queued). All 31 were
+also tried locally first against a scratch copy, with the same result.
+
+Doubts:
+1. The whose-plan test takes about 1.8 s on a loaded machine, past the second the brief
+   allows: four users' records and five gift saves, each answered with every gift held
+   (batch 39, doubt 1). Trimmed already (no third user, no deleted plan, one order per pair);
+   each save left tells changes apart.
+2. With two people planned through two different users' plans shared to change, the gift is
+   the caller's (the owners' intersection is empty); with one person planned through two
+   users' plans to change, it goes in the lowest owner id's (`sorted(owners)`), an arbitrary
+   choice no requirement names. Not pinned.
+3. `_set_people__mutmut_11`/`_13` are killed by the one-instant rule (a person left out and one
+   added in the same save share it), as batch 40's doubt 1: if that is read as no rule, they
+   become `equivalent:` lines and the clock stand-in goes.
+4. The tests are gift tests and went in `test_gifts.py`; nothing in this batch was about
+   persons, so `test_people_saves.py` is untouched.
