@@ -157,8 +157,36 @@ def test_an_upload_is_swept_from_the_instant_it_expires(monkeypatch):
     assert first not in imports._held
 
 
+@pytest.mark.xfail(strict=True, reason="walk: an expiry counts from its instant on")
+def test_an_upload_is_gone_to_its_routes_from_the_instant_it_expires(monkeypatch):
+    """S1.3.2: an upload waits 30 minutes for its check. An expiry counts from its instant on:
+    a moment short of it the upload is still its person's, from it on it is gone, as it is to
+    anyone else at any time."""
+    from types import SimpleNamespace
+
+    from moolakata.errors import Problem
+
+    monkeypatch.setattr(imports, "_held", {})
+    start = dt.datetime(2026, 9, 1, 12, 0, tzinfo=dt.UTC)
+    monkeypatch.setattr(clock, "_fixed", start)
+    key = imports._hold(b"x", "Acct_a", "Usr_jane", "export.csv")
+    jane, john = SimpleNamespace(id="Usr_jane"), SimpleNamespace(id="Usr_john")
+    until = start + dt.timedelta(minutes=imports.HELD_MINUTES)
+    monkeypatch.setattr(clock, "_fixed", until - dt.timedelta(microseconds=1))
+    assert imports._held_for(key, jane) is imports._held[key]
+    with pytest.raises(Problem):
+        imports._held_for(key, john)
+    monkeypatch.setattr(clock, "_fixed", until)
+    with pytest.raises(Problem):
+        imports._held_for(key, jane)
+
+
+GONE = (404, None, "upload-gone", "That upload has expired; choose the file again.")
+
+
 def test_another_persons_upload_is_gone_to_you(server, jane):
-    """S1.3.3: what someone else uploaded is never reached by its id."""
+    """S1.3.3: what someone else uploaded is never reached by its id: to them it is gone, in the
+    words of an upload that has expired, at every route that takes it."""
     make_user(server, "john")
     john = sign_in(server, "john")
     a = new_account(jane, institution="UMB Bank", keptBy=["file"])
@@ -166,8 +194,10 @@ def test_another_persons_upload_is_gone_to_you(server, jane):
     for path, body in (
         (f"/ui/api/imports/{found['uploadId']}/keep", {"periodStart": "2026-09-01"}),
         (f"/ui/api/imports/{found['uploadId']}/statement", _bodyless()),
-    ):
-        assert _refused(john.post(path, json=body))[2] == "upload-gone"
+        (f"/ui/api/imports/{found['uploadId']}/brokerage", {"periodStart": "2026-09-01",
+                                                            "periodEnd": "2026-09-30"}),
+    ):  # fmt: skip
+        assert _refused(john.post(path, json=body)) == GONE
 
 
 def _bodyless() -> dict:
@@ -257,6 +287,54 @@ def test_a_statements_save_and_keep_refuse_a_period_backwards_or_missing(server,
     held = _held(jane, new_account(jane, name="Card", institution="Credit Union")["id"])
     r = jane.post(f"/ui/api/imports/{held}/statement", json=_body(review))
     assert _refused(r)[0:3] == (404, None, "upload-gone")
+
+
+def test_a_statement_that_doesnt_add_up_is_refused_by_how_much_and_a_line_left_out_isnt_added(
+    server, jane
+):
+    """S1.3.3.3: the lines the account will hold must take the opening balance to the closing
+    one; short of it, the save is refused at the difference's acceptance, saying by how much.
+    A line left out counts for nothing and isn't added, even once the difference is accepted."""
+    a = new_account(jane, institution="UMB Bank")
+    review = _import(jane, a["id"], text_pdf(UMB.splitlines()))["result"]
+    url = f"/ui/api/imports/{review['uploadId']}/statement"
+    body = _body(review)
+    assert body["rows"][-1]["amount"] == "-3079.42", "the check paid"
+    body["rows"][-1]["include"] = False
+    assert _refused(jane.post(url, json=body)) == (
+        422,
+        "acceptDifference",
+        "statement-does-not-add-up",
+        "The transactions are 3,079.42 short of the closing balance. "
+        "Correct them, or accept the difference.",
+    )
+    r = jane.post(url, json={**body, "acceptDifference": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["result"]["added"] == 5
+
+
+def test_a_statement_of_one_day_is_saved(server, jane):
+    """S1.3.3.3: a period is refused only when it ends before it starts; one that starts and
+    ends on the same day is a statement's period."""
+    a = new_account(jane, institution="UMB Bank")
+    lines = [
+        "UMB Bank, n.a.",
+        "Statement Period: 09/30/26 - 09/30/26",
+        "Beginning Balance on 09/30/26 $100.00",
+        "Ending Balance on 09/30/26 $90.00",
+        "Withdrawals and Other Debits",
+        "09/30 POS KROGER #412 10.00",
+    ]
+    review = _import(jane, a["id"], text_pdf(lines))["result"]
+    assert (review["periodStart"], review["periodEnd"]) == ("2026-09-30", "2026-09-30")
+    r = jane.post(f"/ui/api/imports/{review['uploadId']}/statement", json=_body(review))
+    assert r.status_code == 200, r.text
+    result = r.json()["result"]
+    assert (result["added"], result["coveredFrom"], result["coveredTo"]) == (
+        1,
+        "2026-09-30",
+        "2026-09-30",
+    )
 
 
 def test_a_part_that_isnt_one_of_the_statements_is_refused(server, jane):
