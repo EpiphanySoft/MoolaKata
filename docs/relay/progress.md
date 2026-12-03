@@ -915,3 +915,49 @@ Doubts:
    it.": "giftplan" reads as a class name, not words); not in this batch, not pinned.
 3. Holiday-kind fields sent with another kind (and the reverse) are taken and dropped rather
    than refused; pinned as the code's rule (whether the form ever sends them is not checked).
+
+## Batch 49
+
+Files: `web/server/tests/test_gift_plan_save.py` (one new test: an occasion taken away asks in
+its exact words, by its name or "this occasion" for an anniversary with none, and by its gifts'
+count, one ("1 gift is ... it becomes an idea") and two ("2 gifts are ... they become ideas");
+only its own live gifts become ideas (a gift for another occasion, one for the birthday and a
+deleted one for it keep theirs); each occasion is marked deleted by whoever took it away), and
+`web/server/tests/test_gifts.py` (two new tests: a new gift is one Activity entry, kind
+`gift.saved`, actor and owner whoever saved it, shown as "Jane saved a gift", and a receipt kept
+in its first save is linked to the gift (kind, item, `linkedById` theirs) and read back with it;
+a purchase linked when a gift is changed goes under Gifts and is one `gift.purchase-linked`
+entry by whoever linked it, and a later change keeping that purchase is taken with read alone on
+its account and records nothing more).
+
+Counts (39): killed 37, standing 1, queued 1, bug 0, still left 0.
+
+Standing:
+- `moolakata.ui.gifts.x__occasion_delete__mutmut_8`: standing: filter: `Gift.deleted == false()`;
+  the save's session is the caller's, whose GiftAccess leaves out a deleted gift (tried: a
+  deleted gift for the occasion is neither counted in the question nor cleared under the change).
+
+Queued:
+- `moolakata.ui.gifts.x__gift_create__mutmut_25`: equivalent: `_set_people`'s user id is read
+  only to mark a person left out as deleted, and a new gift has no people yet to leave out.
+
+Note: `_gift_update__mutmut_2`, `_29` and `_53` were likely already killed by batches 46 and 47
+(the people and link tests); the batch's new tests also kill `_2` (a change keeping a purchase on
+an account shared to read).
+
+Stand-ins: none. All 39 were tried locally first against a scratch copy, with the same result.
+
+Proof: `donclaudio777/MoolaKata:47118585971` sat queued about 35 minutes and was cancelled at the
+coordinator's word; proved instead on `EpiphanySoft/MoolaKata:47124678913` (success; branch also
+pushed to dongryphon, nothing dispatched there): killed 37, survived 2 (the one standing and the
+one queued).
+
+Doubts:
+1. `gift.saved` is recorded only when a gift is made, never when one is changed, and it is owned
+   by whoever saved it even when the gift goes in another user's plan shared to change (whose
+   owner then doesn't see it). Pinned only for a gift in the caller's own plan; whether a change
+   should be an entry, and who owns one in a shared plan, isn't settled here.
+2. The occasion question pins its words in full ("this occasion" for an unnamed anniversary,
+   rather than "Anniversary" as the plan lists it): they are what a user confirms (S7.7.1).
+3. The two gift tests take about 1.1 s each on this machine (a receipt upload; two users and a
+   share), a little past the brief's second.
