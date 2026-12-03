@@ -1710,3 +1710,66 @@ Doubts:
   real 40-million-pixel image read whole takes about 0.8 s, mostly decoding. The rule it pins is
   the cap's bound, which the size check decides before any decoding.
 - No stand-ins: the parser on plain lines, and the real engine on a blank image.
+
+## Batch 30
+
+Files: `web/server/tests/test_reading.py`, `web/server/tests/test_reading_edges.py`.
+
+Counts (34): killed 25, standing 0, queued 8, bug 1, still left 0.
+
+Killed: `x_find_merchant__mutmut_1`, `_11` (S9.8.2.5.3: the merchant is the first name of the
+top six lines, lines that aren't one passed over; a seventh is too far down); `_5`, `_6`, `_7`
+(a name has three letters or more and at least half its characters: `AB` is not one, `ABC` is,
+`ACME 1234` is not, `ACME 123` is); `_21`, `_27`, `_28` (a line with an amount, or with a phone
+number and no amount, is passed over for the next); `_30`, `_38`, `_42`, `_48`, `_49` (a name
+loses the marks around it and a store number whatever its case, keeps its own letters (`XEROX`),
+is title-cased only when all capitals (`McDonald's` stays), confidence 70);
+`x__words__mutmut_9` (S9.8.2.5.3: a word of two letters is left out, so `Kroger` is `KROGER TX`);
+`x_parse__mutmut_16`, `_19` (a date this year before the account opened is passed over);
+`x_resident__mutmut_6`, `_9` (/proc's VmRSS is in kB of 1024 bytes); `xǁWorkerǁ_start__mutmut_15`,
+`_20`, `_22`, `_11`, `_7`, `_23` (S9.8.4.2: the worker is this Python with `-I`, its module, and
+the data directory or `""`; stdin and stdout piped, stderr thrown away, no environment, file
+descriptors closed); `_29` (a worker has 120 seconds to say it's ready, the 120th included).
+
+Queued:
+
+- `moolakata.receipts.parser.x_find_merchant__mutmut_19`: equivalent: the address pattern in
+  capitals is searched with `re.I`, so it matches the same.
+- `moolakata.receipts.parser.x_find_merchant__mutmut_40`: equivalent: as `_19`, `STORE` under
+  `re.I`.
+- `moolakata.receipts.reading.xǁWorkerǁ__init____mutmut_3`: equivalent: `state` is read only for
+  its truth (`parsing.py`) until `_start` sets it, and `""` and `None` are both false.
+- `moolakata.receipts.reading.xǁWorkerǁ__init____mutmut_4`: equivalent: `user` is compared with
+  a user's id, which is never `""`, so `""` and `None` both differ from every one.
+- `moolakata.receipts.reading.xǁWorkerǁ__init____mutmut_5`: equivalent: `_start` sets `_buf` to
+  `b""` before anything reads it, so `__init__`'s value is never read.
+- `moolakata.receipts.reading.xǁWorkerǁ__init____mutmut_6`: equivalent: as `_5`, `b"XXXX"`.
+- `moolakata.receipts.reading.xǁWorkerǁ_start__mutmut_13`: equivalent: `close_fds=True` is
+  Popen's default, so leaving it out closes them too (the test allows either).
+- `moolakata.receipts.reading.xǁWorkerǁ_start__mutmut_39`: equivalent: unread text: `call`
+  catches the `OSError` and answers "the reader couldn't start"; its message reaches no one.
+
+Bug:
+
+- `moolakata.receipts.parser.x__words__mutmut_7`: bug: `_words` lower-cases, so a word with ß
+  (`Straße`) isn't the same word as itself printed in capitals (`STRASSE`), against "the same
+  words whatever the case" (S9.8.2.5.3); `casefold()` would match them. Test:
+  `test_reading.py::test_a_word_is_the_same_word_in_capitals_whatever_its_letters` (xfail,
+  strict); the change to `upper()` passes it, so the proof shows it killed.
+
+Proof: EpiphanySoft/MoolaKata:47086068410, run success: killed 26 (the 25 killed and the bug's
+`_words__mutmut_7`), survived 8 (the 8 queued). Its `reading.py` job (15 changes) took 57 minutes
+on the shared runners, the parser's (19) 6. Local tries first, on a scratch copy of the package
+(PYTHONPATH, `web/VERSION`, `docs` and `web/ui` linked; the unchanged copy passed first and was
+the one imported), deleted after: the same outcomes.
+
+Doubts:
+
+- The command line and Popen's arguments are checked on a stand-in for `subprocess.Popen` (the
+  file's existing `started` fixture, an outside boundary), and the 120-second wait on a stand-in
+  clock (`reading.time`); `resident`'s kB on a stand-in `/proc` file (`reading.open`, as the
+  existing test there does). No other stand-ins: the parser on plain lines.
+- Found beyond the batch, no survivor: the phone pattern `\d{3}[-. )]\d{3}[-. ]\d{4}` doesn't
+  match `(510) 555-0142` (the `)` and the space are two characters), so a line like
+  `Reservations call (510) 555-0142`, half letters or more and before the name, would be read
+  as the merchant. Noted for the owner; no test written.
