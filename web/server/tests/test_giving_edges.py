@@ -12,7 +12,7 @@ from test_accounts import add, new_account
 from test_giving import T0, _cat, org
 
 from moolakata import clock, giving
-from moolakata.store.entities.giving import Organisation
+from moolakata.store.entities.giving import Donation, GivingPlan, Organisation
 
 
 @pytest.fixture
@@ -553,3 +553,124 @@ def test_a_yearly_pledge_falls_due_each_december_1():
     years = [dt.date(2024, 1, 1), dt.date(2025, 1, 1), dt.date(2026, 1, 1)]
     assert giving.pledge_unmet(library, [], dt.date(2026, 11, 30)) == years[:2]
     assert giving.pledge_unmet(library, [], dt.date(2026, 12, 1)) == years
+
+
+# ---- The year's figures (S7.9.4, S7.9.6, S8.9) ----
+
+
+def test_the_plan_shown_carries_its_target_and_income_as_saved(jane):
+    """S7.9.2: the plan on the Giving screen is the one saved: an amount's target and the
+    income typed."""
+    saved(giving_plan(jane, 2026, targetKind="amount", amount="5000", incomeBasis="gross",
+                      income="120000"))  # fmt: skip
+    p = jane.get("/ui/api/giving").json()["plan"]
+    assert (p["targetKind"], p["amount"], p["incomeBasis"], p["income"]) == (
+        "amount",
+        "5000.00",
+        "gross",
+        "120000.00",
+    )
+
+
+def test_a_years_shares_come_largest_first(jane):
+    """S7.9.6: what was given to each organisation is listed from the most to the least."""
+    for name, amount in (("Alpha", "50"), ("Zed", "300"), ("Mid", "100")):
+        made(make(jane, "Dnatn", date="2026-03-01", kind="cash",
+                  organisationId=org(jane, name)["id"], amount=amount))  # fmt: skip
+    shares = jane.get("/ui/api/giving").json()["byOrganisation"]
+    assert [(x["label"], x["amount"]) for x in shares] == [
+        ("Zed", "300.00"),
+        ("Mid", "100.00"),
+        ("Alpha", "50.00"),
+    ]
+
+
+def test_a_donor_advised_fund_is_its_owners_worth_its_cash_and_shares_with_its_grants(server, jane):
+    """S7.9.4: each of the giver's live donor-advised funds, worth its cash and the shares it
+    holds at their price, with what went into it and was granted from it that year; a fund
+    shared from someone else is theirs, not counted."""
+    john, _ = _john(server)
+    uid = _uid(jane)
+    fund = new_account(jane, name="Giving fund", type="daf")
+    new_account(jane, name="Idle fund", type="daf")
+    gone = new_account(jane, name="Closed fund", type="daf")
+    saved(remove(jane, "Acct", jane.get(f"/ui/api/accounts/{gone['id']}").json()))
+    his = new_account(john, name="His fund", type="daf")
+    assert share(john, "account", his["id"], users={uid: "read"}).status_code == 200
+    bank = new_account(jane, name="Checking")
+    add(jane, bank["id"], "20000.00", "2026-01-02")
+    brk, lot = _brokerage(jane)
+    saved(create(jane, "TyPrc", instrumentId=lot["instrumentId"], date="2026-09-30",
+                 close="331.50"))  # fmt: skip
+    library = org(jane, "Library Foundation")
+    made(make(jane, "Dnatn", date="2026-03-01", kind="daf-contribution", dafAccountId=fund["id"],
+              fromAccountId=bank["id"], amount="1000"))  # fmt: skip
+    made(make(jane, "Dnatn", date="2026-10-01", kind="daf-contribution", dafAccountId=fund["id"],
+              fromAccountId=brk["id"], lotId=lot["lotId"], quantity="4",
+              amount="1320"))  # fmt: skip
+    grant = made(make(jane, "Dnatn", date="2026-06-01", kind="daf-grant",
+                      dafAccountId=fund["id"], organisationId=library["id"], amount="300",
+                      granted=True))  # fmt: skip
+    with server.db.read(user=uid) as s:
+        got = giving.funds(s, [uid], 2026, giving.donations(s, [uid], 2026))
+        rows = {
+            f.account.name: (f.balance, f.contributed, f.granted, [g.id for g in f.grants])
+            for f in got
+        }
+        kinds = {type(x) for f in got for x in (f.contributed, f.granted)}
+    # $700 of cash (1,000 in, 300 granted) and 4 shares at $331.50.
+    assert rows == {
+        "Giving fund": (Decimal("2026.00"), 2320, 300, [grant["id"]]),
+        "Idle fund": (0, 0, 0, []),
+    }
+    assert kinds == {Decimal}
+
+
+def test_a_leap_years_pace_runs_over_its_366_days():
+    """S7.9.6: the even pace is the target's share of the year's days gone, a leap year's
+    366, to the dollar."""
+    assert giving.pace(Decimal(366), dt.date(2024, 12, 31), 2024) == 366
+    assert giving.pace(Decimal(366), dt.date(2024, 2, 29), 2024) == 60
+    paced = giving.pace(Decimal(365), dt.date(2025, 12, 31), 2025)
+    assert paced == 365 and type(paced) is Decimal
+
+
+def _given(day: dt.date, kind: str, amount: str) -> giving.Gift:
+    return giving.Gift(None, day, kind, Decimal(amount), None, "Food Bank", None, False)
+
+
+def test_the_years_giving_by_month_is_a_running_total_counted_as_the_plan_counts():
+    """S7.9.4, S7.9.6: twelve months, January to December, each what was given by its end;
+    a plan counting a donor-advised fund when it grants counts its grants, not what went in."""
+    plan = GivingPlan(id="GvPln_jane", ownerId="Usr_jane", year=2026, dafCounted="granted")
+    gifts = [
+        _given(dt.date(2026, 1, 5), "cash", "100"),
+        _given(dt.date(2026, 1, 20), "cash", "20"),
+        _given(dt.date(2026, 3, 1), "daf-contribution", "1000"),
+        _given(dt.date(2026, 3, 2), "daf-grant", "5"),
+        _given(dt.date(2026, 12, 31), "cash", "7"),
+    ]
+    assert giving.by_month(plan, gifts, 2026) == [120, 120] + [125] * 9 + [132]
+
+
+def _goods(amount: str, what: str = "A sofa", deductible: bool = True) -> giving.Gift:
+    shop = Organisation(id="Orgzn_shop", ownerId="Usr_jane", name="Goodwill",
+                        deductible=deductible)  # fmt: skip
+    d = Donation(id="Dnatn_x", ownerId="Usr_jane", date=dt.date(2026, 5, 1), kind="goods",
+                 amount=Decimal(amount), description=what)  # fmt: skip
+    return giving.Gift(d.id, d.date, "goods", d.amount, shop, shop.name, None, False, d)
+
+
+def test_form_8283_is_for_deductible_goods_over_500_and_an_appraisal_for_an_item_over_5000():
+    """S8.9: Form 8283 goes with the return once the year's deductible goods come to over
+    $500 (cash and goods given where it isn't deductible don't count); an appraisal for each
+    item over $5,000."""
+    cash = giving.Gift(None, dt.date(2026, 5, 1), "cash", Decimal(600), None, "Parish", None,
+                       False)  # fmt: skip
+    gifts = [_goods("200"), _goods("300"), cash, _goods("6000", "A piano", deductible=False)]
+    assert giving.tax_notes(gifts) == []
+    notes = giving.tax_notes([_goods("5000"), _goods("5000.01", "A painting")])
+    assert [n.plain() for n in notes] == [
+        "Goods given this year come to over $500: Form 8283 goes with the return.",
+        "A painting to Goodwill is over $5,000: it needs a qualified appraisal.",
+    ]
