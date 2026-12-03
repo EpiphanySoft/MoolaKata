@@ -51,3 +51,29 @@ Doubts:
   shows it, for the owner to weigh.
 - The existing `test_a_writer_changes_and_deletes_the_plans_entries_a_reader_cant` accepts 403 or
   404 for a reader's change; the new test pins 403 `share-read-only` for a donation.
+
+## Batch 41
+
+Files: `web/server/tests/test_giving_ui_edges.py` (its docstring, and five tests):
+`test_a_change_naming_the_plan_shown_moves_nothing_and_is_not_refused` (a writer's change sent
+with `planId`), `test_a_donations_notes_change_after_the_fact_and_blank_ones_are_none`,
+`test_only_a_grant_from_a_fund_is_paid_or_not` (a cash gift's tick stays none; a grant's change
+leaving it unsaid keeps it), `test_a_donation_to_an_organisation_since_deleted_still_changes_after_the_fact`,
+`test_a_contribution_into_a_fund_is_given_to_no_organisation` (a change naming one leaves none).
+The refusal's code and words (`_19` to `_29`) and the notes (`_37`, `_38`) were already caught
+by batch 40's `test_a_donation_sent_back_with_its_amount_unchanged_is_not_refused`. Nothing
+stubbed; every record made through the API.
+
+Counts (16): killed 16, standing 0, queued 0, bug 0, still left 0.
+
+Tried each change before the proof on a copy of `src/` in the scratchpad (the unchanged copy
+passing first): 16 killed. Copy deleted.
+
+Proof: `donclaudio777/MoolaKata:47080887201`: killed 16. About 51 minutes.
+
+Doubts:
+
+- A DAF contribution's organisation: `_record` stores one if a create sends it (the dialog hides
+  the field for that kind, so it sends none), while `_donation_update` ignores one sent with a
+  change. The new test pins the change's side (none); the create's side is for the owner to
+  weigh (refuse it, or drop it as the change does).
