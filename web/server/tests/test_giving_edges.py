@@ -522,16 +522,28 @@ def test_this_periods_pledge_is_short_what_was_given_from_its_first_day():
     assert short == 0 and type(short) is Decimal
 
 
+class _Today(dt.date):
+    """A day that ends a count of a pledge's periods asked about it more often than one could
+    have: a count that never ends then fails at once, rather than growing until the mutation
+    run stops it for its memory and counts it not run (docs/mutation-testing.md)."""
+
+    def __ge__(self, other):
+        # `p <= today` asks this first, `today` being a subclass of `p`'s date.
+        self.__dict__["asked"] = self.__dict__.get("asked", 0) + 1
+        assert self.__dict__["asked"] <= 1000, "a pledge's periods counted without end"
+        return super().__ge__(other)
+
+
 def test_a_monthly_pledge_falls_due_each_25th_across_the_new_year_oldest_paid_first():
     """S7.9.5: a monthly pledge set in November is due from each month's 25th, December's and
     then January's; what was given from its first day on pays the oldest first."""
     food = _pledge("month", dt.date(2025, 11, 1))
     months = [dt.date(2025, 11, 1), dt.date(2025, 12, 1), dt.date(2026, 1, 1), dt.date(2026, 2, 1)]
-    assert giving.pledge_unmet(food, [], dt.date(2026, 2, 24)) == months[:3]
-    assert giving.pledge_unmet(food, [], dt.date(2026, 2, 25)) == months
+    assert giving.pledge_unmet(food, [], _Today(2026, 2, 24)) == months[:3]
+    assert giving.pledge_unmet(food, [], _Today(2026, 2, 25)) == months
     # $250 given on the day it was set pays November and December, and not a part of January.
     paid = [_gave(food, dt.date(2025, 11, 1), "250")]
-    assert giving.pledge_unmet(food, paid, dt.date(2026, 2, 25)) == months[2:]
+    assert giving.pledge_unmet(food, paid, _Today(2026, 2, 25)) == months[2:]
 
 
 def test_a_yearly_pledge_falls_due_each_december_1():
