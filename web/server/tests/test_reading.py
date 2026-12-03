@@ -229,6 +229,32 @@ def test_the_engine_switches_onnxruntime_telemetry_off(monkeypatch):
     assert calls == [True]
 
 
+def test_the_engine_loads_the_checked_models_from_their_paths_on_2_threads(monkeypatch):
+    """S9.8.3, S9.8.4.2: RapidOCR is given the local path of each model checked against its
+    SHA-256, so it never looks for one of its own, and ONNX Runtime 2 threads."""
+    monkeypatch.setattr(ocr, "_engine", None)
+    cfg = ocr.engine().cfg
+    paths = ocr.check_models()
+    assert {k: cfg[k.capitalize()]["model_path"] for k in paths} == {
+        k: str(p) for k, p in paths.items()
+    }
+    assert cfg.EngineConfig.onnxruntime.intra_op_num_threads == 2
+
+
+def test_an_image_is_read_grey_its_long_side_drawn_down_to_2000_never_up():
+    """S9.8.2: greyscale, and a long side past 2,000 pixels drawn down to it with Lanczos, the
+    other side in proportion; a smaller image is read at its own size."""
+    wide = Image.new("RGB", (4000, 1000), (200, 30, 30))
+    for x in range(0, 4000, 6):  # stripes, which each way of resampling draws differently
+        wide.paste((20, 20, 20), (x, 0, x + 3, 1000))
+    got = ocr._prepare(wide)
+    assert (got.mode, got.size) == ("L", (2000, 500))
+    want = wide.convert("L").resize((2000, 500), Image.Resampling.LANCZOS)
+    assert got.tobytes() == want.tobytes()
+    for size in ((2000, 1200), (1000, 1500)):
+        assert ocr._prepare(Image.new("RGB", size, (200, 30, 30))).size == size
+
+
 def _png(img: Image.Image) -> bytes:
     out = io.BytesIO()
     img.save(out, "PNG")

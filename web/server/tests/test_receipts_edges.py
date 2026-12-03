@@ -227,6 +227,9 @@ def test_a_link_to_what_the_reader_cant_see_is_not_found_to_them(server, jane):
         ("Blue Bottle", "of a", 0.0),
         ("Blue Bottle Coffee", "BLUE BOTTLE", 1.0),
         ("Blue Bottle Coffee", "Bottle Shop", 1 / 2),
+        # A word of two letters is passed over on either side, one of three counts.
+        ("Mr Pho", "Pho Noodle House", 1.0),
+        ("Pho Noodle House", "Mr Pho", 1.0),
     ],
 )
 def test_how_alike_two_payees_are_counts_the_shorters_words(a, b, alike):
@@ -728,9 +731,30 @@ def test_a_receipt_taken_off_a_gift_is_that_receipts_link_to_that_gift_alone(ser
         }
 
 
+def in_both_row_orders(server, read):
+    """`read()` twice: with SQLite's rows turned round where a query asks no order
+    (`reverse_unordered_selects`), then as it gives them, so a result that leans on an order
+    the store never promises differs in one of the two; the second leaves the connection as
+    it was."""
+    from sqlalchemy import event
+
+    out = []
+    for reverse in ("ON", "OFF"):
+
+        def order(conn, reverse=reverse):
+            conn.exec_driver_sql(f"PRAGMA reverse_unordered_selects = {reverse}")
+
+        event.listen(server.db.engine, "begin", order)
+        try:
+            out.append(read())
+        finally:
+            event.remove(server.db.engine, "begin", order)
+    return out
+
+
 def test_a_gifts_documents_are_listed_in_the_order_they_were_uploaded(server, jane):
-    """Oldest upload first, whatever order they were kept with the gift in and the rows were
-    written in."""
+    """Oldest upload first, whatever order they were kept with the gift in, the rows were
+    written in, or the store gives them in."""
     import datetime as dt
 
     from test_gifts import gift, person
@@ -743,5 +767,91 @@ def test_a_gifts_documents_are_listed_in_the_order_they_were_uploaded(server, ja
     with server.db.tx(unscoped="test") as s:
         for rid, minutes in ((c, 0), (a, 1), (b, 2)):
             s.get(Receipt, rid).createdAt = day + dt.timedelta(minutes=minutes)
-    [g] = [x for x in jane.get("/ui/api/gifts").json()["items"] if x["id"] == g["id"]]
-    assert [d["id"] for d in g["documents"]] == [c, a, b]
+
+    def documents():
+        [x] = [x for x in jane.get("/ui/api/gifts").json()["items"] if x["id"] == g["id"]]
+        return [d["id"] for d in x["documents"]]
+
+    # Whatever order the store gives three rows in, turned round it is another, so c, a, b
+    # in both reads is the upload order and not the store's.
+    assert in_both_row_orders(server, documents) == [[c, a, b], [c, a, b]]
+
+
+def suggested(server, c, receipt_id: str) -> list[str]:
+    """The transactions a receipt's dialog offers (S9.8.2.6), best first, the same whichever
+    order the store gives its rows in."""
+    first, again = in_both_row_orders(
+        server,
+        lambda: [
+            m["transactionId"] for m in c.get(f"/ui/api/receipts/{receipt_id}").json()["matches"]
+        ],
+    )
+    assert first == again, "an order the store doesn't promise decided it"
+    return first
+
+
+def receipt(c, n: int, day: str, payee: str = "Blue Bottle Coffee", amount: str = "40.00") -> str:
+    rid = upload(c, png((n, 90, 90))).json()["id"]
+    saved(edit(c, "Rcpt", f"/ui/api/receipts/{rid}", date=day, amount=amount, payee=payee))
+    return rid
+
+
+def test_a_receipt_suggests_its_amount_within_5_days_either_side_or_up_to_a_quarter_more(
+    server, jane
+):
+    """S9.8.2.6: transactions of its amount from 5 days before its date to 5 after, those days
+    taken, and one up to 25% larger for a tip, 25% itself taken; never one it is attached to,
+    nor one in an account the user only reads."""
+    acct = new_account(jane)["id"]
+
+    def txn(day, amount="-40.00", payee="Kroger"):
+        return add(jane, acct, amount, day, payee=payee)["id"]
+
+    rid = receipt(jane, 1, "2026-06-10")
+    txn("2026-06-04")
+    before = txn("2026-06-05")
+    after = txn("2026-06-15", payee="Blue Market")
+    txn("2026-06-16")
+    assert suggested(server, jane, rid) == [after, before]
+    # A tip of exactly a quarter, between a cent too little and a cent too much; one already
+    # attached; and Jane's read share of John's account, of the same amount and day.
+    rid = receipt(jane, 2, "2026-07-10", payee="Corner Market")
+    tip = txn("2026-07-10", "-50.00")
+    txn("2026-07-10", "-50.01")
+    txn("2026-07-10", "-39.99")
+    saved(attach(jane, rid, txn("2026-07-10")))
+    make_user(server, "john", sex="male")
+    john = sign_in(server, "john")
+    his = new_account(john, name="John's")["id"]
+    add(john, his, "-40.00", "2026-07-10", payee="Corner Market")
+    users = {
+        u["displayName"]: u["id"] for u in john.get(f"/ui/api/shares/account/{his}").json()["users"]
+    }
+    assert share(john, "account", his, users={users["Jane"]: "read"}).status_code == 200
+    assert jane.get("/ui/api/transactions", params={"account": his}).json()["items"], (
+        "Jane reads it"
+    )
+    assert suggested(server, jane, rid) == [tip]
+
+
+def test_a_receipts_suggestions_rank_by_days_apart_less_how_alike_the_payees_a_tip_counting_two(
+    server, jane
+):
+    """S9.8.2.6: the best three, by days apart, a tipped amount counting as two days more,
+    less how alike the payees are (0 to 1)."""
+    acct = new_account(jane)["id"]
+
+    def txn(day, amount="-40.00", payee="Kroger"):
+        return add(jane, acct, amount, day, payee=payee)["id"]
+
+    rid = receipt(jane, 1, "2026-08-10")
+    same = txn("2026-08-10", payee="Blue Bottle Coffee")  # -1
+    other = txn("2026-08-10")  # 0
+    tipped = txn("2026-08-10", "-45.00")  # 2
+    txn("2026-08-13")  # 3: a fourth, not offered
+    assert suggested(server, jane, rid) == [same, other, tipped]
+    rid = receipt(jane, 2, "2026-09-10")
+    near = txn("2026-09-12", payee="Blue Market")  # 2 - 1/2
+    tipped = txn("2026-09-10", "-45.00")  # 2
+    far = txn("2026-09-13", payee="Blue Market")  # 3 - 1/2
+    assert suggested(server, jane, rid) == [near, tipped, far]
