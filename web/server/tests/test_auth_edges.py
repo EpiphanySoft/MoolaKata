@@ -1142,3 +1142,129 @@ def test_a_partner_their_user_cant_read_is_not_named(server):
         assert profile._partner(s, jane.id, jane.personId) == profile.Partner(
             personId=max_.id, name="Max", birthYear=1975
         )
+
+
+# ---------- Profile's own fields saved, called directly (S12.2.16) ----------
+
+PNG = "data:image/png;base64,"
+
+
+def _profile_change(server, user_id: str, sent, **values) -> list[tuple]:
+    """`profile.change` as the user's own save calls it: the fields `sent`, the body their
+    profile as it is with `values` in it. The activity rows it wrote, every field the log
+    reads."""
+    from types import SimpleNamespace
+
+    from moolakata.ui import profile
+
+    with server.db.tx(unscoped="test") as s:
+        u = s.get(User, user_id)
+        body = SimpleNamespace(**{**profile.current(s, u), **values})
+        before = set(s.scalars(select(Activity.id)))
+        profile.change(s, u, body, set(sent))
+        s.flush()
+        return [
+            (a.kind, a.actorId, a.subjectKind, a.subjectId, a.ownerId, a.forAdmins, a.detail)
+            for a in s.scalars(select(Activity))
+            if a.id not in before
+        ]
+
+
+def _profile(server, user_id: str) -> dict:
+    from moolakata.ui import profile
+
+    with server.db.read(unscoped="test") as s:
+        return profile.current(s, s.get(User, user_id))
+
+
+EVERY = {"displayName": "Vicky", "avatar": PNG + "iVBORw0KGgo=", "sex": "male",
+         "birthMonth": 4, "birthDay": 12, "birthYear": 1980, "alertEmails": "none",
+         "bitcoinUnit": "sats"}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("sent", "values", "fields"),
+    [
+        (EVERY, EVERY,
+         ["displayName", "avatar", "sex", "birthday", "alertEmails", "bitcoinUnit"]),
+        ({"sex"}, {"sex": "male", "birthMonth": 4, "birthDay": 12}, ["sex"]),
+        ({"birthDay"}, {"birthMonth": 4, "birthDay": 12}, ["birthday"]),  # the day alone
+        (set(), EVERY, []),
+    ],
+)  # fmt: skip
+def test_a_profile_change_is_logged_once_as_the_users_own_naming_the_fields_sent(
+    server, sent, values, fields
+):
+    """S12.2.16: each field sent is checked and kept, and the save is logged once, as the
+    user's doing about themselves, naming the fields in the profile's order (the birthday as
+    one); a field not sent is left as it is, and nothing sent logs nothing."""
+    vic = make_user(server, "vic")
+    _profile_change(server, vic.id, {"birthMonth", "birthDay"}, birthMonth=4, birthDay=11)
+    was = _profile(server, vic.id)
+    rows = _profile_change(server, vic.id, sent, **values)
+    detail = json.dumps({"fields": fields})
+    assert rows == ([("profile.updated", vic.id, "user", vic.id, vic.id, False, detail)]
+                    if fields else [])  # fmt: skip
+    kept = {k: values[k] for k in sent}
+    assert _profile(server, vic.id) == {**was, **kept}
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"displayName": "x" * 80},
+        {"avatar": PNG + "A" * (settings.AVATAR_MAX - len(PNG))},
+        {"birthMonth": 1, "birthDay": 1},
+        {"birthMonth": 12, "birthDay": 31},
+        {"birthYear": 1900},
+        {"birthYear": 2100},
+        {"alertEmails": "each"},
+        {"alertEmails": "daily"},
+        {"bitcoinUnit": "btc"},
+    ],
+)
+def test_a_profile_takes_each_value_on_its_bounds(server, values):
+    """S12.2.16: a name of up to 80 characters, an avatar of up to its size, any day of the
+    year, a birth year from 1900 to 2100, and each choice offered, all taken."""
+    vic = make_user(server, "vic")
+    _profile_change(server, vic.id, values, **values)
+    got = _profile(server, vic.id)
+    assert {k: got[k] for k in values} == values
+
+
+@pytest.mark.parametrize(
+    ("values", "field", "code", "message"),
+    [
+        ({"displayName": "Vic\tB"}, "displayName", "name-invalid",
+         "Enter a name on one line, without tabs or control characters."),
+        ({"birthMonth": 1, "birthDay": 32}, "birthDay", "day-invalid", "A day of the year."),
+        ({"birthYear": 1899}, "birthYear", "year-invalid", "Enter a year such as 1979."),
+        ({"birthYear": 2101}, "birthYear", "year-invalid", "Enter a year such as 1979."),
+        ({"activeBudgetId": None}, "activeBudgetId", "budget-required",
+         "Choose a budget to follow."),
+    ],
+)  # fmt: skip
+def test_a_profile_refuses_a_value_past_its_bounds_at_its_field_with_the_words_shown(
+    server, values, field, code, message
+):
+    """S12.2.16, R3.11: a name on more than one line, a day past the 31st, a year outside
+    1900 to 2100 and no budget to follow are each refused at their field."""
+    from moolakata.errors import FieldError
+
+    vic = make_user(server, "vic")
+    with pytest.raises(Problem) as e:
+        _profile_change(server, vic.id, values, **values)
+    assert e.value.errors == [FieldError(field, code, message)]
+
+
+def test_a_budget_followed_is_logged_as_the_users_doing_about_that_budget(server):
+    """S7.12.1: the budget a user follows is theirs to choose, and the choice is logged
+    about that budget, as their doing; it is no field of the profile's log."""
+    vic = make_user(server, "vic")
+    c = sign_in(server, "vic")
+    b = make(c, "Bdgt", name="Household")
+    assert b.status_code == 200, b.text
+    bid = b.json()["id"]
+    rows = _profile_change(server, vic.id, {"activeBudgetId"}, activeBudgetId=bid)
+    assert rows == [("budget.activated", vic.id, "budget", bid, vic.id, False, "{}")]
+    assert _profile(server, vic.id)["activeBudgetId"] == bid
