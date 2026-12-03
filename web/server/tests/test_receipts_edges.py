@@ -591,3 +591,82 @@ def test_a_links_account_is_the_live_one_its_live_transaction_is_in(server, jane
     assert account_of(gone["id"]) is None
     assert account_of(held["id"]) is None
     assert account_of("Txn_00000000000000000000000000") is None
+
+
+def test_a_link_is_made_once_by_who_attaches_it_and_taken_away_by_who_changes_its_target(
+    server, jane
+):
+    """S9.3, S9.6: attached twice, the second is refused at the field; a reader of what a link
+    names can't take it away; the link names who made it and, taken away, who took it."""
+    acct = new_account(jane)
+    t = add(jane, acct["id"], "-42.18", "2026-10-02")
+    rid = upload(jane, png((6, 5, 1))).json()["id"]
+    link = saved(attach(jane, rid, t["id"]))
+    words = "The receipt is attached to that already."
+    refused(attach(jane, rid, t["id"]), "itemId", "already-attached", words, 409)
+    john = john_reads(server, jane, acct["id"])
+    words = "Only who can change it can take its receipt away."
+    refused(remove(john, "RcLnk", link), None, "read-only", words, 403)
+    assert detach(jane, rid, t["id"]).status_code == 200
+    me = user_id(server, "jane")
+    with server.db.read(unscoped="test") as s:
+        ln = s.get(ReceiptLink, link["id"])
+        assert (ln.linkedById, ln.deleted, ln.deletedById) == (me, True, me)
+
+
+def test_a_document_taken_off_an_item_is_that_receipts_link_to_that_item_alone(server, jane):
+    """S1.10.1: a receipt taken off one item stays on another, and another receipt stays on the
+    first; each link names who attached it and, taken off, who took it."""
+    from test_assets import item
+
+    coll = new_account(jane, name="Collectables", type="collectables")
+    watch, ring = (item(jane, coll["id"], name=n)["id"] for n in ("Watch", "Ring"))
+    a, b = (upload(jane, png(c)).json()["id"] for c in ((7, 1, 1), (7, 2, 2)))
+
+    def documents(item_id, add_, remove_):
+        path = f"/ui/api/items/{item_id}"
+        saved(edit(jane, "Item", path, receiptIds={"add": add_, "remove": remove_}))
+
+    documents(watch, [a, b], [])
+    documents(ring, [a, b], [])
+    # Taken off in both orders, so a link found by fewer than all three keys is the wrong one
+    # in one of them, whichever the database lists first.
+    documents(ring, [], [a])
+    documents(watch, [], [b])
+    me = user_id(server, "jane")
+    with server.db.read(unscoped="test") as s:
+        rows = s.query(ReceiptLink).filter(ReceiptLink.receiptId.in_([a, b])).all()
+        assert {(x.receiptId, x.itemId): (x.kind, x.linkedById, x.deletedById) for x in rows} == {
+            (a, watch): ("item", me, None),
+            (a, ring): ("item", me, me),
+            (b, watch): ("item", me, me),
+            (b, ring): ("item", me, None),
+        }
+
+
+def test_a_receipt_is_kept_on_an_account_or_its_item_only_by_who_changes_the_account(server, jane):
+    """S9.6: John reads Jane's collectables account; none of his receipts is kept on it as a
+    statement, nor put on or taken off its item, refused as the account's."""
+    from test_assets import item
+
+    from moolakata.store.entities.assets import Item
+
+    coll = new_account(jane, name="Collectables", type="collectables")
+    watch = item(jane, coll["id"], name="Watch")
+    john = john_reads(server, jane, coll["id"])
+    rid = upload(john, png((7, 3, 3))).json()["id"]
+    who = user_id(server, "john")
+    with server.db.tx(user=who) as s:
+        r, it = s.get(Receipt, rid), s.get(Item, watch["id"])
+        for keep in (
+            lambda: receipts.attach_account(s, who, r, coll["id"]),
+            lambda: receipts.attach_item(s, who, r, it),
+            lambda: receipts.detach_item(s, who, r, it),
+        ):
+            with pytest.raises(Problem) as e:
+                keep()
+            assert (e.value.status, e.value.code, e.value.detail) == (
+                403,
+                "share-read-only",
+                "You can read this account but not change it.",
+            )
