@@ -1189,3 +1189,73 @@ Doubts:
   linked; under `ulimit -v`), deleted after: 19 killed, the 20 queued survived. pdfium's own
   limit (a 23,000-pixel square bitmap made, 23,200 refused, with memory to spare) is why `_25`
   and `_30` fail in CI the same as here.
+
+## Batch 23
+
+Files: `web/server/tests/test_receipts_edges.py`.
+
+Counts (35): killed 28 (proof pending), standing 2, queued 5, bug 0, still left 0.
+
+Killed: `x__media__mutmut_6`, `_7`, `_15`, `_16` (S9.1, S9.4: a file of no receipt's type is
+refused at `file`, `type-not-allowed`, 415, naming the file: "receipt.pdf: only PDF, JPEG, PNG,
+WebP and HEIC files can be receipts."); `x_record__mutmut_56`, `_57`, `_58` (S9.2: the name is
+the file's own without its folders, cut at 200; an upload named `/` is "receipt");
+`x_record__mutmut_9`, `_74` (recorded in an unscoped session, as the connector's keep does: the
+owner's live receipt of the file is given back with `existing` True; once deleted, the file again
+is a new receipt with `existing` False, a bool); `x_record__mutmut_24`, `_28` (S9.7, S14.6: a
+recorded file is held from the sweep past the block that wrote it until its row commits; after,
+the sweep takes it unless a row names it); `x_whole__mutmut_2` (a file of three 64 KiB chunks is
+given back whole); `x_on_tax_documents__mutmut_5` (S9.3: a receipt is on only the tax documents
+naming it: its neighbour lists none and is deleted, it is refused `receipt-linked` with the
+words); `x_kept_with__mutmut_10`–`_19`, `_26`, `_30`, `_31`, `_32`, `_40` (S9.3: the receipt's
+dialog test now counts `kept_with` too: 9 with a live link of every kind, an expense added to
+the kinds it had; 1 once the records are deleted; 0 once the last one's account is).
+
+Standing:
+
+- `moolakata.receipts.x_links__mutmut_6`: standing: filter: `ReceiptLink.deleted == false()`;
+  ReceiptLinkAccess reads only live links, and both callers (`delete`, the dialog's `_links`)
+  run in the user's session.
+- `moolakata.receipts.x_on_tax_documents__mutmut_6`: standing: filter:
+  `TaxDocument.deleted == false()`; TaxDocumentAccess reads only live documents, same callers.
+
+Queued:
+
+- `moolakata.receipts.x__media__mutmut_3`: equivalent: `sniff` reads at most the first 12 bytes,
+  so the head cut at 17 in place of 16 gives the same type.
+- `moolakata.receipts.x_read_file__mutmut_16`: equivalent: unread text: the `FileError`'s words
+  reach no user: the file route logs them with an error id and answers "The receipt's file
+  can't be read."; the reader keeps only the error's type name; a link's sealed copy
+  (`links/serve.py`) passes it up uncaught. The existing test's `match=` finds them inside the
+  changed text.
+- `moolakata.receipts.x_kept_with__mutmut_25`: remove: `rl.c.kind == kind` restates the
+  itemId's table: ids carry their table's prefix and a link whose itemId isn't its kind's table
+  is refused at the field, so the `exists` on the right table alone tells; no count can differ.
+- `moolakata.receipts.x_kept_with__mutmut_55`: equivalent: unread text: the `unscoped=` reason.
+- `moolakata.receipts.x_kept_with__mutmut_56`: equivalent: unread text, as `_55`.
+
+Proof: proof pending (EpiphanySoft/MoolaKata:47000506756, `mutate receipts.n-1 (35 changes)`):
+every other job had finished; the one mutate job, holding all 35 changes, was still running at
+7:50 PM (started 6:56 PM; the run itself at 6:06 PM), so no outcome is read yet. Local tries
+expect killed 28, survived 7 (the 2 standing and the 5 queued). The run was left running, not
+cancelled.
+
+Doubts:
+
+- `record_24`/`_28`: through its three callers record's hold can't matter: each opens its
+  transaction inside `prepared`, whose own hold outlasts the commit. Killed by a direct test of
+  the rule `prepared`'s docstring states (the transaction outliving the block); a `remove:`
+  candidate for the owner if the callers' nesting is to be the rule instead.
+- `record_9`: through the upload route the user's session already hides a deleted receipt; the
+  connector's keep (`connector/files.py`) records in an unscoped session, where the filter is
+  what stands, so the test records unscoped, as it does.
+- `record_74`: `None` in place of `False` reads the same to every caller (`if not existing`);
+  pinned as `is False` since `Stored.existing` is a bool.
+- `_57`/`_58`: the route passes `file.filename or "receipt"`, so only a name whose last part is
+  empty (`/`) reaches the `or "receipt"`; the test uploads one named `/`.
+- No stand-ins: real uploads through the routes; tax documents, an expense and links made in
+  the database, as the existing dialog test does. Local tries used a scratch copy of the package
+  (PYTHONPATH, with `web/VERSION`, `docs` and `web/ui` linked), deleted after: 28 killed, the 7
+  settled otherwise survived.
+- Proof on EpiphanySoft/MoolaKata, as the coordinator asked; the branch is pushed to
+  dongryphon too.
