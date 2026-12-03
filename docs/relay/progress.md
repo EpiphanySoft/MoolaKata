@@ -275,3 +275,54 @@ Doubts:
   transaction through the routes (0.8 s). Local tries on a scratch copy of the package
   (PYTHONPATH, `web/VERSION`, `docs` and `web/ui` linked; the unchanged copy passed first and the
   import came from the copy), deleted after: 21 killed, the 5 queued survived.
+
+## Batch 40
+
+Files: `web/server/tests/test_receipts_ui.py` (four tests added, with a helper writing a
+receipt's links).
+
+Counts (34): killed 31, standing 0, queued 3, bug 0, still left 0.
+
+Killed: `x__links__mutmut_40`–`_43`, `_47`, `_48`, `_63`, `_83`, `_100`, `_104`, `_105`, `_154`,
+`_155`, `_189`–`_191`, `_210`, `_211`, `_213`–`_215`, `_228` (S9.3: the receipt's dialog, every
+field of each link of every kind, as its owner reads it: two transactions, one with no payee
+(*Transaction*), an item, two expenses, one with no description (*Expense*), a statement and a
+loan's document, a gift, a donation, a tax document named by its issuer; each saved link
+carries what its reader may do, the tax document's none); `x__links__mutmut_23`, `_28`, `_31`,
+`_76` (a link to a deleted item or expense, to an item in a deleted account, or a deleted
+account's statement is left out: the access check restating the session's scoping, so tested
+with the server's session, where every link is read); `x_row__mutmut_94`, `_95` (John, reading
+Jane's tax book alone, sees its document and is told the receipt is kept with one thing more:
+the tax document isn't one of its links counted), `_79`, `_80` (once Jane is deactivated he no
+longer reads her user, and its owner is named as ""); `x_row__mutmut_51` (a pruned receipt
+says when its file was pruned).
+
+Queued:
+
+- `moolakata.ui.receipts.x__links__mutmut_139`: equivalent: a donation with no organisation
+  asks the store for `Organisation` None, which gives None (with SQLAlchemy's warning, no rule
+  the code states), as batch 36's `x__link__mutmut_67`.
+- `moolakata.ui.receipts.x_row__mutmut_8`: remove: `if user_id` guards a None no caller passes
+  (every caller of `row` gives the reader's id), and with None `tags.of` finds none (a tag's
+  `ownerId` is never null), so no output differs.
+- `moolakata.ui.receipts.x_row__mutmut_99`: remove: `r.filled or "[]"` is never reached:
+  `Receipt.filled` is NOT NULL with a default of '[]' (tables/receipts.py).
+
+Proof: `EpiphanySoft/MoolaKata:47105251531`, run success: killed 31, survived 3 (the three
+queued).
+
+Doubts:
+
+- `_79`, `_80` lean on a deactivated owner's receipt staying readable to John through the tax
+  book she shared (S10.1.7: an inactive user holds nothing, but her grants to others stand);
+  the owner's id is still given, only the name is "". If the owner means a deactivated owner
+  to be named, that is a rule for the walk, not a kill.
+- The four tests take 1.3 to 1.9 s each, mostly setup (accounts, an item and uploads through
+  the routes).
+- Stand-ins: none. Real users, accounts, transactions, an item and uploads through the routes;
+  expenses, an organisation, a gift, a donation, a tax book and its document, and the links are
+  written to the database (as `test_receipts_edges.py` does), the share made through the route;
+  `mark_pruned` called directly with the clock fixed; the deactivation set on the user's row.
+  Local tries on a scratch copy of the package (PYTHONPATH, `web/VERSION`, `docs` and `web/ui`
+  linked; the unchanged copy passed first and the import came from the copy), deleted after:
+  31 killed, the 3 queued survived.
