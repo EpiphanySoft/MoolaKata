@@ -1391,3 +1391,69 @@ Doubts:
   run in John's own scoped session. Local tries used a scratch copy of the package (PYTHONPATH,
   with `web/VERSION`, `docs` and `web/ui` linked; the unchanged copy passed first), deleted
   after: 29 killed, the 10 queued survived.
+
+## Batch 26
+
+Files: `web/server/tests/test_receipts_edges.py`.
+
+Counts (27): killed 18, standing 2, queued 7, bug 0, still left 0.
+
+Killed: `x_keep_set__mutmut_9`, `_13`–`_16` (S9.6: a receipt shared to read is kept with none
+of the reader's gifts or donations: 403 `receipt-read-only` at `receiptIds`, with the words; a
+gift's change and a donation's creation); `x_detach_kept__mutmut_9`, `_11`, `_12`,
+`x_keep_set__mutmut_22`, `_27`, `_40`, `x_of_item__mutmut_11` (S7.8.1, S9.6: two receipts on two
+gifts, one taken off each in turn: only that receipt's link to that gift is taken away, each
+gift lists its own, and each link names who kept it there and who took it off:
+`linkedById`, `deletedById`); `x_of_item__mutmut_5` (a gift's documents are listed oldest
+upload first: three receipts kept in another order than uploaded, their rows written in a
+third); `x_delete__mutmut_11`, `_19`–`_21` (already killed by batch 23's
+`test_a_receipt_is_on_only_the_tax_documents_that_name_it`, which pins the refusal's words);
+`x_delete__mutmut_23` (that test now also checks the deleted receipt names who deleted it).
+
+Standing:
+
+- `moolakata.receipts.x_of_item__mutmut_12`: standing: filter: `ReceiptLink.deleted == false()`;
+  ReceiptLinkAccess reads only live links, and every caller (an item's, a gift's, a donation's
+  and a qualified expense's documents, their saves' current sets) runs in the user's session.
+- `moolakata.receipts.x_of_item__mutmut_13`: standing: filter: `Receipt.deleted == false()`;
+  ReceiptAccess reads only live receipts, same callers (and a receipt is deleted only once
+  nothing links to it).
+
+Queued:
+
+- `moolakata.receipts.x_of_item__mutmut_15`: equivalent: the join's `ReceiptLink.receiptId ==
+  Receipt.id` restates ReceiptLink's one foreign key to Receipt, which the join follows without
+  it; the onclause could go.
+- `moolakata.receipts.x_of_item__mutmut_17`: equivalent: the same onclause (`_15`).
+- `moolakata.receipts.x_of_item__mutmut_10`: remove: `ReceiptLink.kind == kind` restates the
+  itemId's table: ids carry their table's prefix and a link's itemId is refused unless of its
+  kind's table, so the itemId alone finds the same links (as batch 25's `x_link__mutmut_23`).
+- `moolakata.receipts.x_detach_kept__mutmut_10`: remove: `kind=kind` in the lookup restates the
+  itemId's table, as `x_of_item__mutmut_10`.
+- `moolakata.receipts.x_detach_kept__mutmut_13`: equivalent: `mark_deleted`'s `at` falls back to
+  `clock.now()` on None, so passing `clock.now()` restates it; the argument could go.
+- `moolakata.receipts.x_detach_kept__mutmut_15`: equivalent: the same default (`_13`).
+- `moolakata.receipts.x_keep_set__mutmut_26`: equivalent: `createdAt=clock.now()` restates the
+  field's default (`Kept.createdAt`'s `_now` is `clock.now()`), as batch 25's
+  `x_link__mutmut_12`.
+
+Proof: proof pending (dongryphon/MoolaKata:47041947387, `mutate receipts.n-1 (27 changes)`):
+every other job had finished; the one mutate job, holding all 27 changes, was still running at
+12:35 AM (started 11:49 PM; the run itself at 11:21 PM, its test map and stats taking until
+11:49 PM), so no outcome is read yet. Local tries expect killed 18, survived 9 (the 2 standing
+and 7 queued). The run was left running, not cancelled.
+
+Doubts:
+
+- `linkedById` and `deletedById` (a gift's links, a deleted receipt) are pinned as the record's
+  own fields, as batch 25 did; nothing in the app reads them, so the owner may prefer them
+  queued as unread.
+- `x_of_item__mutmut_5`: the order test sets the three receipts' `createdAt` in the database
+  (unscoped), so the upload order differs from both the rows' order and the order they were
+  kept in; it is SQLite's plan that would show the unordered result, so a different plan could
+  in principle let the change through. Locally it was killed.
+- `x_delete__mutmut_11`, `_19`–`_21`: no new test; batch 23's tax-documents test already pins
+  the refusal's words (the survivors predate it). The proof covers them.
+- No stand-ins: real gifts, a donation, uploads and shares through the routes. Local tries used
+  a scratch copy of the package (PYTHONPATH, with `web/VERSION`, `docs` and `web/ui` linked; the
+  unchanged copy passed first), deleted after.
