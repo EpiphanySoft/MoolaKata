@@ -574,3 +574,24 @@ Doubts:
 
 - A row of an instrument whose action names no known word (`Journal` of shares, `Cash in Lieu`, a broker's own word) reads as a cash deposit or withdrawal with no security (its quantity is kept on the row, its symbol dropped); shares moved by such a row are lost without a word. Pinned only for a row with no quantity; whether such a row should be refused naming its action is the owner's to weigh, not a survivor of this batch.
 - Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly `_4` survived, as the proof shows.
+
+## Batch 25
+
+Files: `web/server/tests/test_importers.py` (helpers `_broker`, a broker's OFX file of the rows given, and `_sec`; tests `test_an_ofx_brokers_cash_rows_are_read_whole` (an `INT` row with payee, memo and a late-evening time, and `OTHER` rows of 0.50, 0.00 and -3.00), `test_an_ofx_brokers_trades_are_read_whole` (a buy to open with commission and fees, a buy with fees alone, a sale with commission alone, a sale with neither; rows whole), `test_an_ofx_brokers_income_and_other_actions_name_their_security` (a short-term gain, a reinvested long-term gain, shares moved in, a 3-for-2 split, a split of denominator 0, a return of capital, an expense; rows whole), `test_a_rows_date_is_the_one_written_whatever_its_fitid_holds` (`xfail(strict=True)`, the bug below); and the Batch 24 follow-up's `test_a_row_moving_shares_whose_action_names_no_kind_is_refused_naming_it`, `xfail(strict=True)`). No stubs.
+
+Counts (77): killed 75, standing 0, queued 0, bug 2, still left 0.
+
+Bug (in `RawDates`, moolakata/importers/ofx.py, reached by `_inv_row` lines 244 and 252):
+
+- `x__inv_row__mutmut_20`, `x__inv_row__mutmut_38`: bug: a FITID written with an entity (`C&amp;1`) misses its raw date, so the row's date is ofxtools' UTC one, moved to the next day for an evening time (S14.9.3: never moved by a time zone). `RawDates` keys the raw dates by the tree's text (`C&amp;1`), the row looks them up by ofxtools' converted FITID (`C&1`), and only then falls back to `_day(converted)`; the mutants pass None for that fallback, and only this case reaches it. Right: the date as written. Test: `test_a_rows_date_is_the_one_written_whatever_its_fitid_holds` (a cash row and a buy), `xfail(strict=True, reason="mutation bug: ...")`, failing today on Jan 3 and Jan 6. The same lookup serves bank and card statements (`_bank`). Once fixed (the tree's FITID unescaped as ofxtools does), the fallback is never reached for a row, and these two mutants become `remove:` (the `converted` argument for rows).
+
+Proof: `EpiphanySoft/MoolaKata:46991936614`, killed 75, survived 2 (exactly `_20` and `_38`, the bug's).
+
+Doubts:
+
+- The split of denominator 0 (`_251`) is pinned as read with no ratio rather than refusing the file, as the code has it; the owner may rather refuse it (R3.11: a ratio that can't be is not read as none), which would make it a `bug:`.
+- Tried each change first on a scratch copy of `src/moolakata` (notes item 1; copy deleted after): exactly `_20` and `_38` survived, the rest killed.
+
+## Batch 24 follow-up
+
+A row of a trade history that names an instrument and a quantity, whose action names none of `ACTIONS`' words (`Journal`, `Cash in Lieu`, a broker's own word) or is blank, is a **bug**: `bug:` it is read as a cash deposit or withdrawal by its amount's sign, its symbol dropped (`security=None`), so the shares it moved never reach the account's lots, without a word. S1.3.2: for an account that holds instruments the action is the column that says what a row does, and shares moved in or out move no cash; here the shares are dropped and any amount is taken as cash moved. R3.11's spirit: nothing is guessed silently; the importer already refuses, naming the row, an option's row whose action doesn't say whether it opens or closes (S3.2.1), and a share's row is the same case. Right: the file is refused, naming the row and its action (for example "Row 2: XYZ's action Journal doesn't say what it does with the shares ... Record it on Positions, or fix the file's action"). Scoped to rows with a quantity: a row naming an instrument with no quantity (batch 24's `Journal,XYZ,-0.01`, a `Cash in Lieu` written without one) moves only cash, which the sign reads right, though its symbol is still dropped; refusing those too is the owner's alternative (then batch 24's test's third row moves to this test's side). Test: `test_a_row_moving_shares_whose_action_names_no_kind_is_refused_naming_it` in `web/server/tests/test_importers.py`, parametrized over `Journal` of 10 shares, `Cash in Lieu` of 0.5 for 12.34, and a blank action of 5 shares, `xfail(strict=True, reason="mutation bug: ...")`, each failing today (read as a $0 withdrawal or a 12.34 deposit, no security). Worth checking with the fix: Schwab's `Spin-off`, `Stock Merger`, `Mandatory Reorg` and `Long Term Cap Gain` name none of the words either.
