@@ -354,4 +354,4 @@ Proof: `MojoKata/MoolaKata:47018693136` (notes item 10), killed 21, survived 12 
 
 Doubts:
 
-1. `save_statement` and `save_brokerage` raise the same `upload-gone` words themselves for an upload of the other kind; the new GONE assertion reaches only `_held_for`'s (another person's upload), and batch 39's tests already pin the others' code and status.
+1. `save_statement` and `save_brokerage` raise the same `upload-gone` words themselves for an upload of the other kind; the new GONE assertion reaches only `_held_for`'s (another person's upload), and `test_a_statements_save_and_keep_refuse_a_period_backwards_or_missing` and `test_a_brokerage_save_refuses_what_isnt_its_statement` pin those two's status and code, not their words.
