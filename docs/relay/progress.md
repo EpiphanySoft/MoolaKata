@@ -318,3 +318,40 @@ Doubts:
 
 1. The cash line's `held` is the account's cash balance on the period's last day (`ledger.balance`), which counts the buys' amounts: the test funds the account with an opening deposit so the figure reads as cash (6,869.35), not a negative.
 2. A brokerage statement's trade line of a corporate action (`Stock split MSFT ... 10.0000 0.00 0.00`) is read with its quantity and is kept out of the hints only by `a.kind != "trade"`; pinned as the rule (S1.3.3.8: corporate actions are not read, and a hint points at a trade line).
+
+## Batch 40
+
+Files: `web/server/tests/test_import_routes.py`.
+
+Counts (33): killed 21, standing 0, queued 12, bug 0, still left 0.
+
+`holdingcheck_row`'s price, market value and cost basis (`_7`, `_17`, `_8`, `_18`, `_9`, `_19`) were already killed by batch 39's whole-result test (`test_a_brokerage_statement_is_read_for_its_check_against_what_the_account_holds`), since the batch was taken before it: the review's positions read them from the row.
+
+New or extended tests: `test_another_persons_upload_is_gone_to_you` asserts the whole refusal (404, `upload-gone`, its words) at the keep, statement and brokerage routes (kills `_held_for`'s 10, 14, 17 to 19); `test_a_statement_that_doesnt_add_up_is_refused_by_how_much_and_a_line_left_out_isnt_added` (the whole `statement-does-not-add-up` refusal, 3,079.42 short with the check left out; accepted, five added: kills `_checked`'s 18, 34, 35, 42, 43, 46 to 48); `test_a_statement_of_one_day_is_saved` (`_49`).
+
+Walk rule: `test_an_upload_is_gone_to_its_routes_from_the_instant_it_expires` calls `_held_for` directly (plain ids, `_held` monkeypatched, `clock._fixed`, as batch 33's `_hold` tests): a moment short of its expiry the upload is its person's and gone to another, from the instant on gone. xfail(strict, "walk: an expiry counts from its instant on"); `x__held_for__mutmut_7` (`<=`) makes it pass, so the strict xfail catches it: counted killed. It goes with batch 33's sweep test once the area PR makes the sweep and both lookups `<=`.
+
+Queued:
+
+- `moolakata.ui.imports.x_holdingcheck_row__mutmut_1`: equivalent: unread placeholder: the row's `id` (`None` for `""`); the row is never saved, and `holdingcheck.compare` and the review read only its label, instrument, quantity, price, value, basis and cash. Also `remove:`/`shape:`: the row could be a type of just those fields rather than a `HoldingCheck` record with placeholder `id`, `accountId` and `asOf`.
+- `moolakata.ui.imports.x_holdingcheck_row__mutmut_21`: equivalent: unread placeholder: same `id` (`"XXXX"`).
+- `moolakata.ui.imports.x_holdingcheck_row__mutmut_2`: equivalent: unread placeholder: the row's `accountId` (`None`).
+- `moolakata.ui.imports.x_holdingcheck_row__mutmut_22`: equivalent: unread placeholder: same `accountId` (`"XXXX"`).
+- `moolakata.ui.imports.x_holdingcheck_row__mutmut_3`: equivalent: unread placeholder: the row's `asOf` (`None` for `date.min`); `compare` is given the day itself.
+- `moolakata.ui.imports.x__checked__mutmut_4`: equivalent: `zip(..., strict=None)`; `present` is `_marked(body.rows, ...)` at every caller, one flag per row, so the lengths always match.
+- `moolakata.ui.imports.x__checked__mutmut_7`: equivalent: same (no `strict`).
+- `moolakata.ui.imports.x__checked__mutmut_8`: equivalent: same (`strict=False`).
+- `moolakata.ui.imports.x__checked__mutmut_13`: equivalent: same, the `kept` line (`strict=None`).
+- `moolakata.ui.imports.x__checked__mutmut_16`: equivalent: same (no `strict`).
+- `moolakata.ui.imports.x__checked__mutmut_17`: equivalent: same (`strict=False`).
+- `moolakata.ui.imports.x__checked__mutmut_26`: equivalent: `sum(...)` with no `Decimal(0)` start begins at int 0; a Decimal less an int 0 is the same Decimal, so the difference keeps its value and type whether no line or some are counted.
+
+Tried locally first against a scratch copy (note 1): the same 21 killed, 12 survived.
+
+Stubbed at a boundary (note 6): none; the `_held_for` test uses `SimpleNamespace(id=...)` for the caller, as the helper reads only its id.
+
+Proof: `MojoKata/MoolaKata:47018693136` (notes item 10), killed 21, survived 12 (the twelve queued above).
+
+Doubts:
+
+1. `save_statement` and `save_brokerage` raise the same `upload-gone` words themselves for an upload of the other kind; the new GONE assertion reaches only `_held_for`'s (another person's upload), and batch 39's tests already pin the others' code and status.
