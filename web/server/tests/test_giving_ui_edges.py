@@ -1,7 +1,8 @@
 """Charitable giving's screens at their edges (requirements S7.9, S10.3): a donation read back
 counted as its own year's plan says, the refusals of what is added to a plan shown and of a
 plan or donation changed by someone who may not, what a writer reads back, the activity a
-donation leaves, and a donation's receipts as its draft changes them."""
+donation leaves, a donation's receipts as its draft changes them, and what else of a recorded
+donation changes after the fact."""
 
 from types import SimpleNamespace
 
@@ -213,3 +214,63 @@ def test_a_donation_sent_back_with_its_amount_unchanged_is_not_refused(jane):
     assert d["notes"] == "Spring drive"
     refused(change(jane, "Dnatn", d, amount="301"), "amount", "donation-fixed",
             "Recorded, a donation changes only after the fact.")  # fmt: skip
+
+
+def test_a_change_naming_the_plan_shown_moves_nothing_and_is_not_refused(server, jane):
+    """S7.9.1, S7.9.2: the plan shown says where a donation is added; on a change it names
+    nothing to change, so a writer's change sent with it saves its after-the-fact fields."""
+    john, john_id = _john(server)
+    hers = saved(giving_plan(jane, 2026, percent="10"))
+    share(jane, "giving-plan", hers["id"], users={john_id: "write"})
+    food = org(jane, "Food Bank")
+    d = made(make(john, "Dnatn", date="2026-04-01", kind="cash", organisationId=food["id"],
+                  amount="30", planId=hers["id"]))  # fmt: skip
+    d = saved(change(john, "Dnatn", d, planId=hers["id"], notes="Spring drive"))
+    assert d["notes"] == "Spring drive"
+
+
+def test_a_donations_notes_change_after_the_fact_and_blank_ones_are_none(jane):
+    """S7.9.2: notes are among what changes once a donation is recorded; cleared, it has none."""
+    food = org(jane, "Food Bank")
+    d = made(make(jane, "Dnatn", date="2026-04-01", kind="cash", organisationId=food["id"],
+                  amount="30"))  # fmt: skip
+    d = saved(change(jane, "Dnatn", d, notes="Spring drive"))
+    assert d["notes"] == "Spring drive"
+    d = saved(change(jane, "Dnatn", d, notes=""))
+    assert d["notes"] is None
+
+
+def test_only_a_grant_from_a_fund_is_paid_or_not(jane):
+    """S7.9.2: a grant's paid tick changes after the fact; a cash gift has none to change, and
+    a grant's change that leaves the tick unsaid keeps it."""
+    food = org(jane, "Food Bank")
+    d = made(make(jane, "Dnatn", date="2026-04-01", kind="cash", organisationId=food["id"],
+                  amount="30"))  # fmt: skip
+    assert saved(change(jane, "Dnatn", d, granted=True))["granted"] is None
+    fund = new_account(jane, name="Giving fund", type="daf")
+    g = made(make(jane, "Dnatn", date="2026-04-01", kind="daf-grant", organisationId=food["id"],
+                  dafAccountId=fund["id"], amount="300", granted=True))  # fmt: skip
+    assert saved(change(jane, "Dnatn", g, granted=None, notes="Paid"))["granted"] is True
+
+
+def test_a_donation_to_an_organisation_since_deleted_still_changes_after_the_fact(jane):
+    """S7.9.2, S7.9.5: the organisation a donation was given to is checked only when changed;
+    deleted since, it still takes its acknowledgement and notes."""
+    food = org(jane, "Food Bank")
+    d = made(make(jane, "Dnatn", date="2026-04-01", kind="cash", organisationId=food["id"],
+                  amount="30"))  # fmt: skip
+    assert remove(jane, "Orgzn", food).status_code == 200
+    d = saved(change(jane, "Dnatn", d, acknowledged=True, notes="Thanked"))
+    assert (d["acknowledged"], d["notes"]) == (True, "Thanked")
+
+
+def test_a_contribution_into_a_fund_is_given_to_no_organisation(jane):
+    """S7.9.3: money put into one's donor-advised fund goes to no organisation yet; a change
+    naming one leaves it with none."""
+    food = org(jane, "Food Bank")
+    fund = new_account(jane, name="Giving fund", type="daf")
+    bank = new_account(jane, name="Checking")
+    d = made(make(jane, "Dnatn", date="2026-04-01", kind="daf-contribution",
+                  dafAccountId=fund["id"], fromAccountId=bank["id"], amount="400"))  # fmt: skip
+    d = saved(change(jane, "Dnatn", d, organisationId=food["id"]))
+    assert d["organisationId"] is None
