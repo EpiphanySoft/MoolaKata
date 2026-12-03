@@ -1195,7 +1195,7 @@ def test_deleting_a_person_goes_on_past_a_gift_that_stays_in_any_row_order(serve
 @pytest.mark.xfail(
     strict=True,
     reason="mutation bug: deleting a person leaves another user's ideas and planned gifts for "
-    "them alone, and their place in another user's shared idea",
+    "them alone, and their place in another user's shared idea (See GH #738)",
 )
 def test_deleting_a_person_deletes_every_users_ideas_for_them_alone(server, jane):
     """S7.8.6: ideas and planned gifts for a deleted person alone go with them, and a shared
@@ -1239,3 +1239,89 @@ def test_deleting_a_person_deletes_every_users_ideas_for_them_alone(server, jane
         "Puzzle": (None, None),
         "Puzzle's Sam": (at, jane_id),
     }
+
+
+def test_a_plans_row_counts_this_years_spending_shared_out_and_names_the_last_gift_given(jane):
+    """S7.7.1, S7.8.4: each plan's row on the Gifts screen with its own fields, what was bought
+    or given for its person this year (Oct 11, 2026), a gift for several shared out equally
+    and one paid by a purchase counted in its purchase's year, and the latest gift given to
+    them with its year; ideas and planned gifts count for neither, nor do bought ones for the
+    last gift given."""
+    lisa = person(jane, giftBudget="300", notes="Size M, likes horses")
+    ann = person(jane, name="Ann Roe")
+    sam = person(jane, name="Sam Lee", sex="male")
+    card = new_account(jane, name="Card", type="credit-card")
+    t = add(jane, card["id"], "-35.00", "2026-04-02", payee="Toy shop")
+
+    made = iter(range(1, 10))
+
+    def later(**kw):
+        # Ids are made from the clock (schema.md §2): a second apart, the gifts' ids, and so
+        # the order the database reads them in, follow the order they were made.
+        clock.fix(T0 + dt.timedelta(seconds=next(made)))
+        gift(jane, **kw)
+
+    def given(description, year, cost):
+        later(people=[lisa["id"]], description=description, status="given", cost=cost,
+              occasion="birthday", occasionYear=year)  # fmt: skip
+
+    # An idea first and another last, the latest gift given between gifts of other years:
+    # whichever way round they are read, each is passed over or weighed by its year.
+    later(people=[lisa["id"]], description="Kite", status="idea")
+    given("Scarf", 2024, "10")
+    given("Book", 2026, "20")
+    given("Mug", 2025, "15")
+    later(people=[lisa["id"], ann["id"]], description="Puzzle", status="bought", cost="35",
+          transactionId=t["id"])  # fmt: skip
+    later(people=[lisa["id"]], description="Robot", status="planned", cost="40")
+    keys = ("personId", "giftBudget", "notes", "leadDays", "spent", "lastGift", "ownerName")
+    rows = {
+        r["personName"]: {k: r[k] for k in keys}
+        for r in jane.get("/ui/api/gift-plans").json()["items"]
+    }
+    row = {"giftBudget": None, "notes": None, "leadDays": 14, "ownerName": "Jane"}
+    assert rows == {
+        "Lisa Doe": {
+            **row,
+            "personId": lisa["id"],
+            "giftBudget": "300.00",
+            "notes": "Size M, likes horses",
+            "spent": "37.50",
+            "lastGift": "Book, 2026",
+        },
+        "Ann Roe": {**row, "personId": ann["id"], "spent": "17.50", "lastGift": None},
+        "Sam Lee": {**row, "personId": sam["id"], "spent": "0.00", "lastGift": None},
+    }
+
+
+@pytest.mark.xfail(
+    strict=True, reason="mutation bug: a gift given with no year shows as given in year 0"
+)
+def test_a_gift_given_with_no_year_is_named_without_one(jane):
+    """S7.8.4: a gift given with no occasion and no purchase has no year: the last gift given
+    names it alone, never a year 0 it wasn't given in."""
+    lisa = person(jane)
+    gift(jane, people=[lisa["id"]], description="Book", status="given")
+    [row] = jane.get("/ui/api/gift-plans").json()["items"]
+    assert row["lastGift"] == "Book"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: an occasion saves with a day its month doesn't have, and shows it as "
+    "the 28th (See GH #739)",
+)
+@pytest.mark.parametrize("kind", ["anniversary", "custom"])
+def test_an_occasions_day_is_one_its_month_has(jane, kind):
+    """R3.11, S7.7.1: an anniversary's or custom occasion's day is one its month has, 29
+    February among them: a day past the month's last (31 April) is refused at Save, at the
+    day, never read as another day."""
+    name = {"custom": {"name": "Graduation"}}.get(kind, {})
+    for month, day in ((2, 29), (4, 30)):
+        r = make(jane, "GfPln", name=f"Ann {month}", sex="female", occasions=[
+            {"kind": kind, "month": month, "day": day, **name}])  # fmt: skip
+        assert r.status_code == 200, r.text
+    r = make(jane, "GfPln", name="Ann Roe", sex="female", occasions=[
+        {"kind": kind, "month": 4, "day": 31, **name}])  # fmt: skip
+    assert r.status_code == 422, r.text
+    assert [e["field"] for e in r.json()["errors"]] == ["day"]
