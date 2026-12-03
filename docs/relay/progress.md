@@ -879,3 +879,39 @@ Doubts:
 3. The link test's call takes about 1.2 s, a little past the second the brief allows: two users,
    a share, a gift and three gift saves (each answered with every gift held, batch 39, doubt 1),
    plus two Activity reads. Each save tells changes apart (the re-save and the unlink kill `_1`).
+
+## Batch 48
+
+Files: `web/server/tests/test_gift_edges.py` (two cases added to the occasion refusals, an
+unknown holiday at `holiday` and a custom occasion with no name at `name`, code and words
+exact; four new tests: an occasion on 1 January and on 31 December, each with a budget of 0
+kept as 0; an occasion keeps only its kind's fields (a holiday sent with a name, date and year
+keeps none of them, an anniversary sent with a holiday keeps none, and its date and year);
+a direct test of `_occasion_values` refusing three fields at once, the refusal's own code and
+words the first's; an occasion of a plan shared to read is neither changed nor deleted (403
+`read-only`, its words), and shared to change it is both), and `web/server/tests/test_gifts.py`
+(one `xfail(strict=True)` test citing #724: deleting a plan shared to change is refused in
+words saying it is its owner's to delete, never "shared with you to read"; it asserts only
+"owner" in the words and "to read" not, since the right words aren't settled).
+
+Counts (25): killed 25, standing 0, queued 0, bug 0, still left 0.
+
+Note 3: `_occasion_values__mutmut_87` and `_88` (the refusal's own code and words) are killed by
+the direct test only: through its callers the save reads only the Problem's `errors`, as
+batches 43, 46 and 47 found: `remove:` them (raise with the errors alone), or keep them for the
+Problem's shape.
+
+Stand-ins: none. All 25 were tried locally first against a scratch copy, with the same result.
+
+Proof: `donclaudio777/MoolaKata:47109249704` (success; branch pushed to dongryphon too, nothing
+dispatched there): killed 25.
+
+Doubts:
+1. The #724 test pins no exact words (the issue says only that the refusal should say a shared
+   plan is its owner's to delete); whoever fixes it may tighten it to the words chosen.
+2. The occasion share test pins today's words for a read share's refusal, "This gift plan is
+   shared with you to read.", which are right there. A reader making a new occasion is refused
+   elsewhere (403 `share-read-only` at `giftPlanId`, "You can read this giftplan but not change
+   it.": "giftplan" reads as a class name, not words); not in this batch, not pinned.
+3. Holiday-kind fields sent with another kind (and the reverse) are taken and dropped rather
+   than refused; pinned as the code's rule (a form sends them when the kind is switched).
