@@ -1259,3 +1259,56 @@ Doubts:
   settled otherwise survived.
 - Proof on EpiphanySoft/MoolaKata, as the coordinator asked; the branch is pushed to
   dongryphon too.
+
+## Batch 24
+
+Files: `web/server/tests/test_receipts_edges.py`.
+
+Counts (31): killed 29 (proof pending), standing 0, queued 2, bug 0, still left 0.
+
+Killed: `x_get__mutmut_14` (S9.6: a receipt John doesn't read is not found to him, and in the
+server's own session too, where only the access view tells: `get` called unscoped);
+`_22`, `_23`, `_28`–`_32` (the route's 404, code and words, "not-found", "Not found");
+`_35`–`_37`, `_52`, `_53`, `_58`–`_62` (S9.6: only the owner deletes: John with Jane's account
+shared to write changes the receipt and is refused deleting it, 403 `owner-only`, "Only the
+receipt's owner can do this.", where the changes let it through to the 409 `receipt-linked`; to a
+reader the same 403); `x_to_attach__mutmut_1`–`_3` (S9.6: a receipt shared to read made John's
+own tax document's file is refused at `receiptId`, `receipt-read-only`, with the words);
+`x__account_of__mutmut_8`, `_13`, `_17`, `_18` (a link's account is the live one its live
+transaction is in: none for a transaction deleted, one in an account deleted, or no
+transaction); `x_target__mutmut_6`, `_7`, `_12`, `_13` (S9.3: a link to an item and one to a
+donation are taken away by their owner through the link's delete).
+
+Queued:
+
+- `moolakata.receipts.x_visible__mutmut_4`: remove: `visible`'s `order_by=Receipt.createdAt`
+  restates its one caller's sort: `list_receipts` sorts the rows by `uploadedAt`, which is
+  `createdAt`, newest first, so the query's order (ties too, left to the database either way)
+  never shows.
+- `moolakata.receipts.x_visible__mutmut_8`: remove: the same `order_by` (`_4`).
+
+Proof: proof pending (dongryphon/MoolaKata:47016097439, `mutate receipts.n-1 (31 changes)`):
+every other job had finished; the one mutate job, holding all 31 changes, was still running at
+9:35 PM (started 9:14 PM; the run itself at 7:59 PM, its test map and stats taking until 9:09
+PM), so no outcome is read yet. Local tries expect killed 29, survived 2 (the 2 queued). The run
+was left running, not cancelled.
+
+Doubts:
+
+- `_account_of`: through its one caller (`_link_create`, kind transaction) none of its guards can
+  matter: the save's creation rule has refused a transaction missing or not the user's to
+  change, and `link` just made the link to it, so the transaction and its account are live.
+  Killed by a direct test of the helper's docstring rule; a `remove:` candidate for the owner
+  (`_account_of` could be `s.get(Account, s.get(Transaction, ln.itemId).accountId)`).
+- `to_attach`'s default field: on a link (`RcLnk`) the table's creation rule (`Via("receiptId",
+  refused=…)`) refuses a read-shared receipt first, with the same field, code and words, so
+  `to_attach`'s own refusal is reached there only by a tax document (`_doc_values`); the test
+  takes both. On a link, `to_attach`'s check restates the creation rule: a `remove:` candidate
+  there, not here (no survivor of this batch sits on it).
+- `get_14`: in a user's session the receipt row itself is hidden, so the `p is not None` guard
+  restates the session's scoping; tested unscoped (no caller calls `get` unscoped today), so
+  counted killed as the brief's standing kind says.
+- No stand-ins: real uploads, shares, an item, a donation and a tax book through the routes; the
+  deleted transaction and account marked in the database, as the existing tests do. Local
+  tries used a scratch copy of the package (PYTHONPATH, with `web/VERSION`, `docs` and `web/ui`
+  linked), deleted after: 29 killed, the 2 queued survived.
