@@ -337,3 +337,27 @@ Doubts:
 1. `joint_filers` counts a marriage begun on the very day one spouse died (`fromDate == death`) as joint, though `holds_on` says such a marriage held on no day (it holds from its start up to, not on, its end, and the death ends it that day). Pinned as the code has it (S8.14.1 "of whom one died during it"); if a marriage of no length shouldn't file jointly, that's the owner's.
 2. Likewise a marriage whose end date is the day of a death in the year (`toDate == death`) files jointly: read as married until the death. Pinned as is.
 3. x_joint_filers__mutmut_30 (`continue` to `break`) is killed only because the database hands Ann's relationships back in the order they were added (the child and the earlier marriage before the one asked); `live_relationships` has no `ORDER BY`. Stable in practice on the test database; noted in case a later store changes the order.
+
+## Batch 42 follow-up
+
+x_joint_filers__mutmut_30 (`continue` to `break`) no longer rests on the order `live_relationships` gives (it has no `ORDER BY`, so nothing promises one). The "Ann's other relationships come first" case moved out of `test_spouses_file_jointly_married_at_the_years_end_or_until_one_died_in_it` into its own test, `test_spouses_file_jointly_past_their_other_relationships_in_any_row_order` (`web/server/tests/test_people_edges.py`): it reads twice in one session, with SQLite's `PRAGMA reverse_unordered_selects` off and then on (set back off in a `finally`), asserts both reads find the joint filers, and asserts that in at least one of the two reads a relationship other than the asked marriage comes first, so the premise the kill needs is itself checked rather than assumed (lane 8's way in tests/test_gifts.py). Tried on a scratch copy (killed), then in batch 43's proof: killed. Batch 42's counts stand (killed 18, queued 1); its doubt 3 is settled.
+
+## Batch 43
+
+41 survivors in `moolakata/people/__init__.py` `check` (S10.10.4, S10.10.4.1, R3.7).
+
+Files: `web/server/tests/test_people_edges.py` (imports `FieldError`): `test_no_one_is_their_own_ancestor_however_many_generations_back` now asserts the whole refusal (status, code, detail, and `errors == [FieldError("person2Id", "ancestor-loop", "No one is their own ancestor.")]`); new `test_a_relationships_refusals_are_all_given_the_first_its_problems_own` (R3.7: a relation that isn't one and the same person twice, both refusals at their fields, the problem's own code and detail the first's), `test_at_most_one_spouse_at_a_time_a_marriage_ending_the_day_the_other_begins` (S10.10.4.1/.2: Ann divorced Bo 2000-01-01..2005-01-01; marrying Cy from 2005-01-01 is fine, a marriage to Cy from 1990 ending 2000-01-01 is fine, one ending 2000-01-02 is refused with the whole `one-spouse` refusal at `fromDate`), and the bug test below. `people.check` called directly with unsaved `Relationship` rows; the people and the earlier marriage written straight through the test session; no stubs.
+
+Counts: killed 40, standing 0, queued 0, bug 1, still left 0 (41).
+
+Killed: x_check__mutmut_52, 53, 75, 76, 77, 81, 83, 84, 85, 86, 87, 88, 90, 94, 95, 96, 99, 100, 101, 121, 127, 128, 129, 131, 132, 133, 137, 139, 140, 141, 142, 143, 144, 146, 150, 151, 152, 155, 156, 157. All tried on a scratch copy before the proof (note 1): each failed the file's tests, the unchanged copy passing and imported from the copy.
+
+Bug:
+
+- x_check__mutmut_35: `bug:` a relationship whose end date is the day it begins (`toDate == fromDate`) is let through, though `holds_on` says it holds on no day (from its start up to, not on, its end) and its refusal's own words say "It ends after it begins." Test `test_a_relationship_ends_after_the_day_it_begins`, `xfail(strict=True, reason="mutation bug: ...")`: expects `dates-invalid` at `toDate`. The change (`<=`) is the fix, so the proof shows it killed (the strict xfail passes). If the owner would rather allow a same-day end, the fix is the words ("On or after the day it began.", as items use) and the test flips.
+
+Proof: donclaudio777/MoolaKata:47050033302, 42 changes (batch 43's 41 and batch 42's x_joint_filers__mutmut_30): killed 42. Its one mutate job ran 12:45 AM to 1:43 AM (58 minutes); the whole run, from 12:26 AM, took 77 minutes.
+
+Doubts:
+
+1. x_check__mutmut_35 as a bug rests on the refusal's words and `holds_on`; S10.10.4 itself says only "from a date ... to a date". The owner may read it as wording instead (see above).
