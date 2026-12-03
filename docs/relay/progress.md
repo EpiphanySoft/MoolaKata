@@ -455,3 +455,31 @@ Proof: donclaudio777/MoolaKata:47092971960, killed 23, survived 1 (x__rows__mutm
 Doubts:
 
 1. The people list's `createdBy` for a user's own person is None (made by `make_user` / the welcome with no owner); pinned as is. Batch 40's doubt 3 says an invited user's person takes the inviter as creator, so the two kinds of users' persons differ there.
+
+## Batch 47
+
+36 survivors in `moolakata/ui/people.py` `_apply` (20), `_rewash` (3), `_relate` (12), `_editable` (1) (S10.10.4, S3.8, S10.8: entering and changing a relationship).
+
+Files: `web/server/tests/test_people_edges.py`: new tests `test_a_relationship_is_added_by_one_in_it_or_an_admin_and_changed_by_either_side` (John refused one between Lisa and Bart, code and words; Jane changes Lisa-mother-of-Jane, where she is the second person, then is refused when the change leaves her out), `test_only_a_family_keeps_a_label_trimmed_and_a_blank_one_is_none` (family "  Godmother " kept trimmed, blank and none give none, a friend's label dropped), `test_a_relationship_is_entered_once_per_pair_relation_and_start` (two parents of one child; friend and colleague on one pair; an undated friend twice refused 409; a couple married twice; one removed and entered again), `test_saving_a_relationship_is_in_its_makers_activity` (`/ui/api/activity`: kind, actor, "Jane saved a relationship"); the two bug tests of batch 46 now cite #748 and #749 (xfail reason and docstring). `web/server/tests/test_people.py`: helper `_losses_each_washed_by_the_others_buy` (Jane and John each sell at a loss the other buys back within 30 days) and new tests `test_a_marriage_entered_or_removed_works_out_both_spouses_wash_sales_again`, `test_a_marriage_changed_to_another_spouse_works_out_the_one_left_outs_wash_sales_too` (changed from John to Lisa, not a user: both losses stand again). All through the API; no stubs.
+
+Counts: killed 26, standing 1, queued 9, bug 0, still left 0 (36).
+
+Killed: x__apply__mutmut_17, 18, 23, 24, 25, 26, 27, 36, 37, 38, 39, 41, 42, 43, 44, 58, 60, 61; x__rewash__mutmut_5, 8, 12; x__relate__mutmut_31, 34, 40, 41; x__editable__mutmut_30. All tried on a scratch copy before the proof (note 1), the unchanged copy passing; the 10 below survived there too.
+
+Standing:
+
+- x__apply__mutmut_62: standing: filter. `Relationship.deleted == false()` in the duplicate check: `_apply` runs only in a user's session (the save), whose Relationship access view leaves out removed rows (`NOT effectiveDeleted`); the removed-then-entered-again case is pinned anyway.
+
+Queued:
+
+- x__apply__mutmut_68: `equivalent:` `(r.fromDate is None) and False` always takes `Relationship.fromDate == r.fromDate`, which SQLAlchemy renders `IS NULL` for None, the same as the `is_(None)` branch (`remove:` too: the conditional restates it).
+- x__relate__mutmut_3, 4, 5: `remove:` the new `Relationship`'s `person1Id`, `person2Id` and `relation`: `_apply` sets all three, ordered, before anything reads them.
+- x__relate__mutmut_21, 25, 26: `remove:` `fresh=True` in `_relate`: a new relationship has no confirmations to clear, so `confirm` does the same with it or without.
+- x__relate__mutmut_35, 39: `equivalent:` the entry's `owner=c.id`: it is the actor too, and Activity's access view lets a user read an entry they made or own (`u.userId IN (actorId, ownerId)`); nothing else reads an Activity's ownerId (`remove:` too).
+
+Proof: donclaudio777/MoolaKata:47109480039, killed 26, survived 10 (the 1 standing and 9 queued above). Its one mutate job (36 changes) ran 7:17 AM to 8:26 AM (69 minutes); the whole run, from 6:49 AM, took 97 minutes. Also pushed to MojoKata/MoolaKata `h1-29-lane-6`.
+
+Doubts:
+
+1. The two wash-sale tests take about 1.1 s each (six trades through the API; batch's peer `test_wash_sales_count_the_spouse_on_the_day_of_the_sale` takes 0.8 s). Both directions of trades are needed: each spouse's loss is stored under its own user, so only both show a skipped user. Counted killed, not `slow:`; say if the owner's one-second bar means queue them.
+2. `test_a_relationship_is_entered_once_per_pair_relation_and_start` lets a couple marry twice (two spouse rows, different starts, not overlapping) and a pair be friend and colleague at once: pinned as the code has it, S10.10.4 doesn't say either way.
