@@ -535,3 +535,24 @@ Doubts:
 - `_zone_editable` mutmut_6 restates a scoped session's view only for another user's entry; for the user's own replaced entry it is the only guard (the view is per user, not per live row, as far as I read `Seen.per_user`), so a route test would also catch it; the direct unscoped test covers both.
 - The throttle test fills the server's real window directly (`password_asks.hit("127.0.0.1")`, as many as its limit) instead of making 30 asks through the route, to stay fast; it relies on the test client calling from conftest's `LOOPBACK`.
 - Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): all 25 failed the new tests; the scratch copy is deleted.
+
+## Batch 25
+
+Files: `web/server/tests/test_users.py` (`test_failed_sign_ins_are_logged_for_admins_about_the_user_named_and_lock_by_settings_figures`, after the wrong-password lockout test: Settings' lockout at 3 failures for 60 minutes, then wrong passwords for john, a login naming nobody and john again through the sign-in route; the three new activity rows' every field by batch 19's `_new_activity` (two `signin.failed`, the last `signin.locked`; about the user and owned by them for john, neither for nobody; for the admins, no actor), then the right password refused 429 with a Retry-After within the hour), `web/server/tests/test_tokens.py` (two tests at its end: `test_a_chosen_item_its_user_can_no_longer_see_is_listed_unnamed` (a chosen token's two accounts, one removed through the save: listed by kind and id, the removed one named "—") and `test_a_token_is_expired_from_its_expirys_instant_on` (two tokens expiring at a fixed now and a second after, listed with the clock fixed there by `clock.fix`: expired at its instant, not before; note 9)) and `web/server/tests/test_bitcoin_dates.py` (batch 24's blank-time-zone bug test cites its issue: the xfail reason ends "(See GH #752)"). Nothing stubbed.
+
+Counts (21): killed 20, standing 0, queued 1, bug 0, still left 0.
+
+Killed by the proof: every survivor of `count_failure` (25: the lock lasts Settings' minutes, not the default 15; 28, 35, 45-48: about a user, kind "user", only when the login named one; 29, 36, 49: that user's id; 30, 37, 51: owned by them; 31, 38, 53: for the admins) and `_out` but mutmut_23 (13, 15, 20: an item the user can't see named "—"; 42: expired from its instant on).
+
+Queued:
+
+- `moolakata.ui.tokens.x__out__mutmut_23`: remove: `t.items or "[]"`; `AccessToken.items` is NOT NULL with a server default of `'[]'`, and `tokens.make` alone writes it, as `json.dumps` of a list, so it is never blank. The same `or "[]"` is in the token kind's `current` (ui/tokens.py) and `tokens.py`'s chosen-items reader.
+
+Proof: EpiphanySoft/MoolaKata:47124662789, success: killed 20, survived 1 (the one queued). Its jobs: auth.n-1 (session.py, 16 changes), about 52 minutes (8:41 to 9:33 AM); auth.n-2 (tokens.py, 5 changes), about 10 minutes (8:43 to 8:53 AM); the run 8:15 to 9:33 AM, about 25 minutes of it in the plan jobs. The proof was first started on donclaudio777/MoolaKata:47120839140 (7:55 AM), queued there behind other lanes, and cancelled at the coordinator's word (8:16 AM; it ended cancelled before any mutate job ran). Also pushed to donclaudio777/MoolaKata h1-29-lane-4.
+
+Doubts:
+
+- Every change was tried first against a scratch copy of the module (note 1; the unchanged copy passed): 20 killed by the new tests alone, mutmut_23 survived; the scratch copy is deleted.
+- The lockout test's second failure names nobody, so the same three sign-ins pin both the user's and no user's row; the lockout's row comes from a login naming john, so `signin.locked` is pinned about a user only.
+- The expiry test sets `expiresAt` straight in the database and fixes the clock at a whole second (`clock.fix`, released in a `finally`), as `test_a_token_dies_when_revoked_expired_or_its_user_is_inactive` sets an expiry in the past.
+- The "—" for an item the user can no longer see is pinned as the code has it; S10.9.1 says only that chosen items are ones the user can see, not how one they lost is shown.
