@@ -399,3 +399,97 @@ def test_a_receipt_is_deleted_only_by_its_owner_who_is_named_in_activity(server)
         jane.id,
         "Jane deleted a receipt",
     )
+
+
+def test_a_receipt_attached_to_a_transaction_names_who_did_it_and_tells_the_accounts_owner(
+    server,
+):
+    """S9.3: a receipt attached to a transaction is a link naming who made it (schema.md
+    §4.1), and Activity says so to them and to the owner of the account the transaction is in
+    (S10.8), naming that account."""
+    from edits import attach, drop, saved, share
+    from test_receipts import png, upload
+
+    make_user(server, "jane")
+    john = make_user(server, "john")
+    c, j = sign_in(server, "jane"), sign_in(server, "john")
+    acct = new_account(c)
+    t = add(c, acct["id"], "-5.00", "2026-10-02")
+    assert share(c, "account", acct["id"], users={john.id: "write"}).status_code == 200
+    rid = upload(j, png((6, 0, 6))).json()["id"]
+    link = saved(attach(j, rid, t["id"]))
+    with server.db.read(unscoped="test") as s:
+        assert s.get(ReceiptLink, link["id"]).linkedById == john.id
+    want = {
+        "kind": "receipt.attached",
+        "actorId": john.id,
+        "subjectKind": "account",
+        "subjectId": acct["id"],
+        "text": "John attached a receipt to a transaction in Checking",
+    }
+    for reader in (c, j):
+        entry = reader.get("/ui/api/activity").json()["items"][0]  # the newest
+        assert {k: entry[k] for k in want} == want
+    # The account's owner is concerned as its owner, not only while she reads the account:
+    # once it is deleted, the entry is still hers.
+    assert drop(c, "Acct", f"/ui/api/accounts/{acct['id']}", confirm=True).status_code == 200
+    kinds = [x["kind"] for x in c.get("/ui/api/activity").json()["items"]]
+    assert kinds[:2] == ["account.deleted", "receipt.attached"]
+
+
+def test_a_save_attaching_two_receipts_tells_the_saver_of_each(server, monkeypatch):
+    """S13.8.11.6: once a save is kept, the saver's screens are told of each receipt it
+    attached, however many links one save makes."""
+    from edits import _op
+    from test_receipts import png, upload
+
+    jane = make_user(server, "jane")
+    c = sign_in(server, "jane")
+    t = add(c, new_account(c)["id"], "-5.00", "2026-10-02")
+    first = upload(c, png((6, 1, 6))).json()["id"]
+    second = upload(c, png((6, 2, 6))).json()["id"]
+    told = []
+
+    def publish(kind, data=None, users=None, **kw):
+        # The live stream itself is a boundary: what it was asked to tell, and whom.
+        told.append((kind, data, None if users is None else list(users)))
+
+    monkeypatch.setattr(server.events, "publish", publish)
+    ops = [_op("RcLnk", {"receiptId": rid, "kind": "transaction", "itemId": t["id"]})
+           for rid in (first, second)]  # fmt: skip
+    assert c.post("/ui/api/save", json={"ops": ops}).status_code == 200
+    # The save's own word that it was kept is the save's rule, not the receipts'.
+    assert [x for x in told if x[0] != "saved"] == [
+        ("receipt", {"id": first}, [jane.id]),
+        ("receipt", {"id": second}, [jane.id]),
+    ]
+
+
+def test_a_link_to_an_id_of_another_kind_or_a_link_changed_is_refused_in_words(server):
+    """S9.3: a link names a record of its kind's table, and is made or taken away, never
+    changed: each refused with words the dialog shows."""
+    from edits import attach, change, saved
+    from test_receipts import png, upload
+
+    make_user(server, "jane")
+    c = sign_in(server, "jane")
+    acct = new_account(c)
+    t = add(c, acct["id"], "-5.00", "2026-10-02")
+    rid = upload(c, png((6, 3, 6))).json()["id"]
+    r = attach(c, rid, t["id"], kind="item")
+    (err,) = r.json()["errors"]
+    assert (r.status_code, err["field"], err["code"], err["message"]) == (
+        422,
+        "itemId",
+        "id-invalid",
+        "Not an id of Item.",
+    )
+    link = saved(attach(c, rid, t["id"]))
+    r = change(c, "RcLnk", link, itemId=acct["id"])
+    (err,) = r.json()["errors"]
+    assert (r.status_code, err["field"], err["code"], err["message"]) == (
+        422,
+        None,
+        "link-unchanged",
+        "A link is made or taken away, never changed.",
+    )
