@@ -3,11 +3,14 @@ never says it is ready, answers out of turn, too much or nothing, or passes its 
 queue's threads, and a receipt deleted, pruned, turned off or its file lost as it is read. A
 worker here is a pair of pipes with its answers written ahead, never a process."""
 
+import fcntl
 import io
 import json
 import os
+import select
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +19,14 @@ from test_receipts import png, upload
 
 from moolakata import settings
 from moolakata.receipts import reading
-from moolakata.receipts.reading import MAX_ANSWER, MEMORY_CAP, Reader, Worker
+from moolakata.receipts.reading import (
+    MAX_ANSWER,
+    MAX_LINE,
+    MAX_LINES,
+    MEMORY_CAP,
+    Reader,
+    Worker,
+)
 from moolakata.store.entities.receipts import Receipt
 
 READY = {"ready": True, "seccomp": True, "landlock": True, "core": True}
@@ -34,6 +44,8 @@ class Piped:
     def __init__(self, says: bytes):
         r_in, w_in = os.pipe()
         r_out, w_out = os.pipe()
+        if len(says) > 1 << 16:  # more than a pipe holds by default, all written ahead
+            fcntl.fcntl(w_out, fcntl.F_SETPIPE_SZ, len(says))
         os.write(w_out, says)
         os.close(w_out)
         self.drain = r_in  # what the worker would read, left unread
@@ -73,6 +85,28 @@ def started(monkeypatch):
         os.close(p.drain)
         for f in (p.stdin, p.stdout):
             f.close() if not f.closed else None
+
+
+@pytest.fixture
+def piped(started):
+    """`piped(says)`: a worker already started, saying that, with nothing of it read yet."""
+
+    def make(says: bytes) -> Worker:
+        started(says)
+        w = Worker()
+        w.proc = subprocess.Popen()
+        return w
+
+    return make
+
+
+def sent(w: Worker) -> tuple[dict, bytes]:
+    """What a worker was sent for one job: its head and its file."""
+    raw = os.read(w.proc.drain, 1 << 16)
+    n = int.from_bytes(raw[:4], "big")
+    head, rest = json.loads(raw[4 : 4 + n]), raw[4 + n :]
+    assert int.from_bytes(rest[:4], "big") == len(rest) - 4, "the file, after its length"
+    return head, rest[4:]
 
 
 def test_a_worker_that_never_says_it_is_ready_couldnt_start(started):
@@ -186,6 +220,213 @@ def test_a_processs_memory_is_read_from_proc_or_is_none(monkeypatch):
     status = "Name:\tx\nVmRSS:\t    2048 kB\n"
     monkeypatch.setattr(reading, "open", lambda path: io.StringIO(status), raising=False)
     assert reading.resident(os.getpid()) == 2048 * 1024
+
+
+@pytest.mark.parametrize(
+    ("job", "fields", "head", "data"),
+    [
+        (("selftest",), {}, {"op": "selftest", "length": 0}, b""),
+        (
+            ("thumbnail", b"\x89PNG"),
+            {"media": "image/png"},
+            {"op": "thumbnail", "media": "image/png", "length": 4},
+            b"\x89PNG",
+        ),
+    ],
+    ids=["no file", "a file"],
+)
+def test_a_job_is_its_head_then_its_file_each_after_its_length(started, job, fields, head, data):
+    """S9.8.4.2.1: length-prefixed JSON, the head naming the job, its fields and its file's
+    length; a job with no file sends an empty one."""
+    started(frame(READY) + frame({"ok": True}))
+    w = Worker()
+    try:
+        assert w.call(*job, **fields) == {"ok": True}
+        assert sent(w) == (head, data)
+    finally:
+        w.stop()
+
+
+@pytest.mark.parametrize(
+    ("asked", "extra"),
+    [
+        ({"pages": 30}, {"pages": 30}),  # a statement: its 30 pages, no check
+        ({"check": True}, {"check": True}),  # a receipt: its pages, its total checked
+    ],
+    ids=["statement", "receipt"],
+)
+def test_a_read_asks_for_more_pages_or_a_check_only_when_told(started, asked, extra):
+    """S9.8.2.1.1: a receipt's total is checked against the scan; a statement is read for
+    more pages than a receipt's (S1.3.3.2). Neither is asked for otherwise."""
+    started(frame(READY) + frame({"lines": [], "method": "text", "engine": "e"}))
+    w = Worker()
+    try:
+        assert w.read(b"%PDF", "application/pdf", user="User_a", **asked) == (
+            "ok",
+            [],
+            "text",
+            "e",
+            None,
+        )
+        assert sent(w) == (
+            {"op": "read", "media": "application/pdf", **extra, "length": 4},
+            b"%PDF",
+        )
+    finally:
+        w.stop()
+
+
+GOOD = {"lines": ["ACME MARKET", "TOTAL 1.00"], "method": "ocr", "engine": "RapidOCR"}
+
+
+@pytest.mark.parametrize(
+    ("answer", "kept"),
+    [
+        ({"lines": ["x"] * MAX_LINES}, True),
+        ({"lines": ["x"] * (MAX_LINES + 1)}, False),
+        ({"lines": ["x" * MAX_LINE]}, True),
+        ({"lines": ["x" * (MAX_LINE + 1)]}, False),
+        ({"lines": None}, False),
+        ({"method": "pdf"}, False),
+        ({"engine": "e" * 200}, True),
+        ({"engine": "e" * 201}, False),
+        ({"engine": None}, False),
+    ],
+    ids=[
+        "most lines",
+        "a line too many",
+        "longest line",
+        "a line too long",
+        "no lines",
+        "no such method",
+        "longest engine",
+        "an engine too long",
+        "no engine",
+    ],
+)
+def test_a_reads_answer_is_kept_up_to_its_bounds_and_refused_past_them(monkeypatch, answer, kept):
+    """S9.8.4.2.1: the server checks every field the worker answers: at most 20,000 lines of
+    at most 2,000 characters, a method it knows, an engine named in at most 200; past any of
+    them the worker is stopped."""
+    w = Worker()
+    out = {**GOOD, **answer}
+    stopped = []
+    monkeypatch.setattr(w, "call", lambda *a, **k: out)
+    monkeypatch.setattr(w, "stop", lambda: stopped.append(True))
+    got = w.read(b"", "image/png", user="User_a")
+    if kept:
+        assert got == ("ok", out["lines"], out["method"], out["engine"], None)
+        assert not stopped
+    else:
+        assert got == ("error", "the reader answered out of turn")
+        assert stopped
+
+
+@pytest.mark.parametrize(("now", "in_time"), [(1000.0, True), (1000.001, False)])
+def test_a_job_is_sent_and_its_answer_read_up_to_its_deadline_and_no_later(
+    piped, monkeypatch, now, in_time
+):
+    """Its last instant included, as a worker's start (above): it is stopped only once it has
+    taken longer than its limit."""
+    w = piped(frame({"lines": []}))
+    monkeypatch.setattr(reading, "time", SimpleNamespace(monotonic=lambda: now))
+    for step in (lambda: w._send(b"x", 1000.0), lambda: w._recv(1000.0)):
+        if in_time:
+            step()
+        else:
+            with pytest.raises(TimeoutError):
+                step()
+    if in_time:
+        assert os.read(w.proc.drain, 10) == b"x"
+
+
+@pytest.mark.parametrize(("memory", "stopped"), [(MEMORY_CAP, False), (MEMORY_CAP + 1, True)])
+def test_a_worker_is_stopped_past_its_memory_not_at_it(piped, monkeypatch, memory, stopped):
+    """S9.8.4.2: the worker's own resident memory, watched while a job is sent and while its
+    answer is awaited; at its cap of 1.5 GB it goes on."""
+    w = piped(frame({"lines": []}))
+    monkeypatch.setattr(reading, "resident", lambda pid: memory if pid == w.proc.pid else 0)
+    deadline = time.monotonic() + 60
+    if stopped:
+        with pytest.raises(MemoryError):
+            w._send(b"x", deadline)
+        with pytest.raises(MemoryError):
+            w._recv(deadline)
+    else:
+        w._send(b"x", deadline)
+        assert w._recv(deadline) == {"lines": []}
+
+
+class Watch:
+    """select.poll as the worker's pipes are watched, recording what each watches and how
+    long each wait is."""
+
+    def __init__(self, made: list):
+        self.real, self.watched, self.waits = select.poll(), [], []
+        made.append(self)
+
+    def register(self, fd, events=None):
+        self.watched.append((fd, events))
+        self.real.register(fd, *([] if events is None else [events]))
+
+    def poll(self, timeout):
+        self.waits.append(timeout)
+        return self.real.poll(timeout)
+
+
+def test_a_job_is_sent_and_awaited_on_its_own_pipe_a_quarter_second_at_a_time(piped, monkeypatch):
+    """Each pipe watched for its own direction, and the time and memory looked at between
+    waits of a quarter second, so a worker past either is stopped within one."""
+    w = piped(frame({"lines": []}))
+    made = []
+    stand_in = SimpleNamespace(
+        poll=lambda: Watch(made), POLLIN=select.POLLIN, POLLOUT=select.POLLOUT
+    )
+    monkeypatch.setattr(reading, "select", stand_in)
+    deadline = time.monotonic() + 60
+    w._send(b"x", deadline)
+    assert w._recv(deadline) == {"lines": []}
+    stdin, stdout = w.proc.stdin.fileno(), w.proc.stdout.fileno()
+    assert [p.watched for p in made] == [
+        [(stdin, select.POLLOUT)],  # sending
+        [(stdout, select.POLLIN)],  # its length
+        [(stdout, select.POLLIN)],  # the rest, read with it
+    ]
+    assert [p.waits for p in made] == [[250], [250], []]
+
+
+def test_a_write_the_pipe_cant_take_yet_is_tried_again(piped, monkeypatch):
+    w = piped(b"")
+    tries = []
+
+    def write(fd, data):
+        tries.append(bytes(data))
+        if len(tries) == 1:
+            raise BlockingIOError  # as a full pipe answers one that doesn't wait
+        return os.write(fd, data)
+
+    stand_in = SimpleNamespace(write=write, read=os.read, set_blocking=os.set_blocking)
+    monkeypatch.setattr(reading, "os", stand_in)
+    w._send(b"abc", time.monotonic() + 60)
+    assert tries == [b"abc", b"abc"]
+    assert os.read(w.proc.drain, 10) == b"abc"
+
+
+def test_an_answer_longer_than_one_read_is_put_together_whole(piped):
+    answer = {"lines": ["x" * 1000] * 200}  # about 200 KB, three reads and more
+    w = piped(frame(answer))
+    assert w._recv(time.monotonic() + 60) == answer
+
+
+@pytest.mark.parametrize(
+    ("length", "refused"), [(MAX_ANSWER, False), (MAX_ANSWER + 1, True)], ids=["at", "past"]
+)
+def test_an_answer_of_up_to_64_mib_is_awaited_and_a_longer_one_refused(piped, length, refused):
+    """Only its length is written: one at the cap is awaited (and its end comes first), one
+    past it is refused before any of it is read."""
+    w = piped(length.to_bytes(4, "big") + b"{")
+    with pytest.raises(ValueError if refused else EOFError):
+        w._recv(time.monotonic() + 60)
 
 
 # ---------- the queue ----------
