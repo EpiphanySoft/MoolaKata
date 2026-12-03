@@ -1663,3 +1663,45 @@ def test_a_deleted_groups_name_is_free_for_a_new_group(server):
     with server.db.tx(unscoped="test") as s:
         g = accounts.create_group(s, accounts.by_login(s, "admin"), "family", [])
         assert g.name == "family" and not g.deleted
+
+
+# ---------- a group edited, called directly ----------
+
+
+@pytest.mark.parametrize(
+    ("name", "active", "fields"),
+    [
+        ("Kin", None, ["name"]),
+        (None, False, ["active"]),
+        (" Kin ", False, ["name", "active"]),
+        (" Family ", True, []),
+        (None, None, []),
+    ],
+)
+def test_a_group_edit_logs_the_fields_it_changed_once_as_the_admins_doing(
+    server, name, active, fields
+):
+    # S10.1.8: an admin renames a group or switches it off; a name the same once trimmed, or
+    # the flag it has, changes nothing. S10.8: one entry for an edit that changed something,
+    # the admin's doing, about the group, for the admins, naming each field it changed; none
+    # for an edit that changed nothing.
+    with server.db.tx(unscoped="test") as s:
+        by = accounts.by_login(s, "admin")
+        admin_id = by.id
+        group_id = accounts.create_group(s, by, "Family", []).id
+    before = _activity_ids(server)
+    with server.db.tx(unscoped="test") as s:
+        from moolakata.store.entities.users import Group
+
+        g = s.get(Group, group_id)
+        accounts.update_group(s, accounts.by_login(s, "admin"), g, name, active, None)
+    with server.db.read(unscoped="test") as s:
+        g = s.get(Group, group_id)
+        assert (g.name, g.active) == (
+            "Kin" if "name" in fields else "Family",
+            "active" not in fields,
+        )
+    detail = '{"fields": [' + ", ".join(f'"{f}"' for f in fields) + "]}"
+    assert _new_activity(server, before) == (
+        [("group.updated", admin_id, "group", group_id, None, True, detail)] if fields else []
+    )
