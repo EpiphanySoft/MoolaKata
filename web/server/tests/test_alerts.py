@@ -972,3 +972,168 @@ def test_an_opened_alert_is_emailed_to_each_who_chose_each_alert_and_has_an_addr
         names = {u.id: u.username for u in s.scalars(select(User))}
         states = sorted((names[st.userId], st.emailedAt) for st in s.scalars(select(AlertState)))
     assert states == [("admin", T0), ("dee", T0)]
+
+
+def test_an_alert_email_links_its_fix_or_the_alerts_screen_from_the_public_url(server, monkeypatch):
+    """S12.11.1, S12.11.3: an alert's email links to the place to fix it, named by its fix, or
+    else to the Alerts screen. Links in emails are built from the public URL (a dev server's
+    own address without one); with neither, the email goes without a link."""
+    import dataclasses
+
+    fixable = _alert("backups")
+    fixable.fix, fixable.link = "Backups", "/ui/settings/backups"
+    plain = _alert("prices")
+
+    def where() -> list[str]:
+        with server.db.read(unscoped="test") as s:
+            return [alerts._where(s, server, a) for a in (fixable, plain)]
+
+    assert where() == ["", ""]
+    monkeypatch.setattr(server, "config", dataclasses.replace(server.config, dev=True, port=37999))
+    assert where() == [
+        "Backups: https://localhost:37999/ui/settings/backups\n\n",
+        "See it: https://localhost:37999/ui/alerts\n\n",
+    ]
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "publicUrl", "https://money.home.lan", None)
+    assert where() == [
+        "Backups: https://money.home.lan/ui/settings/backups\n\n",
+        "See it: https://money.home.lan/ui/alerts\n\n",
+    ]
+
+
+def test_seen_and_dismissed_mark_each_persons_own_state_of_that_alert(server, frozen):
+    """S12.11.2, S12.11.3: opening the screen marks the user's alerts seen and Dismiss hides
+    one for the user alone, each on that user's own state of that alert. Read unscoped, as the
+    alerts task reads: only the code's own filters pick the state."""
+    from sqlalchemy import select
+
+    from moolakata.store.entities.alerts import Alert, AlertState
+    from moolakata.store.entities.users import User
+
+    bea = make_user(server, "bea", admin=True)
+    older, newer = _alert("backups", opened=T0 - dt.timedelta(hours=1)), _alert("prices")
+    with server.db.tx(unscoped="test") as s:
+        ada = s.scalars(select(User).where(User.username == "admin")).one()
+        users = {ada.id: "admin", bea.id: "bea"}
+        s.add_all([older, newer])
+        s.flush()
+        # As an opened alert's email leaves them (S12.11.5): emailed, not yet seen.
+        s.add_all([
+            AlertState(alertId=a.id, userId=u, emailedAt=T0) for a in (older, newer) for u in users
+        ])  # fmt: skip
+    at(minutes=1)
+    with server.db.tx(unscoped="test") as s:
+        alerts.mark_seen(s, ada.id, True)
+        alerts.mark_seen(s, bea.id, True)
+    at(minutes=2)
+    with server.db.tx(unscoped="test") as s:
+        assert alerts.dismiss(s, ada.id, True, older.id)
+    seen, dismissed = T0 + dt.timedelta(minutes=1), T0 + dt.timedelta(minutes=2)
+    with server.db.read(unscoped="test") as s:
+        titles = {a.id: a.title for a in s.scalars(select(Alert))}
+        states = sorted(
+            (users[st.userId], titles[st.alertId], st.emailedAt, st.seenAt, st.dismissedAt)
+            for st in s.scalars(select(AlertState))
+        )
+        shown = {
+            name: [
+                (a.title, st.seenAt, st.dismissedAt)
+                for a, st in s.execute(alerts.visible(s, uid, True)).all()
+            ]
+            for uid, name in users.items()
+        }
+    assert states == [
+        ("admin", "backups", T0, dismissed, dismissed),
+        ("admin", "prices", T0, seen, None),
+        ("bea", "backups", T0, seen, None),
+        ("bea", "prices", T0, seen, None),
+    ]
+    assert shown == {
+        "admin": [("prices", seen, None), ("backups", dismissed, dismissed)],
+        "bea": [("prices", seen, None), ("backups", seen, None)],
+    }
+
+
+def _shown(server, user_id: str, admin: bool) -> list[str]:
+    """The titles of the alerts `user_id` sees, read unscoped as the daily summary reads them
+    (S12.11.5): only `visible`'s own filters choose them."""
+    with server.db.read(unscoped="test") as s:
+        return [a.title for a, _ in s.execute(alerts.visible(s, user_id, admin)).all()]
+
+
+def test_each_person_sees_their_own_alerts_and_an_admin_the_admins_but_those_they_own(
+    server, frozen
+):
+    """S12.11.1, S12.11.2: a user sees the alerts for them; an admin also the admins' alerts,
+    but for one they have as the owner of what failed, which they see once, as their own."""
+    from sqlalchemy import select
+
+    from moolakata.store.entities.users import User
+
+    bea, jane = make_user(server, "bea", admin=True), make_user(server, "jane")
+    with server.db.tx(unscoped="test") as s:
+        ada = s.scalars(select(User).where(User.username == "admin")).one()
+        s.add_all([
+            _alert("prices"),
+            _alert(f"prices:{ada.id}", ada.id),
+            _alert(f"occasion:{jane.id}", jane.id),
+        ])  # fmt: skip
+    assert _shown(server, ada.id, True) == [f"prices:{ada.id}"]
+    assert _shown(server, bea.id, True) == ["prices"]
+    assert _shown(server, jane.id, False) == [f"occasion:{jane.id}"]
+
+
+def test_a_persons_alerts_come_newest_opened_first(server, frozen):
+    """S12.11.3: the Alerts screen lists open alerts newest first; the query states it, so
+    the rows come in that order however the database returns them."""
+    from sqlalchemy import text
+
+    jane = make_user(server, "jane")
+    with server.db.tx(unscoped="test") as s:
+        s.add_all([
+            _alert(key, jane.id, opened=T0 - dt.timedelta(days=days))
+            for key, days in (("two days", 2), ("today", 0), ("a day", 1))
+        ])  # fmt: skip
+    with server.db.read(unscoped="test") as s:
+        orders = []
+        try:
+            for reverse in (0, 1):
+                s.execute(text(f"PRAGMA reverse_unordered_selects = {reverse}"))
+                orders.append([a.title for a, _ in s.execute(alerts.visible(s, jane.id, False))])
+        finally:
+            s.execute(text("PRAGMA reverse_unordered_selects = 0"))
+    assert orders == [["today", "a day", "two days"]] * 2
+
+
+def _resolved_ago(server, user_id: str, **ago) -> None:
+    with server.db.tx(unscoped="test") as s:
+        s.add(_alert(f"resolved {ago}", user_id, opened=T0 - dt.timedelta(days=200),
+                     resolved=T0 - dt.timedelta(**ago)))  # fmt: skip
+
+
+def test_a_resolved_alert_stays_listed_for_90_days_and_an_open_one_while_it_lasts(server, frozen):
+    """S12.11.2: resolved alerts stay listed for 90 days; an open one, however old, while its
+    cause lasts."""
+    jane = make_user(server, "jane")
+    with server.db.tx(unscoped="test") as s:
+        s.add(_alert("open", jane.id, opened=T0 - dt.timedelta(days=400)))
+    _resolved_ago(server, jane.id, days=89, hours=23, minutes=59)
+    _resolved_ago(server, jane.id, days=90, minutes=1)
+    assert sorted(_shown(server, jane.id, False)) == [
+        "open",
+        "resolved {'days': 89, 'hours': 23, 'minutes': 59}",
+    ]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a resolved alert is still listed at exactly 90 days; a span kept "
+    "and then gone ends at its instant (S12.11.2)",
+)
+def test_a_resolved_alert_is_gone_from_the_list_at_exactly_90_days(server, frozen):
+    """S12.11.2: resolved alerts stay listed for 90 days, and like every span kept and then
+    gone, it ends at its instant: at exactly 90 days the alert is no longer listed."""
+    jane = make_user(server, "jane")
+    _resolved_ago(server, jane.id, days=90)
+    assert _shown(server, jane.id, False) == []
