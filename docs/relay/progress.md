@@ -126,3 +126,23 @@ Doubts:
 1. send_2, 10, 11 (the From line `send` writes): with SMTP set up `deliver` replaces From with the sender, so it is only ever seen in a written email's file, which Settings › Email lists and opens without it (who for, subject, when; Open shows To, Subject and text). I pinned it as part of the file being a whole email (RFC 5322 §3.6 requires From), read from the file's text. If a written file's From is judged unread text, the three move to `equivalent:` ("unread text").
 2. send_44 (`XXmoolakata.localXX`): killed by pinning the Message-ID's domain, which the code states (and `ui/settings.py`'s test email shares); the rule I meant is that it never names the server's host (send_43). If only that rule stands, 44 is `equivalent:` (any fixed domain of its own does).
 3. send_79, 83, 87 (`once`): I queued them rather than kill them with a session committed twice, a shape no caller makes; a direct test could pin "one start per queued email" if that is judged a rule.
+
+## Batch 23
+
+Files: `web/server/tests/test_mail.py`.
+
+Counts (21): killed 18, standing 0, queued 3, bug 0, still left 0.
+
+Killed by: `test_a_written_email_is_the_servers_alone_in_a_folder_made_where_configured` (_file_2, 4, 5, 7, 8, 29, 32: a configured mail folder whose parent doesn't exist yet is made with it, mode 0700, each email 0600, under umask 022; 2, 5 and 8 also by batch 22's written-email tests, whose `config` data directory isn't made yet); `test_with_the_clock_fixed_emails_are_named_by_it_in_the_order_written` (_file_16: S12.9, a fixed clock's emails named by its instant and a count in the order written); `test_emails_two_servers_write_in_one_instant_are_both_kept` (_file_17: with the clock running, two processes' emails in one microsecond, each with its own count, are two files; `clock.now` held at one instant without freezing it, and `mail._counter` set fresh for each as a new process has it); `test_in_dev_mode_a_written_email_also_prints_its_links` (_write_5, 6, 7, 8: S17.7, "their links printed": the log line ends with each https link, not an http one); `test_the_queue_lists_what_waits_oldest_first_until_the_instant_its_link_expires` (waiting_8, 14, 18: S16.2, oldest first with rows written out of order, an email expiring this instant and a refused one not listed, notes items 9 and 16a, each with its queuedAt); `test_a_waiting_email_with_no_message_kept_reads_as_an_empty_one` (waiting_32: notes item 22, a hand-made unrefused row with no message reads as an empty one; only refused rows lose it, and those the filter leaves out); `test_queued_emails_are_removed_from_the_instant_their_links_expire_and_counted` (expire_10: S16.2, from the instant on, the refused one as old with them, counted). Queue rows are made through the `server` world's database as `send` leaves them (`_queue`). Each was tried first against a scratch copy of the module (notes, item 1): exactly these 18 failed, the 3 below passed.
+
+Queued:
+- `moolakata.mail.xǁMailerǁwaiting__mutmut_26` — equivalent: `_class=None` gives the default policy's own message factory, EmailMessage (as batch 21's written_14); the argument could go (`remove:`).
+- `moolakata.mail.xǁMailerǁwaiting__mutmut_29` — equivalent: `_class` left out, the same.
+- `moolakata.mail.xǁMailerǁexpire__mutmut_4` — equivalent: `unscoped=None` leaves the session with no scope, and scoping reads only selects (`do_orm_execute` returns at once for a bulk DELETE, and no flush runs), so the same rows go; the reason itself is unread text (notes, item 4).
+
+Proof: `EpiphanySoft/MoolaKata:47413533849`, killed 18, survived 3 (the three queued), about 33 minutes.
+
+Doubts:
+1. `test_a_written_email_is_the_servers_alone_in_a_folder_made_where_configured` (_file_4, 7, 29, 32): no requirement names the mail folder's modes; S14.2 sets 0600 in a 0700 directory for receipts and links, and the mail folder holds working links in the clear (S15.1.7), so I read the code's 0700/0600 as that rule. If it should be written into S14.2 or S16.2, that is a requirements line, not a test change.
+2. `test_emails_two_servers_write_in_one_instant_are_both_kept` (_file_17): it holds `clock.now` at one instant without freezing it and sets `mail._counter` fresh per write, standing in for two processes. One server process writes the folder today, so the clash needs two processes (or a restart) in one microsecond; if the random suffix isn't judged a rule, the test goes and _17 is queued `equivalent:` (a count tells one process's emails apart as well).
+3. expire_4: scoping lets a bulk DELETE through a session that names no scope at all (`_scope` in scoping.py reads only selects). Not this batch's to change; it may be worth an issue that an unscoped write isn't refused as an unscoped read is.
