@@ -90,3 +90,19 @@ Doubts:
 3. The proof reports 29, 58 and 132 "not run" though their lines run in every signed-in request; they are queued either way.
 
 Ruling (the coordinator's, after the batch): the access log's user id is S13.7.9's rule ("user ids, record ids, routes and outcomes" are what a log line holds), so `x__resolve__mutmut_132` is killed by `test_the_access_log_line_names_the_requests_user` (`test_deps_caller.py`: a signed-in request's access line reads `GET /ui/api/session 200 <its user's id>`; a scratch-copy trial showed it killed), and is added to `batch-6.names`, so batch 6's proof covers it. Batch 5 now counts killed 31, standing 0, queued 4, bug 0, still left 0 (35).
+
+## Batch 6
+
+Files: `web/server/tests/test_portfolios.py` (six tests added; the ruling's test for batch 5 is in `test_deps_caller.py`, its own commit). Real users, accounts, trades and portfolios made through the API; an avatar set on the user row by hand (no route sets one in a test); `value_of` called directly on a day (note 2) in the user's read session. Stubbed: none. Two pass-through wrappers: `valuation._tiers` is wrapped to count the price asks (it still answers), and `clock.now` moves a microsecond on at each reading during one save (note 24).
+
+Counts: killed 38, standing 0, queued 0, bug 0, still left 0 (38).
+
+- killed: *All my accounts*, the whole row (name, implicit, its reader's name and avatar, access, VT, its accounts, value, shared with 0, no notes, version 1: `shape` 14, 34-36, 39, 40, 45, 46); a portfolio names its owner and face to who reads it, and how many others hold it only to who may share it (owner 1, a reader 0: `shape` 53-57, 63, 84); an investing account counts its holdings at their prices, a checking account its cash (`value_of` 19, 23); the value on a day at that day's prices, the day's prices asked once for every investing account (`value_of` 6, 9, 20, 24); a name of exactly 80 kept, 81 refused, a benchmark not of the three refused, an account the maker can't see refused, each at its field with its code and words (`_check` 4, 5, 9, 17-19, 24, 32-34, 45, 54-56); an account taken out at the instant another is put in, by the saver (`_set_members` 21, 22, 24).
+- For the owner (note 3, counted killed): `value_of`'s `day` is never passed (both callers, `shape`'s, value today), so `value_of` 6, 9, 20, 24 differ only through the direct test. remove: the `day` parameter, or keep it as `valuation.account_value`'s peers do.
+- Batch 5's `x__resolve__mutmut_132` (ruling) is in this batch's names: killed in this proof.
+
+Proof: `pguerrant/MoolaKata:47440131180`, success: killed 39 (38 and batch 5's ruling).
+
+Doubts:
+1. 6 and 9 (`price_ahead` asked for today, not the day) change no value, only how many times prices are asked (three asks for two accounts, not one); they are killed by counting `_tiers`' asks, the rule `price_ahead` states (a read over many accounts asks once per owner). If that is not a rule you want pinned, they are `equivalent:` (and `remove:` with the `day` parameter).
+2. Outside the batch: a save's portfolio row gets its `updatedAt` from the store's flush stamp (`mapping._touch`, its own clock reading; `_portfolio_update`'s `p.updatedAt = clock.now()` is another), so under a moving clock the row and its accounts' rows carry different instants. Store-wide, not pinned here; for note 24's owner if it matters.
