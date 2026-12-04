@@ -1352,6 +1352,37 @@ def test_an_earlier_outbox_moves_every_email_past_what_isnt_one_or_cant_be_read(
     ]
 
 
+def test_an_earlier_outbox_email_whose_file_goes_before_its_removal_still_moves_in(
+    server, monkeypatch
+):
+    """A file gone between its adoption and its removal (another hand took it) is no
+    failure: the email is queued all the same, and the emptied folder goes."""
+    import contextlib
+    import datetime as dt
+
+    folder = server.config.outbox_dir
+    folder.mkdir(parents=True)
+    at = dt.datetime(2026, 10, 17, 12, 0, tzinfo=dt.UTC)
+    path = _outbox_file(
+        folder, "20261017-120000-000000-0000000a.eml", at, To="fay@x.lan", Subject="Hi"
+    )
+    real = server.services.mailer.db()
+
+    class Db:
+        """The server's database, but its file goes once the adoption has committed."""
+
+        @contextlib.contextmanager
+        def tx(self, **kw):
+            with real.tx(**kw) as s:
+                yield s
+            path.unlink()
+
+    monkeypatch.setattr(server.services.mailer, "db", Db)
+    assert server.services.mailer.adopt_outbox() == 1
+    assert [r.recipient for r in _queued(server)] == ["fay@x.lan"]
+    assert not folder.exists()
+
+
 def test_an_earlier_outbox_email_with_no_recipient_or_subject_moves_in_with_them_blank(server):
     import datetime as dt
 
