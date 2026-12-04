@@ -1129,7 +1129,7 @@ def test_a_resolved_alert_stays_listed_for_90_days_and_an_open_one_while_it_last
 @pytest.mark.xfail(
     strict=True,
     reason="mutation bug: a resolved alert is still listed at exactly 90 days; a span kept "
-    "and then gone ends at its instant (S12.11.2)",
+    "and then gone ends at its instant (S12.11.2) (See GH #812)",
 )
 def test_a_resolved_alert_is_gone_from_the_list_at_exactly_90_days(server, frozen):
     """S12.11.2: resolved alerts stay listed for 90 days, and like every span kept and then
@@ -1137,3 +1137,87 @@ def test_a_resolved_alert_is_gone_from_the_list_at_exactly_90_days(server, froze
     jane = make_user(server, "jane")
     _resolved_ago(server, jane.id, days=90)
     assert _shown(server, jane.id, False) == []
+
+
+def test_an_admins_alert_gives_way_only_to_the_admins_own_alert_of_that_cause_and_episode(
+    server, frozen
+):
+    """S12.11.2: a cause raised for admins and for the owner of what failed reaches an admin
+    who is that owner once, as the owner's alert: theirs (the admins' key and their id),
+    opened, and of the same episode (open with it, or resolved with it). Any other alert of
+    theirs leaves the admins' one listed."""
+    from sqlalchemy import select
+
+    from moolakata.store.entities.users import User
+
+    jane = make_user(server, "jane")
+    earlier = T0 - dt.timedelta(days=1)
+    with server.db.tx(unscoped="test") as s:
+        ada = s.scalars(select(User).where(User.username == "admin")).one()
+        s.add_all([
+            # The same episode, open, and resolved together: told once, as ada's own.
+            _alert("prices"), _alert(f"prices:{ada.id}", ada.id),
+            _alert("explorer", resolved=earlier),
+            _alert(f"explorer:{ada.id}", ada.id, resolved=earlier),
+            # Ada's alert of an earlier episode, resolved before the admins' one opened again.
+            _alert("node"),
+            _alert(f"node:{ada.id}", ada.id, opened=earlier - dt.timedelta(days=1),
+                   resolved=earlier),
+            # Hand-made: an owner's alert waiting to open (they open together).
+            _alert("backups"), _alert(f"backups:{ada.id}", ada.id, opened=None),
+            # Hand-made: ada's key on another user's alert (the key carries its user's id).
+            _alert("sync"), _alert(f"sync:{ada.id}", jane.id),
+        ])  # fmt: skip
+    assert sorted(_shown(server, ada.id, True)) == sorted([
+        f"prices:{ada.id}", f"explorer:{ada.id}", "node", f"node:{ada.id}", "backups", "sync",
+    ])  # fmt: skip
+
+
+def test_the_badge_counts_open_alerts_not_seen_and_opening_the_screen_marks_each_once(
+    server, frozen
+):
+    """S12.11.3, S12.11.4: the badge counts the user's open alerts they have not seen (an
+    emailed one among them) nor dismissed; opening the screen marks those seen, each at the
+    first opening, on the user's own state. Read unscoped, as the alerts task reads: only the
+    code's own filters pick the alerts."""
+    from sqlalchemy import select
+
+    from moolakata.store.entities.alerts import Alert, AlertState
+
+    jane = make_user(server, "jane")
+    fresh, emailed, seen, dismissed = (
+        _alert(key, jane.id) for key in ("fresh", "emailed", "seen", "dismissed")
+    )
+    with server.db.tx(unscoped="test") as s:
+        s.add_all([fresh, emailed, seen, dismissed, _alert("resolved", jane.id, resolved=T0),
+                   _alert("prices")])  # fmt: skip
+        s.flush()
+        s.add_all([
+            AlertState(alertId=emailed.id, userId=jane.id, emailedAt=T0),
+            AlertState(alertId=seen.id, userId=jane.id, seenAt=T0),
+        ])  # fmt: skip
+    with server.db.tx(unscoped="test") as s:
+        assert alerts.dismiss(s, jane.id, False, dismissed.id)
+    with server.db.read(unscoped="test") as s:
+        assert alerts.unseen(s, jane.id, False) == 2
+    for minutes in (1, 2):
+        at(minutes=minutes)
+        with server.db.tx(unscoped="test") as s:
+            alerts.mark_seen(s, jane.id, False)
+    with server.db.read(unscoped="test") as s:
+        assert alerts.unseen(s, jane.id, False) == 0
+        titles = {a.id: a.title for a in s.scalars(select(Alert))}
+        # What opening the screen leaves on a resolved alert's state is read by nothing
+        # (the screen and the badge read seen of open alerts only), so it is left out.
+        states = sorted(
+            (titles[st.alertId], st.userId, st.seenAt)
+            for st in s.scalars(select(AlertState))
+            if titles[st.alertId] != "resolved"
+        )
+    first = T0 + dt.timedelta(minutes=1)
+    assert states == [
+        ("dismissed", jane.id, T0),
+        ("emailed", jane.id, first),
+        ("fresh", jane.id, first),
+        ("seen", jane.id, T0),
+    ]
