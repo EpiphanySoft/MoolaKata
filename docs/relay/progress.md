@@ -54,3 +54,39 @@ Doubts:
 2. `test_hypercorns_own_errors_go_to_the_servers_log` (hypercorn_config_9) states that Hypercorn's errors are logged, never dropped; the log line's text and logger name stay unpinned (10, 11, 12 queued as unread text).
 3. test_config.py's `test_the_first_signal_ends_the_streams_and_a_repeat_within_a_second_is_the_same` raises its signal only when its stand-in is handed `"app"`, so under `run_35` (app None) it waits forever rather than failing (a timeout in a mutation run, not a kill). My new test signals from the listener's serve whatever app it gets; the old test is test_config.py's (not this lane's file) and left as it is.
 4. The proof's mail job made its own stats again (the `docs/relay/` doccheck failure, notes item 17; #802 was still open at this batch's start) and took about 65 minutes.
+
+## Batch 21
+
+Merged current MojoKata main (eaa698f9, #802 merged) first, as notes item 17 says; `mail.py` is unchanged by it.
+
+Files: `web/server/tests/test_mail.py`.
+
+Counts (40): killed 23, standing 0, queued 17, bug 0, still left 0.
+
+Killed by: `test_each_security_connects_by_its_own_client_naming_the_host_and_waiting_20_seconds` (deliver_15, 16, 17, 19, 21, 25, 32; 34 and 37 also by batch 20's `test_the_vetted_socket_waits_20_seconds`: TLS through SMTP_SSL, STARTTLS and none through SMTP, each naming the host and waiting 20 seconds, S13.5, S16.2); `test_tls_and_starttls_verify_the_servers_certificate_and_its_name` (deliver_14, 22, 26, 45: with no context smtplib makes an unverified one); `test_a_username_with_no_password_saved_signs_in_with_an_empty_one` (deliver_51); `test_written_emails_are_listed_newest_first_at_their_utc_time_with_headers_decoded` (written_5, 7, 11, 18, 20); `test_an_unreadable_file_is_passed_over_and_the_emails_after_it_still_listed` (written_29); `test_a_written_email_with_no_recipient_or_subject_lists_them_blank` (written_44, 50); `test_an_opened_email_reads_as_its_recipient_subject_and_text` (read_written_15). SMTP's two clients are stood in (an outside boundary, as the file's other deliver tests do); the mail folder's files are written as the server writes them (`bytes(EmailMessage)`). Each was tried first against a scratch copy of the module (notes, item 1): exactly these 23 failed, the 17 below passed.
+
+Queued:
+- `moolakata.mail.x_deliver__mutmut_7` — equivalent: the guard's port reaches only its resolver, and the system's (`getaddrinfo`) answers the same addresses for any port, so the address connected to is the same (notes, item 18); Guard.check's port could go (`remove:`) or a resolver stand-in that reads it would be stricter than the real one.
+- `moolakata.mail.x_deliver__mutmut_53` — equivalent: `del msg["from"]`: EmailMessage deletes a header by name whatever its case.
+- `moolakata.mail.x_deliver__mutmut_54` — equivalent: `del msg["FROM"]`, the same.
+- `moolakata.mail.x_deliver__mutmut_57` — equivalent: the From header goes out as `from:`; header field names are case-insensitive (RFC 5322 §1.2.2), so every SMTP server and mail client reads it the same (notes, item 18).
+- `moolakata.mail.x_deliver__mutmut_58` — equivalent: the same as `FROM:`.
+- `moolakata.mail.x_written__mutmut_14` — equivalent: `_class=None` gives the default policy's own message factory, EmailMessage; the argument restates it and could go (`remove:`).
+- `moolakata.mail.x_written__mutmut_17` — equivalent: `_class` left out, the same.
+- `moolakata.mail.x_written__mutmut_42` — equivalent: `msg["to"]`: EmailMessage reads a header by name whatever its case.
+- `moolakata.mail.x_written__mutmut_43` — equivalent: `msg["TO"]`, the same.
+- `moolakata.mail.x_written__mutmut_48` — equivalent: `msg["subject"]`, the same.
+- `moolakata.mail.x_written__mutmut_49` — equivalent: `msg["SUBJECT"]`, the same.
+- `moolakata.mail.x_read_written__mutmut_7` — equivalent: `_class=None`, as written_14.
+- `moolakata.mail.x_read_written__mutmut_10` — equivalent: `_class` left out, as written_17.
+- `moolakata.mail.x_read_written__mutmut_13` — equivalent: `msg['to']`, a header read by name whatever its case.
+- `moolakata.mail.x_read_written__mutmut_14` — equivalent: `msg['TO']`, the same.
+- `moolakata.mail.x_read_written__mutmut_16` — equivalent: `msg['subject']`, the same.
+- `moolakata.mail.x_read_written__mutmut_17` — equivalent: `msg['SUBJECT']`, the same.
+
+Proof: `EpiphanySoft/MoolaKata:47388859219`, killed 23, survived 17 (the seventeen queued). Its stats no longer failed on the doccheck layout test: about 50 minutes.
+
+Doubts:
+1. `test_tls_and_starttls_verify_the_servers_certificate_and_its_name` (deliver_14, 22, 26, 45): S16.2 says sign-in goes "only over an encrypted connection" and S13.5 that TLS names the host, but no requirement says in words that SMTP's certificate is verified. I read it as the rule (an unverified TLS hands the password to whoever answers; `_vetted`'s docstring says "verifies the host"). If S16.2 should say it, that is a requirements line, not a test change.
+2. `test_a_username_with_no_password_saved_signs_in_with_an_empty_one` (deliver_51): Save allows a username with no password over STARTTLS or TLS, and the code sends an empty password; I pinned that rather than queue `shape:`. If a username without a password should be refused at Save, the test goes and `_51` is queued `shape:`.
+3. `test_a_written_email_with_no_recipient_or_subject_lists_them_blank` (written_44, 50): the server always writes To and Subject, so only a file put in the folder by hand lacks them (as `notes.eml` in the existing test); killed per notes item 3, and could also be `shape:` if the list should skip such files.
