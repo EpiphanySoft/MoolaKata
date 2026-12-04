@@ -431,3 +431,43 @@ Doubts for the coordinator:
    code says, though `link-not-active`'s words say "Only an active link's copy"; S11.9.2.1 names
    no state. If the owner holds a paused link's key back, the words stay; if not, they might say
    "an active or paused link's".
+
+## Batch 11
+
+Files: `web/server/tests/test_copies.py` (`copies.py`'s file, as batch 10). Tests: the no-key
+refusal added to `test_a_copys_key_lock_and_unlock_are_refused_for_a_link_or_person_it_isnt_for`;
+new `test_a_copy_is_shown_unlocked_at_the_time_its_words_opened_it`,
+`test_wrong_words_and_a_reset_are_recorded_as_whose_about_the_link_for_admins`,
+`test_a_restart_records_a_release_only_for_a_live_links_copy_with_a_key`,
+`test_a_copys_sweep_keeps_a_receipt_its_copy_or_its_own_links_late_files_name`,
+`test_an_unlocks_receipts_arent_swept_until_what_waited_is_applied`. Nothing stubbed: the
+restart and sweep tests add hand-made `Link`, `LinkFile` and copy `File` rows (notes 22); the
+last sets a hook on the `unlock.opened` checkpoint, as `test_races.py` does.
+
+Counts: killed 29, standing 0, queued 5, bug 0, still left 0 (34).
+
+Queued:
+
+- `x_unlock__mutmut_52`, `x_unlock__mutmut_65`, `x_lock__mutmut_27`: equivalent: unread text:
+  the `unscoped=` reason of a write session (`None` in its place leaves the session unscoped,
+  which differs only for a read of a table with an access view, and these sessions only add an
+  Activity row) (notes 4).
+- `x_orphans__mutmut_3`: equivalent: `for_person=None` reads as `False` in `Copies.get`
+  (`if o is not None and for_person`), as batch 2's `x_enqueue__mutmut_100`.
+- `x_orphans__mutmut_26`: equivalent: without `LinkFile.fileName.is_not(None)` a late receipt
+  not yet fetched adds `None` to the kept names, and the sweep asks only `f.name in names`, which
+  a `None` never matches; `named` is `orphans`' inner function, so no direct test can see it.
+
+Proof: `EpiphanySoft/MoolaKata:47435767266`: killed 29, survived 5 (the 5 queued above).
+
+Tried first against all 34 in a scratch copy (notes 1): the same outcome.
+
+Doubts for the coordinator:
+
+1. `x_unlock__mutmut_78` to `_80` (the `unlock.opened` checkpoint's name) are killed by a test
+   that hooks it to sweep the copy's receipts there: nothing goes while the unlock's apply is
+   under way (S11.9.5.3), and the same file goes once it is done. The hook asserts it ran, so a
+   renamed point fails the test.
+2. `x_orphans__mutmut_23`, `_24`, `_25` are killed by the sweep test: a `None` inside the
+   `where` reaches SQL as `NULL` (no row read, so this link's late receipt is swept), and
+   without the link filter another link's row named `elsewhere.mkr` keeps that file here.
