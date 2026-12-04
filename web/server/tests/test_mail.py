@@ -1056,3 +1056,198 @@ def test_a_queued_email_starts_the_mail_task_once_its_transaction_has_committed(
         mailer.send(s, Email("dave@x.lan", "hello", "1"))
         assert started == [], "not before it is committed"
     assert started == [1], "once, with the email there to send"
+
+
+def test_a_written_email_is_the_servers_alone_in_a_folder_made_where_configured(stored, config):
+    """The mail folder holds working links in the clear (S15.1.7): made where it is configured,
+    with any folder above it, mode 0700, and each email in it 0600, set when written whatever
+    the process's umask (as receipts and links are, S14.2)."""
+    import dataclasses
+    import os
+    import stat
+
+    from moolakata.mail import Email
+
+    folder = config.data_dir.parent / "elsewhere" / "mail"
+    config = dataclasses.replace(config, mail_folder=folder)
+    old = os.umask(0o022)
+    try:
+        _sent_and_written(config, Email("dave@x.lan", "reset", "1"))
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+    (path,) = folder.iterdir()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_with_the_clock_fixed_emails_are_named_by_it_in_the_order_written(stored, config):
+    """The generated mockup (S12.9) is built on a fixed clock and comes out the same every
+    time: emails written in its one instant are told apart by a count, in the order written."""
+    import datetime as dt
+
+    from moolakata import clock
+    from moolakata.mail import Email
+
+    clock.fix(dt.datetime(2026, 10, 17, 12, 0, 0, 5, tzinfo=dt.UTC))
+    try:
+        _sent_and_written(
+            config, *(Email(f"{n}@x.lan", "reset", "1") for n in ("dave", "erin", "fay"))
+        )
+    finally:
+        clock.fix(None)
+    names = sorted(p.name for p in config.mail_dir.glob("*.eml"))
+    assert all(n.startswith("20261017-120000-000005-") for n in names), names
+    counts = [int(n.removesuffix(".eml").rsplit("-", 1)[1], 16) for n in names]
+    assert counts == [counts[0], counts[0] + 1, counts[0] + 2], names
+
+
+def test_emails_two_servers_write_in_one_instant_are_both_kept(stored, config, monkeypatch):
+    """A running server's emails are told apart by a random suffix, never a count that starts
+    over with each process: two written in the same microsecond by two processes (each with
+    its own count) are two files, neither refused for the other's name."""
+    import datetime as dt
+    import itertools
+
+    from moolakata import clock, mail
+    from moolakata.mail import Email
+
+    at = dt.datetime(2026, 10, 17, 12, 0, tzinfo=dt.UTC)
+    monkeypatch.setattr(clock, "now", lambda: at)  # one instant, the clock running
+    for who in ("dave", "erin"):
+        monkeypatch.setattr(mail, "_counter", itertools.count(1))  # each process's own
+        _sent_and_written(config, Email(f"{who}@x.lan", "reset", "1"))
+    assert sorted(w.to for w in written(config)) == ["dave@x.lan", "erin@x.lan"]
+
+
+def test_in_dev_mode_a_written_email_also_prints_its_links(stored, config, caplog):
+    """S17.7: in dev mode emails are written to the mail folder and their links printed, each
+    https link in the text, nothing else of it."""
+    import dataclasses
+    import logging
+
+    from moolakata.mail import Email
+
+    config = dataclasses.replace(config, dev=True)
+    body = (
+        "Choose your password: https://localhost:8443/ui/reset#tok1\n"
+        "or https://localhost:8443/ui/reset#tok2 (not http://plain.lan/x)\n"
+    )
+    with caplog.at_level(logging.INFO, logger="moolakata.mail"):
+        (msg,) = _sent_and_written(config, Email("dave@x.lan", "Reset", body))
+    assert msg.get_content() == body, "written as well"
+    (line,) = [r.getMessage() for r in caplog.records if r.name == "moolakata.mail"]
+    assert line.endswith(
+        " https://localhost:8443/ui/reset#tok1 https://localhost:8443/ui/reset#tok2"
+    ), line
+
+
+def _queue(server, *rows):
+    """Puts emails in the queue as `Mailer.send` leaves them, one dict of fields each."""
+    from email.message import EmailMessage
+
+    from moolakata import ids
+    from moolakata.store.entities.core import QueuedEmail
+
+    made = []
+    with server.db.tx(unscoped="test") as s:
+        for row in rows:
+            msg = EmailMessage()
+            msg["To"], msg["Subject"] = row["recipient"], row["subject"]
+            msg.set_content("https://mk.test/ui/reset#token\n")
+            fields = {"id": ids.new_id("Email"), "message": msg.as_string(), **row}
+            s.add(QueuedEmail(**fields))
+            made.append(fields["id"])
+    return made
+
+
+def test_the_queue_lists_what_waits_oldest_first_until_the_instant_its_link_expires(server):
+    """S16.2: Settings › Email's queue, and the mail task's order, is what is still to be sent,
+    oldest first, each with when it was queued; an email whose link expires this instant, or
+    one refused outright, waits no more (an expiry counts from its instant on)."""
+    import datetime as dt
+
+    from moolakata import clock
+
+    now = dt.datetime(2026, 10, 17, 12, 0, tzinfo=dt.UTC)
+    hour = dt.timedelta(hours=1)
+    rows = [
+        # Written to the database out of their queued order, and of their expiries'.
+        dict(recipient="c@x.lan", subject="third", queuedAt=now - hour, expiresAt=now + hour),
+        dict(
+            recipient="a@x.lan", subject="first", queuedAt=now - 3 * hour, expiresAt=now + 3 * hour
+        ),
+        dict(
+            recipient="b@x.lan", subject="second", queuedAt=now - 2 * hour, expiresAt=now + 2 * hour
+        ),
+        dict(recipient="d@x.lan", subject="expired", queuedAt=now - 4 * hour, expiresAt=now),
+        dict(
+            recipient="e@x.lan",
+            subject="refused",
+            queuedAt=now - 5 * hour,
+            expiresAt=now + hour,
+            message=None,
+            refusedAt=now - hour,
+            error="550 no such user",
+        ),
+    ]
+    clock.fix(now)
+    try:
+        c, a, b, _, _ = _queue(server, *rows)
+        waiting = server.services.mailer.waiting()
+    finally:
+        clock.fix(None)
+    assert [(w.id, w.recipient, w.subject, w.queuedAt) for w in waiting] == [
+        (a, "a@x.lan", "first", now - 3 * hour),
+        (b, "b@x.lan", "second", now - 2 * hour),
+        (c, "c@x.lan", "third", now - hour),
+    ]
+    assert [str(w.message["To"]) for w in waiting] == ["a@x.lan", "b@x.lan", "c@x.lan"]
+
+
+def test_a_waiting_email_with_no_message_kept_reads_as_an_empty_one(server):
+    """Only a refused email loses its message, and a refused one waits no more; one kept
+    without it all the same (a row made by hand) is listed as an empty message, never
+    as text of its own."""
+    import datetime as dt
+
+    now = dt.datetime.now(dt.UTC)
+    hour = dt.timedelta(hours=1)
+    (made,) = _queue(
+        server,
+        dict(recipient="a@x.lan", subject="s", queuedAt=now, expiresAt=now + hour, message=None),
+    )
+    (w,) = server.services.mailer.waiting()
+    assert w.id == made
+    assert w.message.as_string() == "\n" and w.message.get_payload() == ""
+
+
+def test_queued_emails_are_removed_from_the_instant_their_links_expire_and_counted(server):
+    """S16.2: a queued email goes, sent or not, once its link has expired, from that instant
+    on, and a refused one as old with it; each one removed is counted."""
+    import datetime as dt
+
+    from moolakata import clock
+
+    now = dt.datetime(2026, 10, 17, 12, 0, tzinfo=dt.UTC)
+    tick = dt.timedelta(microseconds=1)
+    _queue(
+        server,
+        dict(recipient="a@x.lan", subject="s", queuedAt=now - tick, expiresAt=now - tick),
+        dict(recipient="b@x.lan", subject="s", queuedAt=now - tick, expiresAt=now),
+        dict(recipient="c@x.lan", subject="s", queuedAt=now - tick, expiresAt=now + tick),
+        dict(
+            recipient="d@x.lan",
+            subject="s",
+            queuedAt=now - tick,
+            expiresAt=now,
+            message=None,
+            refusedAt=now - tick,
+            error="550",
+        ),
+    )
+    clock.fix(now)
+    try:
+        assert server.services.mailer.expire() == 3
+        assert [w.recipient for w in server.services.mailer.waiting()] == ["c@x.lan"]
+    finally:
+        clock.fix(None)
