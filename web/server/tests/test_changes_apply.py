@@ -304,3 +304,61 @@ def test_a_second_apply_meanwhile_leaves_the_first_nothing_to_fault(server, lock
     assert changes.waiting(server.config.data_dir, link_id) == []
     assert list(changes.inbox(server.config.data_dir, link_id).iterdir()) == []
     assert _items(o) == ["Acct_1"] and _link(server, link_id).lastError is None
+
+
+# Every part a change can carry, each in its shape: what `_shape` lets through.
+WELL_FORMED = {
+    "seq": 7,
+    "removed": ["Acct_0"],
+    "narrowed": [{"id": "Acct_1", "viewers": ["Per_1"]}],
+    "items": [{"id": "Acct_1", "kind": "account", "version": 3}],
+    "docsRemoved": [{"itemId": "Acct_1", "path": "notes", "viewer": "Per_1"}],
+    "docs": [
+        {"itemId": "Acct_1", "path": "plan", "viewer": "Per_1", "body": {"x": 1}},
+        {"itemId": "Acct_1", "path": "log", "viewer": "", "append": True, "body": {"items": []}},
+    ],
+    "filesRemoved": ["File_0"],
+    "files": [{"id": "File_1", "itemId": "Acct_1", "sha256": "ab", "length": 5}],
+}
+DOC = {"itemId": "Acct_1", "path": "plan", "viewer": "Per_1", "body": {}}
+FILE = {"id": "File_1", "itemId": "Acct_1", "sha256": "ab"}
+
+
+def test_a_change_with_every_part_in_its_shape_is_let_through():
+    assert changes._shape(WELL_FORMED) is None
+    assert changes._shape({"seq": None}) is None, "every part may be left out"
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        {"removed": "Acct_0"},
+        {"removed": [1]},
+        {"narrowed": [{"viewers": ["Per_1"]}]},
+        {"narrowed": [{"id": "Acct_1", "viewers": [1]}]},
+        {"items": [{"kind": "account"}]},
+        {"items": [{"id": "Acct_1"}]},
+        {"items": [{"id": "Acct_1", "kind": "account", "version": "3"}]},
+        {"docsRemoved": [{"path": "notes", "viewer": "Per_1"}]},
+        {"docsRemoved": [{"itemId": "Acct_1", "viewer": "Per_1"}]},
+        {"docsRemoved": [{"itemId": "Acct_1", "path": "notes"}]},
+        {"docs": [{k: v for k, v in DOC.items() if k != "itemId"}]},
+        {"docs": [{k: v for k, v in DOC.items() if k != "path"}]},
+        {"docs": [{k: v for k, v in DOC.items() if k != "viewer"}]},
+        {"docs": [{k: v for k, v in DOC.items() if k != "body"}]},
+        {"docs": [{**DOC, "append": True, "body": {"items": "x"}}]},
+        {"filesRemoved": [1]},
+        {"files": [{k: v for k, v in FILE.items() if k != "id"}]},
+        {"files": [{k: v for k, v in FILE.items() if k != "itemId"}]},
+        {"files": [{k: v for k, v in FILE.items() if k != "sha256"}]},
+        {"files": [{**FILE, "length": "5"}]},
+    ],
+    ids=lambda p: repr(p)[:60],
+)
+def test_a_change_with_any_part_out_of_its_shape_is_refused_whole(part):
+    # S11.9.5.3: a signed change that isn't one is refused before any of it is applied, each
+    # part checked: a list of texts, rows holding each key they're read by as text, a whole
+    # number where one is counted, an appended doc's body a list of items.
+    with pytest.raises(changes.ChangeError) as e:
+        changes._shape({**WELL_FORMED, **part})
+    assert str(e.value) == "change 7 isn't in the shape of a change"
