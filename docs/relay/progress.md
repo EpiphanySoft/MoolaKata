@@ -249,3 +249,67 @@ Doubts for the coordinator:
 2. The receipt test sends 20 MB + 1 byte in memory (0.04 s here) to show a `file` answer isn't
    held to the 20 MB JSON ceiling (link-protocol.md §1.4); its other side, one past
    `max_receipt()`, is cut off on its stated length alone, no bytes sent.
+
+## Batch 8
+
+Files: `web/server/tests/test_link_client.py` (batch 7's file for `client.py`; a `linked`
+fixture added beside its `wire`: the stand-in peer signs its answer with its own key to the
+call it answers; the same stub, the network at `net.network`, nothing else). Tests:
+`test_an_answers_time_is_held_to_when_it_arrived_not_to_when_its_body_was_read`,
+`test_a_peer_that_cant_be_reached_is_named_by_its_address`,
+`test_a_refusal_made_before_the_call_could_be_signed_is_said_in_this_servers_words`,
+`test_an_answer_the_peers_key_didnt_sign_is_refused_saying_why`,
+`test_a_signed_answer_from_400_up_is_a_refusal_quoting_a_code_this_server_doesnt_know`,
+`test_a_signed_refusal_without_a_code_in_shape_is_refused_in_this_servers_words`,
+`test_a_signed_answer_with_no_body_is_one_with_no_fields`. The arrival test stands a clock in
+for `time.time` that moves two minutes while the body is read.
+
+Counts: killed 19, standing 0, queued 19, bug 0, still left 0 (38).
+
+Queued:
+
+- `x_call__mutmut_5`, `x_call__mutmut_7`: equivalent: JSON's default spacing in the call's body;
+  the signature covers the bytes sent, whatever they are, and the peer's JSON parser reads them
+  alike (as batch 1's sealed-part spacing). The body grows by a byte per comma and colon.
+- `x_call__mutmut_23`: equivalent: `"post"` for `"POST"` in `sign_request`: it upper-cases the
+  method it signs (link-protocol.md §3.1, "method, upper case").
+- `x_call__mutmut_54`: equivalent: `"post"` for `"POST"` in the request: httpx upper-cases a
+  request's method (`Request.__init__`).
+- `x_call__mutmut_27`, `_28`, `_30`, `_31`, `_35`, `_36`, `_39`, `_40`: equivalent: a header
+  name in another case: HTTP header names are case-insensitive (RFC 9110 §5.1), and the
+  receiving gate reads them so (Starlette's headers, `call.header`).
+- `x_call__mutmut_68`: equivalent: `"MK-LINK-SIGNATURE" not in r.headers`: httpx's `Headers`
+  match names regardless of case.
+- `x_call__mutmut_33`: equivalent: `APPLICATION/JSON`: a media type's case doesn't matter
+  (RFC 9110 §8.3.1), and the gate reads only whether it starts `application/octet-stream`.
+- `x_call__mutmut_29`, `x_call__mutmut_32`: equivalent: no `Content-Type`, or
+  `XXapplication/jsonXX`: the gate reads a call's body as JSON unless its type starts
+  `application/octet-stream` (`gate.py`), so a missing or other type is read alike, and
+  link-protocol.md §3.1 names no type (doubt 1).
+- `x_call__mutmut_76`: equivalent: `refusal(code, None)` for an unsigned refusal: its three
+  codes (limit, locked, too-large) each have their own words; the status is read only in the
+  fallback for a code without any.
+- `x_call__mutmut_112`, `x_call__mutmut_113`: equivalent: unread text: the address and path go
+  only into `_refused`'s log line.
+
+Proof: `EpiphanySoft/MoolaKata:47409631309`: killed 19, survived 19 (the 19 queued above).
+Tried first against all 38 in a scratch copy (notes 1): the same outcome.
+
+Doubts for the coordinator:
+
+1. `x_call__mutmut_29`, `_32`: if link-protocol.md §3.1 should name `Content-Type:
+   application/json` for a JSON call (as it is sent), a test of the call's headers kills both;
+   queued `equivalent:` meanwhile, since no receiver tells them apart (notes 18).
+2. `x_call__mutmut_108` is killed by a peer's signed answer with no body (`{}` for a 200, this
+   server's `refused` for a 409); a MoolaKata peer never sends one (the gate's `answer` always
+   writes JSON), so it is the code's rule for a peer out of shape (notes 3); a `shape:` call is
+   the owner's.
+3. Side bug, not a survivor's outcome, so no test: `_refused` quotes any `_CODE`-shaped code
+   it doesn't know, and `refusal`'s `link-` branch then words a peer's made-up `link-<x>` as
+   its state: a signed 409 with code `link-hacked-call-your-bank` becomes "The link is
+   hacked-call-your-bank on the other server." (checked in a shell), words a peer chose in
+   this server's message, against S13.8.3/S13.7.9's intent. `told` could fall back to `refused`
+   for a `link-` code that isn't a state. Worth an issue.
+4. Side bug, the same kind: a signed answer whose body isn't JSON (`b"oops"`) raises
+   `json.JSONDecodeError` out of `call`, not a `LinkError`, so `manage.call`'s `except LinkError`
+   doesn't record it on the link. Only a linked peer's key can sign one. Worth an issue.
