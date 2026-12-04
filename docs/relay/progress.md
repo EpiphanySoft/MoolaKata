@@ -75,3 +75,51 @@ Doubts for the coordinator:
    two kept changes' sizes: S11.9.5.4 says "reaches", so after #188 the next pull at the cap
    would ask the registry alone; the test only pins that nothing at the cap is discarded, which
    holds both now and after.
+
+## Batch 3
+
+Files: `web/server/tests/test_changes_apply.py` (new: `apply`'s rules need an open copy and a
+locked one's inbox; batch 2's `test_changes_inbox.py` is about the way in, so its `_peer` and
+`_keyed` helpers are imported from there).
+
+Counts: killed 37, standing 0, queued 3, bug 0, still left 0 (40).
+
+Queued:
+
+- `x_apply__mutmut_3`: equivalent: `for_person=None` reads as `False` in `Copies.get`
+  (`if o is not None and for_person`), as batch 2's `x_enqueue__mutmut_100`.
+- `x_apply__mutmut_229`: equivalent: `"or replace"` for `"OR REPLACE"`: SQL keywords are read
+  regardless of case, so the statement is the same.
+- `x_apply__mutmut_237`: remove: the `or 0` in the `Applied` row's `int(change.get("seq") or 0)`
+  is never reached with a falsy sequence: a change that isn't a paused link's removals and has
+  none (or 0) is refused above (`seq == last`, last being at least 0), and the removals
+  `continue` before the insert; the row could take the `seq` checked above.
+
+Proof: `EpiphanySoft/MoolaKata:47364391745`: killed 37, survived 3 (the 3 queued above).
+
+Doubts for the coordinator:
+
+1. Bug found on the side, not a survivor's outcome, so no test was added: **two applies at
+   once apply the same change twice** (an unlock's apply and a pull's apply can overlap on one
+   inbox: `receipt_files(...).busy()` counts, it doesn't exclude). The second finds its files
+   gone (what `missing_ok` on lines 269-270 allows, killed by
+   `test_a_second_apply_meanwhile_leaves_the_first_nothing_to_fault`), but its transaction has
+   already applied the changes it opened again. For an `append` doc that doubles records:
+   applying [b] onto [a] with a second apply at the `apply.opened` checkpoint leaves
+   `["b", "b", "a"]` (checked in a scratch test, removed). Worth an issue (S11.4, S17.5.10):
+   the apply could hold a per-link lock, or check `Applied` again inside its transaction.
+2. `x_apply__mutmut_15` (`return 1` for an empty inbox) is killed by a direct test of `apply`'s
+   count (note 3); neither caller reads the count (`enqueue` and `copies.unlock` drop it), so a
+   `remove:` of the return value is the owner's, as batch 2's doubt 1 about `enqueue`'s.
+3. The "doesn't follow" refusal quotes the last sequence, `({last})`, without `shown`: `last`
+   is the peer's earlier sequence (from the same apply, any length; from `Applied`, at most
+   19 digits). A 251-digit sequence sent twice is refused as
+   `change (not shown) doesn't follow the last one applied (1000…0)`, the 251 digits in full.
+   The test asserts only up to the `(` so it doesn't pin this; S13.7.9 may want `shown` there.
+4. `x_apply__mutmut_130` (every refusal passed through `shown`) is killed only by a refusal over
+   200 characters: a removals change with a 161-digit sequence (allowed by `shown`), so this
+   server's message around it runs to 208. The test states that this server's own words are
+   recorded whole; a contrived input, but the only way to tell them apart.
+5. `_long_seq` relies on Python's `int()` error quoting 200 characters of the text (`%.200R`),
+   which pushes it past `SHOWN_MAX`; it asserts only the fallback (`ValueError`), not Python's
+   wording.
