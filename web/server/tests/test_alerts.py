@@ -823,3 +823,152 @@ def test_a_users_alert_reaches_them_only_while_they_are_an_active_local_user(ser
             for n, a in sent.items()
         }
     assert told == {"jane": ["jane"], "ivy": [], "rex": [], "lin": []}
+
+
+def _stored(server) -> list:
+    from sqlalchemy import select
+
+    from moolakata.store.entities.alerts import Alert
+
+    with server.db.read(unscoped="test") as s:
+        return list(s.scalars(select(Alert)))
+
+
+def test_a_cause_with_a_delay_opens_its_alert_once_it_has_held_that_long(server, frozen):
+    """S12.11.2: a source failing opens its alert once it has failed for the threshold
+    (Settings › Alerts, 48 hours), from when it last answered; until then the waiting alert
+    follows its cause's words without opening."""
+    failing_source(server, ok_hours_ago=10)
+    assert alerts.evaluate(server) == []
+    at(hours=37, minutes=59)
+    assert alerts.evaluate(server) == []
+    (a,) = _stored(server)
+    assert (a.title, a.openedAt) == ("Tiingo failing for 47 hours", None)
+    at(hours=38)
+    assert [a.title for a in alerts.evaluate(server)] == ["Tiingo failing for 2 days"]
+    (a,) = _stored(server)
+    assert a.openedAt == T0 + dt.timedelta(hours=38)
+
+
+def test_a_new_alert_shows_its_causes_icon(server, frozen):
+    failing_source(server, ok_hours_ago=50)
+    assert [a.icon for a in alerts.evaluate(server)] == ["sync"]
+    assert [a.icon for a in _stored(server)] == ["sync"]
+
+
+def test_while_two_checks_fail_each_keeps_its_own_alerts(server, frozen):
+    """S12.11.2: a check that fails leaves its alerts as they are, whichever other checks
+    fail in the same run."""
+    failing_source(server, ok_hours_ago=50)
+    with server.db.tx(unscoped="test") as s:
+        s.add(TaskRun(name="backups", startedAt=T0, finishedAt=T0, error="disk full"))
+    assert len(alerts.evaluate(server)) == 2
+    set_source_error(server, None)
+    with server.db.tx(unscoped="test") as s:
+        s.get(TaskRun, "backups").error = None
+    with broken_check("price_sources"), broken_check("backups"):
+        alerts.evaluate(server)
+    assert sorted((a.causeKey, a.resolvedAt) for a in _stored(server)) == [
+        ("backups", None),
+        ("prices:tiingo", None),
+    ]
+
+
+def test_an_alert_resolved_while_the_checks_run_keeps_how_it_ended(server, frozen):
+    """S12.11.2: a person who clears a cause while the checks run resolves its alert then;
+    the run, which read it open, neither resolves it again nor rewrites or opens it, and goes
+    on to the alerts after it."""
+    from sqlalchemy import select
+
+    from moolakata.store.entities.alerts import Alert
+
+    def alert(key, opened=T0):
+        return Alert(id=ids.new_id("Alert"), kind="import-left-out", causeKey=key,
+                     title=f"old {key}", seenSince=T0, openedAt=opened)  # fmt: skip
+
+    def meanwhile(s, server):
+        list(s.scalars(select(Alert)))  # the run's read has begun: what it sees is fixed
+        with server.db.tx(unscoped="test") as w:
+            alerts.resolve(w, "left-out:a", "its rows were added")
+            alerts.resolve(w, "left-out:c", "its rows were added")
+        for key in ("left-out:a", "left-out:b"):
+            yield alerts.Cause(key=key, kind="import-left-out", title=f"new {key}")
+        # left-out:c's cause is cleared.
+
+    with server.db.tx(unscoped="test") as s:
+        s.add_all([alert("left-out:a", opened=None), alert("left-out:b"), alert("left-out:c")])
+    at(hours=1)
+    alerts.CHECKS.append(meanwhile)
+    try:
+        assert alerts.evaluate(server) == []
+    finally:
+        alerts.CHECKS.remove(meanwhile)
+    resolved = T0 + dt.timedelta(hours=1)
+    got = [(a.causeKey, a.title, a.openedAt, a.resolvedAt, a.resolution) for a in _stored(server)]
+    assert sorted(got) == [
+        ("left-out:a", "old left-out:a", None, resolved, "its rows were added"),
+        ("left-out:b", "new left-out:b", T0, None, None),
+        ("left-out:c", "old left-out:c", T0, resolved, "its rows were added"),
+    ]
+
+
+def test_an_opened_alert_tells_its_recipients_streams_a_count_only(server, frozen, monkeypatch):
+    """S12.6, S12.11: each alert that opens tells the live streams of those it reaches that
+    one more is open, never its title; the screen reads it through the API. The live stream
+    is stood in for: what it is told is the rule."""
+    bea = make_user(server, "bea", admin=True)
+    make_user(server, "jane")
+    told = []
+    monkeypatch.setattr(server.events, "publish", lambda *a, **kw: told.append((a, kw)))
+    with server.db.tx(unscoped="test") as s:
+        s.add(TaskRun(name="backups", startedAt=T0, finishedAt=T0, error="disk full"))
+    alerts.evaluate(server)
+    with server.db.read(unscoped="test") as s:
+        from moolakata.auth.users import admin_ids
+
+        admins = sorted(admin_ids(s))
+    assert bea.id in admins and len(admins) == 2
+    assert [(a, sorted(kw), sorted(kw.get("users") or [])) for a, kw in told] == [
+        (("alert", {"count": 1}), ["users"], admins)
+    ]
+
+
+def test_an_opened_alert_is_emailed_to_each_who_chose_each_alert_and_has_an_address(server, frozen):
+    """S12.11.1: an alert that opens is emailed once to each of those it reaches who chose
+    *each alert* and has an email address, with its title, its words and a link to fix it;
+    each one's state records when."""
+    from sqlalchemy import select
+
+    from moolakata.store.entities.alerts import AlertState
+    from moolakata.store.entities.users import User
+
+    made = {n: make_user(server, n, admin=True) for n in ("bea", "cal", "dee")}
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "smtpHost", "smtp.home.lan", None)
+        settings.put(s, "publicUrl", "https://money.home.lan", None)
+        # bea keeps the daily summary; cal chose each alert but has no address.
+        cal = s.get(User, made["cal"].id)
+        cal.alertEmails, cal.email = "each", None
+        s.get(User, made["dee"].id).alertEmails = "each"
+        s.add(TaskRun(name="backups", startedAt=T0, finishedAt=T0, error="disk full"))
+    alerts.evaluate(server)
+    sent = sorted(
+        (w.recipient, w.subject, w.message.get_content()) for w in server.services.mailer.waiting()
+    )
+
+    def body(name):
+        return (
+            f"Hello {name},\n\nBackup failed\ndisk full\n\n"
+            "Backups: https://money.home.lan/ui/settings/backups\n\n"
+            "Alerts resolve by themselves when their cause clears. Choose how they "
+            "reach you in Profile.\n"
+        )
+
+    assert sent == [
+        ("admin@home.lan", "MoolaKata alert: Backup failed", body("Ada Admin")),
+        ("dee@home.lan", "MoolaKata alert: Backup failed", body("Dee")),
+    ]
+    with server.db.read(unscoped="test") as s:
+        names = {u.id: u.username for u in s.scalars(select(User))}
+        states = sorted((names[st.userId], st.emailedAt) for st in s.scalars(select(AlertState)))
+    assert states == [("admin", T0), ("dee", T0)]
