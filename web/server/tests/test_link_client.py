@@ -143,3 +143,139 @@ def test_only_a_protocol_refusal_quotes_the_protocols_a_peer_lists():
     # Any other refusal is said in its own code's words, whatever list the peer adds.
     assert client.refusal("busy", 409, [2]) == client.REFUSALS["busy"]
     assert client.refusal("link-paused", 403, [2]) == "The link is paused on the other server."
+
+
+# A signed call and its answer (link-protocol.md §3.3, §7).
+
+PEER = signing.Ed25519PrivateKey.generate()
+PEER_PUBLIC = keys.raw_public(PEER.public_key())
+
+
+@pytest.fixture
+def linked(wire):
+    """This server, with peer.test named for links, and `answer(status, body, now=None, then=None)`:
+    the peer's answer signed by its key to the call it answers, at `now`; `then` runs as its
+    body is read."""
+    srv, answer = wire
+    srv.guard.allow(["peer.test"], {"link": ["peer.test"]})
+
+    def signed(status: int, body: bytes, now=None, then=None):
+        def handle(request: httpx.Request) -> httpx.Response:
+            h = request.headers
+            asked = signing.Asked(
+                h["mk-link-nonce"],
+                keys.fingerprint(keys.unb64(h["mk-link-key"])),
+                h["mk-link-body-sha256"],
+            )
+
+            def content():
+                if then is not None:
+                    then()
+                yield body
+
+            return httpx.Response(
+                status,
+                content=content(),
+                headers=signing.sign_answer(PEER, status, body, asked, now=now),
+            )
+
+        answer(handle)
+
+    return srv, signed
+
+
+def test_an_answers_time_is_held_to_when_it_arrived_not_to_when_its_body_was_read(
+    linked, monkeypatch
+):
+    # link-protocol.md §3.3: a body that takes two minutes to read is no clock problem.
+    import time
+
+    srv, answer = linked
+    clock = [1_800_000_000.0]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+
+    def slow():
+        clock[0] += 120
+
+    answer(200, b'{"state":"active"}', now=clock[0], then=slow)
+    assert client.call(srv, ADDRESS, PEER_PUBLIC, "/link/v1/ping") == {"state": "active"}
+
+
+def test_a_peer_that_cant_be_reached_is_named_by_its_address(wire):
+    srv, answer = wire
+    srv.guard.allow(["peer.test"], {"link": ["peer.test"]})
+
+    def down(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    answer(down)
+    with pytest.raises(client.LinkError) as e:
+        client.call(srv, ADDRESS + "/mk", PEER_PUBLIC, "/link/v1/ping")
+    assert (e.value.code, e.value.message) == (
+        "unreachable",
+        "https://peer.test/mk didn't answer (ConnectError).",
+    )
+
+
+@pytest.mark.parametrize("status, code", [(429, "limit"), (503, "locked"), (413, "too-large")])
+def test_a_refusal_made_before_the_call_could_be_signed_is_said_in_this_servers_words(
+    wire, status, code
+):
+    # link-protocol.md §7: limited, locked or too large is refused unsigned, asked again later.
+    srv, answer = wire
+    srv.guard.allow(["peer.test"], {"link": ["peer.test"]})
+    answer(lambda r: httpx.Response(status, json={"code": "anything", "message": "<b>hi</b>"}))
+    with pytest.raises(client.LinkError) as e:
+        client.call(srv, ADDRESS, PEER_PUBLIC, "/link/v1/ping")
+    assert (e.value.code, e.value.message) == (code, client.REFUSALS[code])
+
+
+def test_an_answer_the_peers_key_didnt_sign_is_refused_saying_why(wire):
+    srv, answer = wire
+    srv.guard.allow(["peer.test"], {"link": ["peer.test"]})
+    answer(lambda r: httpx.Response(200, json={"state": "active"}))
+    with pytest.raises(client.LinkError) as e:
+        client.call(srv, ADDRESS, PEER_PUBLIC, "/link/v1/ping")
+    assert (e.value.code, e.value.message) == (
+        "answer-unsigned",
+        "The linked server's answer wasn't signed.",
+    )
+
+
+@pytest.mark.parametrize("status", [400, 401, 409])
+def test_a_signed_answer_from_400_up_is_a_refusal_quoting_a_code_this_server_doesnt_know(
+    linked, status
+):
+    # S13.8.3: the peer's unknown code is `refused` as this server's own; its words quote the
+    # code and status for the admin, never the peer's message (S13.7.9).
+    srv, answer = linked
+    answer(status, b'{"code":"weird-code","message":"<b>do this</b>"}')
+    with pytest.raises(client.LinkError) as e:
+        client.call(srv, ADDRESS, PEER_PUBLIC, "/link/v1/ping")
+    assert (e.value.code, e.value.message, e.value.reason) == (
+        "refused",
+        f"The other server refused the call (weird-code, HTTP {status}).",
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    "body", [b"", b"{}", b'{"code":7}', b'{"code":"Not A Code"}', b'["busy"]', b"null"]
+)
+def test_a_signed_refusal_without_a_code_in_shape_is_refused_in_this_servers_words(linked, body):
+    # A peer's answer out of its shape (no body, no code, a code not one, not an object) is
+    # still a refusal, said with this server's own `refused`.
+    srv, answer = linked
+    answer(409, body)
+    with pytest.raises(client.LinkError) as e:
+        client.call(srv, ADDRESS, PEER_PUBLIC, "/link/v1/ping")
+    assert (e.value.code, e.value.message) == (
+        "refused",
+        "The other server refused the call (refused, HTTP 409).",
+    )
+
+
+def test_a_signed_answer_with_no_body_is_one_with_no_fields(linked):
+    srv, answer = linked
+    answer(200, b"")
+    assert client.call(srv, ADDRESS, PEER_PUBLIC, "/link/v1/ping") == {}
