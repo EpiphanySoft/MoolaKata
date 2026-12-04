@@ -700,3 +700,126 @@ def test_a_pledges_period_names_its_year_only_when_not_this_one():
     assert alerts._period("month", dt.date(2026, 9, 1), today) == "September"
     assert alerts._period("month", dt.date(2025, 12, 1), today) == "December 2025"
     assert alerts._period("year", dt.date(2025, 1, 1), today) == "2025"
+
+
+def _lisas_dates():
+    """Lisa's dates in 2026 as her gift plan gives them (S7.7.1): her birthday, her wedding
+    anniversary, Christmas, an anniversary given no name, one named by hand, and a custom
+    occasion named Birthday."""
+    from moolakata import gifts
+    from moolakata.store.entities.education import Occasion, Person
+
+    lisa = Person(id="Prsn_lisa", name="Lisa", sex="female", birthMonth=3, birthDay=9)
+
+    def occasion(kind, **kw):
+        return Occasion(id=ids.new_id("Occsn"), giftPlanId="GPlan_lisa", kind=kind, **kw)
+
+    occasions = [
+        occasion("holiday", holiday="christmas"),
+        occasion("anniversary", month=5, day=1),
+        occasion("anniversary", name="First Date", month=6, day=1),
+        occasion("custom", name="Birthday", month=7, day=1),
+    ]
+    return gifts.dates_in(lisa, occasions, 2026, wedding=dt.date(2010, 6, 14))
+
+
+def _upcoming(date, days: int):
+    from moolakata import gifts
+
+    return gifts.Upcoming(gifts.Named("Prsn_lisa", "Lisa", False), date, days, True)
+
+
+def test_an_occasion_is_told_as_today_tomorrow_or_in_its_days():
+    """S7.7.3's *Lisa's birthday in 9 days*: on the day itself *today*, the day before
+    *tomorrow*, and the days left before that."""
+    birthday = _lisas_dates()[0]
+    assert [alerts.occasion_title(_upcoming(birthday, d)) for d in (0, 1, 2, 9)] == [
+        "Lisa's birthday today",
+        "Lisa's birthday tomorrow",
+        "Lisa's birthday in 2 days",
+        "Lisa's birthday in 9 days",
+    ]
+
+
+def test_an_occasion_the_app_names_is_lower_case_and_a_holiday_or_a_name_keeps_its_capitals():
+    """S7.7.3: a birthday and an anniversary given no name read as words in the sentence
+    (*Lisa's birthday*); a holiday and a date named by hand keep their names as written, even
+    one named Birthday."""
+    birthday, _wedding, *others = _lisas_dates()
+    assert [alerts.occasion_title(_upcoming(d, 9)) for d in [birthday, *others]] == [
+        "Lisa's birthday in 9 days",
+        "Lisa's Christmas in 9 days",
+        "Lisa's anniversary in 9 days",
+        "Lisa's First Date in 9 days",
+        "Lisa's Birthday in 9 days",
+    ]
+
+
+@pytest.mark.xfail(
+    strict=True, reason="mutation bug: a wedding anniversary's alert keeps its capital W"
+)
+def test_a_wedding_anniversary_is_told_in_lower_case():
+    """S7.7.1, S7.7.3: the wedding anniversary comes from the marriage, not a name anyone
+    gave, so it reads as words in the sentence, as a birthday does."""
+    wedding = _lisas_dates()[1]
+    assert alerts.occasion_title(_upcoming(wedding, 9)) == "Lisa's wedding anniversary in 9 days"
+
+
+def _alert(key: str, user_id=None, opened=T0, resolved=None):
+    from moolakata.store.entities.alerts import Alert
+
+    return Alert(id=ids.new_id("Alert"), kind="source-failing", causeKey=key, title=key,
+                 userId=user_id, seenSince=T0, openedAt=opened, resolvedAt=resolved)  # fmt: skip
+
+
+def test_an_admin_who_owns_what_failed_is_told_once_as_its_owner(server, frozen):
+    """S12.11.2: a cause raised for admins and for the owner of what failed reaches an admin
+    who is that owner once, as the owner's alert, while it is open. An admin whose own alert
+    is of another cause, not yet opened, or resolved is told as an admin."""
+    from sqlalchemy import select
+
+    from moolakata.store.entities.alerts import Alert
+    from moolakata.store.entities.users import User
+
+    bea, cal, dee = (make_user(server, n, admin=True) for n in ("bea", "cal", "dee"))
+    household = _alert("prices")
+    with server.db.tx(unscoped="test") as s:
+        ada = s.scalars(select(User).where(User.username == "admin")).one()
+        s.add_all([
+            household,
+            _alert(f"prices:{ada.id}", ada.id),
+            _alert(f"backups:{bea.id}", bea.id),
+            _alert(f"prices:{cal.id}", cal.id, opened=None),
+            _alert(f"prices:{dee.id}", dee.id, resolved=T0),
+        ])  # fmt: skip
+    with server.db.read(unscoped="test") as s:
+        told = sorted(u.username for u in alerts.recipients(s, s.get(Alert, household.id)))
+    assert told == ["bea", "cal", "dee"]
+
+
+def test_a_users_alert_reaches_them_only_while_they_are_an_active_local_user(server, frozen):
+    """S12.11.1.3: an alert for one user reaches that user; one deactivated, removed or of a
+    linked server is told nothing."""
+    from moolakata.store.entities.alerts import Alert
+    from moolakata.store.entities.links import Link
+    from moolakata.store.entities.users import User
+
+    names = ("jane", "ivy", "rex", "lin")
+    made = {n: make_user(server, n) for n in names}
+    with server.db.tx(unscoped="test") as s:
+        s.get(User, made["ivy"].id).active = False
+        s.get(User, made["rex"].id).deletedAt = T0
+        link = Link(id=ids.new_id("Link"), state="active", role="inviter")
+        s.add(link)
+        s.flush()
+        lin = s.get(User, made["lin"].id)
+        # A linked server's user signs in there: no password here (S11).
+        lin.linkId, lin.remoteId, lin.passwordHash = link.id, "lin", None
+        sent = {n: _alert(f"occasion:{u.id}", u.id) for n, u in made.items()}
+        s.add_all(sent.values())
+    with server.db.read(unscoped="test") as s:
+        told = {
+            n: [u.username for u in alerts.recipients(s, s.get(Alert, a.id))]
+            for n, a in sent.items()
+        }
+    assert told == {"jane": ["jane"], "ivy": [], "rex": [], "lin": []}
