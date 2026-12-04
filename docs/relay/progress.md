@@ -123,3 +123,20 @@ Doubts for the coordinator:
 5. `_long_seq` relies on Python's `int()` error quoting 200 characters of the text (`%.200R`),
    which pushes it past `SHOWN_MAX`; it asserts only the fallback (`ValueError`), not Python's
    wording.
+
+## Batch 4
+
+Merged MojoKata main (eaa698f9, with #802) first, as note 17 says: merge commit `a2cf440a`;
+the links modules are unchanged by it.
+
+Files: `web/server/tests/test_changes_apply.py` (`_shape` is `apply`'s check of each opened
+change, so its tests sit beside batch 3's; they test `_shape` directly, note 2, as its rule is
+the helper's own: each part in its shape, or the whole change refused).
+
+Counts: killed 60, standing 0, queued 0, bug 0, still left 0 (60).
+
+Proof: `EpiphanySoft/MoolaKata:47376881581`: killed 60.
+
+Doubts for the coordinator: none. One table test (20 cases, each one part of an otherwise
+well-formed change out of its shape) and one test that a change with every part in its shape,
+or none at all, is let through; tried against all 60 changes in memory before the proof.
