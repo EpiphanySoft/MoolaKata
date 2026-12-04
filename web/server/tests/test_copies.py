@@ -594,3 +594,67 @@ def test_an_unlocks_receipts_arent_swept_until_what_waited_is_applied(server, se
     assert r.status_code == 200, r.text
     assert swept == [0] and (d / "waiting.mkr").exists()
     assert copies.orphans(server, link_id) == 1, "named by nothing once the unlock is done"
+
+
+def test_a_sweep_clears_an_open_copys_leftovers_and_records_each_lock_as_unused(server, setup):
+    # S11.9.6.6: the sweep clears each open copy's files nothing names; S11.9.4, S11.8: a copy
+    # unused past linkReleaseMinutes locks, recorded about its link, for admins, as unused.
+    import os
+    import time
+
+    from moolakata.links import copies
+    from moolakata.store.entities.core import Activity
+
+    link_id, admin, jane, _ = setup
+    words = admin.post(f"/ui/api/settings/links/{link_id}/copy-key").json()["words"]
+    now = [1000.0]
+    server.copies.clock = lambda: now[0]
+    assert jane.post(f"/ui/api/linked/{link_id}/unlock", json={"words": " ".join(words)}).is_success
+    d = lcopy.folder(server.config.data_dir, link_id) / "receipts"
+    (d / "left.mkr").write_bytes(b"x")
+    old = time.time() - 3600
+    os.utime(d / "left.mkr", (old, old))
+    assert copies.sweep(server) == [], "used a moment ago, so still open"
+    assert not (d / "left.mkr").exists()
+    now[0] += 61 * 60
+    assert copies.sweep(server) == [link_id]
+    with server.db.read(unscoped="test") as s:
+        [row] = s.scalars(select(Activity).where(Activity.kind == "link.copy-locked")).all()
+        got = (row.actorId, row.subjectKind, row.subjectId, row.forAdmins, json.loads(row.detail))
+    assert got == (None, "link", link_id, True, {"why": "unused"})
+    texts = [e["text"] for e in admin.get("/ui/api/activity").json()["items"]]
+    assert "MoolaKata locked the linked copy from doe-parents (unused)" in texts
+
+
+def test_a_copys_size_counts_every_file_in_its_folder_and_its_receipts_alone(server, setup):
+    # Settings › Linked Servers shows a copy's size on disk and its number of receipts
+    # (S11.9.1): every file under its folder, and only the receipts folder's .mkr files.
+    link_id, admin, _, _ = setup
+
+    def shown():
+        [out] = admin.get("/ui/api/settings/links").json()["links"]
+        return out["linkedCopy"]["sizeBytes"], out["linkedCopy"]["receipts"]
+
+    assert shown() == (0, 0), "no folder yet"
+    path = lcopy.folder(server.config.data_dir, link_id)
+    path.mkdir(parents=True)
+    (path / "shared.db").write_bytes(b"x" * 5)
+    assert shown() == (5, 0), "no receipts folder yet"
+    (path / "receipts").mkdir()
+    (path / "inbox").mkdir()
+    (path / "receipts" / "a.mkr").write_bytes(b"x" * 3)
+    (path / "receipts" / "b.mkr").write_bytes(b"x" * 4)
+    (path / "receipts" / "c.mkr.tmp").write_bytes(b"x" * 2)
+    (path / "inbox" / "1.mks").write_bytes(b"x" * 6)
+    assert shown() == (20, 2)
+
+
+def test_a_copys_keys_are_derived_apart_and_the_same_in_every_release():
+    # S11.9.2.2: the database key and the private key each come from the copy key with
+    # HKDF-SHA256 under their own label. A copy on disk opens, and its stored public key
+    # matches, only while the derivation stays as it was made.
+    key = bytes(range(16))
+    db = lcopy._derive(key, lcopy.DB_LABEL)
+    assert db.hex() == "cb2e02630cb9db764557dfcdb81798e2c0c5ee55cc2f1819b1e2131c4f63cbe8"
+    assert lcopy._derive(key, lcopy.PRIVATE_LABEL) != db
+    assert lcopy.public_of(key) == "mkHKyvOQpvvE5htpZ0qAj_YbwIhStlV5H2w3Oe1C-FU"
