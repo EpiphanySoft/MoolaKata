@@ -6,6 +6,7 @@ import sqlite3
 
 import pytest
 from conftest import make_user, sign_in
+from sqlalchemy import select
 from test_accounts import wait_job
 
 from moolakata import clock, ids
@@ -201,6 +202,10 @@ def test_a_copys_key_lock_and_unlock_are_refused_for_a_link_or_person_it_isnt_fo
         return e.value.code, e.value.message
 
     assert refused(copies.make_key, "Link_none", jane_id) == ("not-found", "No such link.")
+    assert refused(copies.unlock, link_id, jane_id, "words") == (
+        "no-key",
+        "An admin hasn't created this copy's access key yet.",
+    )
     with server.db.tx(unscoped="test") as s:
         s.get(Link, link_id).state = "pending"
     assert refused(copies.make_key, link_id, jane_id) == (
@@ -443,3 +448,149 @@ def test_a_linked_photo_is_shown_as_a_jpeg_or_refused_when_it_cant_be(server, se
         "receipt-type",
         "That photo can't be shown.",
     )
+
+
+def test_a_copy_is_shown_unlocked_at_the_time_its_words_opened_it(server, setup):
+    # S11.9.3: the copy's state names who unlocked it and when.
+    import datetime as dt
+
+    link_id, admin, jane, _ = setup
+    words = admin.post(f"/ui/api/settings/links/{link_id}/copy-key").json()["words"]
+    at = clock.now().replace(microsecond=0) - dt.timedelta(minutes=5)
+    clock.fix(at)
+    try:
+        r = jane.post(f"/ui/api/linked/{link_id}/unlock", json={"words": " ".join(words)})
+    finally:
+        clock.fix(None)
+    assert r.status_code == 200, r.text
+    shown = jane.get(f"/ui/api/linked/{link_id}").json()["unlockedAt"]
+    assert dt.datetime.fromisoformat(shown.replace("Z", "+00:00")) == at
+
+
+def test_wrong_words_and_a_reset_are_recorded_as_whose_about_the_link_for_admins(server, setup):
+    # S11.8: a failed unlock is recorded as the person who tried, a reset as the admin who
+    # made it, each about the link and for admins.
+    from moolakata.links import copies
+    from moolakata.store.entities.core import Activity
+
+    link_id, admin, jane, _ = setup
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    admin_id = admin.get("/ui/api/session").json()["user"]["id"]
+    copies.make_key(server, link_id, admin_id)
+    wrong = " ".join(lcopy.phrase.to_words(bytes(16)))
+    with pytest.raises(lcopy.CopyError):
+        copies.unlock(server, link_id, jane_id, wrong)
+    copies.reset(server, link_id, admin_id)
+    with server.db.read(unscoped="test") as s:
+        rows = s.scalars(
+            select(Activity).where(
+                Activity.kind.in_(("link.copy-unlock-failed", "link.copy-reset"))
+            )
+        ).all()
+        got = sorted((a.kind, a.actorId, a.subjectKind, a.subjectId, a.forAdmins) for a in rows)
+    assert got == [
+        ("link.copy-reset", admin_id, "link", link_id, True),
+        ("link.copy-unlock-failed", jane_id, "link", link_id, True),
+    ]
+    texts = [e["text"] for e in admin.get("/ui/api/activity").json()["items"]]
+    assert "Jane gave wrong words for the linked copy from doe-parents" in texts
+    assert "Ada Admin reset the linked copy from doe-parents" in texts
+
+
+def test_a_restart_records_a_release_only_for_a_live_links_copy_with_a_key(server, setup):
+    # S11.9.4, S11.8: only an active or paused link's copy is ever open; an ended, pending or
+    # deleted link's isn't, and has no release to record.
+    from moolakata.links import copies
+    from moolakata.store.entities.core import Activity
+
+    def link(state: str, *, deleted: bool = False) -> str:
+        with server.db.tx(unscoped="test") as s:
+            row = Link(
+                id=ids.new_id("Link"),
+                state=state,
+                role="joiner",
+                peerName=f"peer-{state}",
+                address="https://peer.test",
+                copyPublicKey="p" * 43,
+            )
+            if deleted:
+                row.mark_deleted(None)
+            s.add(row)
+            return row.id
+
+    active, paused = link("active"), link("paused")
+    link("ended"), link("pending"), link("active", deleted=True)
+    with server.db.tx(unscoped="test") as s:
+        copies.record_restart(s)
+    with server.db.read(unscoped="test") as s:
+        got = set(s.scalars(select(Activity.subjectId).where(Activity.kind == "link.copy-locked")))
+    assert got == {active, paused}
+
+
+def test_a_copys_sweep_keeps_a_receipt_its_copy_or_its_own_links_late_files_name(server, setup):
+    # S11.9.6.6: a receipt file stays while a row of the copy names it, or a late receipt's
+    # row of this link does; a name on another link's row keeps nothing here.
+    import os
+    import time
+
+    from moolakata.links import copies, copydb
+    from moolakata.store.entities.links import LinkFile
+
+    link_id, admin, jane, _ = setup
+    words = admin.post(f"/ui/api/settings/links/{link_id}/copy-key").json()["words"]
+    jane.post(f"/ui/api/linked/{link_id}/unlock", json={"words": " ".join(words)})
+    with server.copies.get(link_id).engine.begin() as conn:
+        conn.execute(
+            copydb.File.insert().values(
+                id="Rcpt_copy",
+                itemId="Acct_x",
+                fileName="copy.mkr",
+                contentType="image/png",
+                length=1,
+                sha256="0" * 64,
+                meta="{}",
+            )
+        )
+    with server.db.tx(unscoped="test") as s:
+        other = Link(id=ids.new_id("Link"), state="active", role="joiner", peerName="other")
+        s.add(other)
+        s.flush()
+        for on, name in ((link_id, "late.mkr"), (other.id, "elsewhere.mkr"), (link_id, None)):
+            s.add(
+                LinkFile(linkId=on, fileId=ids.new_id("Rcpt"), missedAt=clock.now(), fileName=name)
+            )
+    d = lcopy.folder(server.config.data_dir, link_id) / "receipts"
+    old = time.time() - 3600
+    for name in ("copy.mkr", "late.mkr", "elsewhere.mkr"):
+        (d / name).write_bytes(b"x")
+        os.utime(d / name, (old, old))
+    assert copies.orphans(server, link_id) == 1
+    assert sorted(p.name for p in d.iterdir()) == ["copy.mkr", "late.mkr"]
+
+
+def test_an_unlocks_receipts_arent_swept_until_what_waited_is_applied(server, setup, monkeypatch):
+    # S11.9.5.3: from the copy's opening until the changes that waited are applied, their
+    # receipts are named only in the inbox, so the folder's sweep leaves it alone meanwhile.
+    import os
+    import time
+
+    from moolakata import checkpoints
+    from moolakata.links import copies
+
+    link_id, admin, jane, _ = setup
+    words = admin.post(f"/ui/api/settings/links/{link_id}/copy-key").json()["words"]
+    d = lcopy.folder(server.config.data_dir, link_id) / "receipts"
+    (d / "waiting.mkr").write_bytes(b"x")
+    old = time.time() - 3600
+    os.utime(d / "waiting.mkr", (old, old))
+    swept = []
+
+    def meanwhile():
+        assert server.copies.get(link_id) is not None, "the copy is open by now"
+        swept.append(copies.orphans(server, link_id))
+
+    monkeypatch.setitem(checkpoints.HOOKS, "unlock.opened", meanwhile)
+    r = jane.post(f"/ui/api/linked/{link_id}/unlock", json={"words": " ".join(words)})
+    assert r.status_code == 200, r.text
+    assert swept == [0] and (d / "waiting.mkr").exists()
+    assert copies.orphans(server, link_id) == 1, "named by nothing once the unlock is done"
