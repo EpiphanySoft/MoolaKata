@@ -2,16 +2,19 @@
 this machine: what it asks, what it takes as alive, and what it says either way."""
 
 import argparse
+import inspect
 import json
+import re
 import socket
 import ssl
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import httpx
 import pytest
 
-from moolakata import main
+from moolakata import main, paths
 from moolakata.listener import self_signed
 
 
@@ -97,3 +100,27 @@ def test_something_else_answering_fails_the_check_naming_its_status_on_stderr(tm
     with listening(502, b"<html>bad gateway</html>") as port:
         assert health(tmp_path, "proxy", port) == 1
     assert capsys.readouterr() == ("", "unhealthy: /healthz answered 502\n")
+
+
+def test_the_check_gives_up_before_the_images_health_check_stops_it(tmp_path, monkeypatch):
+    """S13.6: the check's own wait is under the image's HEALTHCHECK `--timeout`, so a server
+    that hangs fails the check saying why (on stderr, in Docker's health log) before Docker
+    stops it with nothing said; a wait of 0 or none at all would never ask. How far under is a
+    tuning value."""
+    dockerfile = (paths.WEB / "install" / "Dockerfile").read_text()
+    docker = int(re.search(r"^HEALTHCHECK .*--timeout=(\d+)s\b", dockerfile, re.M).group(1))
+    real_get = httpx.get
+    asked = []
+
+    def get(url, **kwargs):
+        asked.append(kwargs)
+        return real_get(url, **kwargs)
+
+    monkeypatch.setattr(httpx, "get", get)
+    with listening(200, status("ok")) as port:
+        assert health(tmp_path, "proxy", port) == 0
+    (kwargs,) = asked
+    default = inspect.signature(real_get).parameters["timeout"].default
+    timeout = httpx.Timeout(kwargs.get("timeout", default))
+    waits = [timeout.connect, timeout.read, timeout.write, timeout.pool]
+    assert all(w is not None and 0 < w < docker for w in waits), (waits, docker)
