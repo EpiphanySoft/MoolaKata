@@ -166,3 +166,42 @@ Doubts for the coordinator:
 2. The same `[:16]` head is passed to `sniff` in five other places (`connector/files.py`,
    `receipts/__init__.py`, `ui/imports.py` twice, `ui/linked.py`); a `SNIFF_HEAD` constant (12,
    what `sniff` reads) would make the number a stated rule, if the owner wants it.
+
+## Batch 6
+
+Files: `web/server/tests/test_changes_apply.py` (`_apply_one` is `apply`'s step for each change;
+its rules are tested directly on a copy's tables in memory, note 2, as
+`test_link_parts.py`'s two item-name tests already do; nothing stubbed).
+
+Counts: killed 78, standing 0, queued 5, bug 0, still left 0 (83).
+
+Queued:
+
+- `x__apply_one__mutmut_5`: equivalent: `gone = list(...)` for `gone += list(...)` in a full
+  change: `gone` is `[]` there, its first use, so both give the same list.
+- `x__apply_one__mutmut_42`: remove: the `or "[]"` in a narrowing's `json.loads(viewers or "[]")`
+  is never reached: `Item.viewers` is NOT NULL and only ever written as `json.dumps` of a list,
+  never empty text. (`ui/linked.py` has the same `or "[]"` when it reads the column.)
+- `x__apply_one__mutmut_209`, `x__apply_one__mutmut_327`: equivalent: `"or replace"` for
+  `"OR REPLACE"`: SQL keywords are read regardless of case (as batch 3's `x_apply__mutmut_229`).
+- `x__apply_one__mutmut_258`: equivalent: `select(None)` compiles to
+  `SELECT NULL FROM "File" WHERE id = ?`, which has a row exactly when the file's row is there;
+  only `had.first() is None` is read, so a waiting file's row is kept or added alike.
+
+Proof: `EpiphanySoft/MoolaKata:47388341069`: killed 78, survived 5 (the 5 queued above).
+
+Doubts for the coordinator:
+
+1. `x__apply_one__mutmut_227`, `_229` (a doc's body stored with JSON's default spacing) are
+   killed by the appended-piece test asserting the stored body `'{"items":[3]}'`. Unlike batch
+   1's sealed-part spacing, this text is what `GET /ui/api/linked/{id}/doc` serves as it is, so
+   I counted the compact form as the copy's output; if the owner reads it as spacing nobody
+   sees, they move to `equivalent:` and the test can compare parsed bodies instead.
+2. Killed by direct tests of a default `apply` never reaches (note 3): `_347`, `_349`, `_352`,
+   `_353` (an arrived file with no found type is `application/octet-stream`): `apply` builds
+   `types` from every name it passes, so the default is only the helper's. A `remove:` for it
+   (`types[f["id"]]`) is the owner's.
+3. An item's missing `version` (0), `ownerName` (""), and `asOf` (the change's, else "") are
+   pinned as the code states them: `_shape` lets them through (only `id` and `kind` are
+   required), though `serve.py` always sends all three. If R3.11's refusal of a missing field
+   should reach a peer's change too, `_shape` would refuse them and these defaults go.
