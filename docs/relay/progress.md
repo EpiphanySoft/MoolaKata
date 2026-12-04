@@ -146,3 +146,33 @@ Doubts:
 1. `test_a_written_email_is_the_servers_alone_in_a_folder_made_where_configured` (_file_4, 7, 29, 32): no requirement names the mail folder's modes; S14.2 sets 0600 in a 0700 directory for receipts and links, and the mail folder holds working links in the clear (S15.1.7), so I read the code's 0700/0600 as that rule. If it should be written into S14.2 or S16.2, that is a requirements line, not a test change.
 2. `test_emails_two_servers_write_in_one_instant_are_both_kept` (_file_17): it holds `clock.now` at one instant without freezing it and sets `mail._counter` fresh per write, standing in for two processes. One server process writes the folder today, so the clash needs two processes (or a restart) in one microsecond; if the random suffix isn't judged a rule, the test goes and _17 is queued `equivalent:` (a count tells one process's emails apart as well).
 3. expire_4: scoping lets a bulk DELETE through a session that names no scope at all (`_scope` in scoping.py reads only selects). Not this batch's to change; it may be worth an issue that an unscoped write isn't refused as an unscoped read is.
+
+## Batch 24
+
+Files: `web/server/tests/test_mail.py`.
+
+Counts (36): killed 24, standing 0, queued 12, bug 0, still left 0.
+
+Killed by: `test_an_earlier_outbox_email_moves_in_whole_queued_when_written_until_its_link_expires` (adopt_outbox_24, 62, 63, 64, 70, 77: S16.2, recipient and subject read as words with an RFC 2047 subject decoded, which compat32 leaves encoded; the whole message; queued at its file's time; expiring at the `X-MoolaKata-Expires` it carries, a week, not the default day; no refusal and no error); `test_an_earlier_outbox_refused_email_moves_in_set_aside_without_its_message` (adopt_outbox_15, 16, 31, 33, 34, 68, 42, 50, 74, 43, 51, 76: S16.2, a `.refused` file keeps only recipient, subject and an error, set aside at its file's time, waits no more, counted set aside, its file gone); `test_an_earlier_outbox_moves_every_email_past_what_isnt_one_or_cant_be_read` (adopt_outbox_17, 30: a non-email and an unreadable `.eml` listed ahead of an email, each passed over where it lies); `test_an_earlier_outbox_email_with_no_recipient_or_subject_moves_in_with_them_blank` (adopt_outbox_61, 67); `test_the_mail_task_counts_what_it_sent_and_sets_aside_a_refused_one_with_why` (send_waiting_23, 41: three queued, the middle one's recipient refused; two sent and counted 2, the refused one's message dropped, set aside at the fixed now, its error `describe(refusal)`; `deliver`, the SMTP boundary, stood in). Queue rows are made through the `server` world's database (`_queue`), outbox files as `bytes(EmailMessage)` with their mtime set. Each was tried first against a scratch copy of the module (notes, item 1): exactly these 24 failed, the 12 below passed.
+
+Queued:
+- `moolakata.mail.xǁMailerǁadopt_outbox__mutmut_8` — equivalent: unread text: `unscoped=None` leaves the session with no scope, and nothing checks the writes of a session that names neither a user nor a reason (#813), so the same rows are added (as batch 23's expire_4); once #813 is fixed, the outbox tests kill it.
+- `moolakata.mail.xǁMailerǁadopt_outbox__mutmut_20` — equivalent: `_class=None` gives the default policy's own message factory, EmailMessage (as batch 21's written_14); the argument could go (`remove:`).
+- `moolakata.mail.xǁMailerǁadopt_outbox__mutmut_23` — equivalent: `_class` left out, the same.
+- `moolakata.mail.xǁMailerǁadopt_outbox__mutmut_59` — equivalent: `msg["to"]`: EmailMessage reads a header by name whatever its case.
+- `moolakata.mail.xǁMailerǁadopt_outbox__mutmut_60` — equivalent: `msg["TO"]`, the same.
+- `moolakata.mail.xǁMailerǁadopt_outbox__mutmut_65` — equivalent: `msg["subject"]`, the same.
+- `moolakata.mail.xǁMailerǁadopt_outbox__mutmut_66` — equivalent: `msg["SUBJECT"]`, the same.
+- `moolakata.mail.xǁMailerǁadopt_outbox__mutmut_78` — equivalent: unread text: the words of an adopted refused email's kept error; nothing reads a queued email's `error` (Settings › Email shows only how many are set aside and the mail task's last error); the test pins that one is kept.
+- `moolakata.mail.xǁMailerǁadopt_outbox__mutmut_79` — equivalent: unread text, the same words lower-cased.
+- `moolakata.mail.xǁMailerǁadopt_outbox__mutmut_80` — equivalent: unread text, the same words upper-cased.
+- `moolakata.mail.xǁMailerǁadopt_outbox__mutmut_82` — remove: `missing_ok=True` differs only when an adopted file vanishes between its read and its removal, which only a second process adopting the same outbox makes (and that one would queue it twice); the one server's mail task runs serially, so the case is never reached.
+- `moolakata.mail.xǁMailerǁadopt_outbox__mutmut_83` — remove: `missing_ok=False`, the same.
+
+Proof: `EpiphanySoft/MoolaKata:47420456957`, killed 24, survived 12 (the twelve queued), about 22 minutes.
+
+Doubts:
+1. adopt_outbox_78, 79, 80 queued as unread text while send_waiting_23 is killed: S16.2 says a refused email keeps "the error", so I pinned that one is kept (adopt) and that the mail task's is the refusal as `describe` words it, not `"None"`; the adopted one's literal words are pinned nowhere. Note that the two differ: an adopted refused email says "the SMTP server refused the recipient", a refusal now "… refused the recipient's address". If the kept error is judged read (a later screen), 78-80 can be killed by pinning the words, or the two made one.
+2. adopt_outbox_61, 67 (an outbox email with no To or Subject moves in blank): an earlier release always wrote both, so only a file put there by hand lacks them; killed per notes item 3, as batch 21's written_44, 50; it could be `shape:` instead.
+3. send_waiting_41 (`sent = 1`): nothing in `src/` reads `send_waiting`'s count (runtime's mail task drops it; only the log line says it); pinned as the function's stated result, as batch 22 did expire_written's count. If that is judged not a rule, it moves to `remove:` (the return) with the log text as unread text.
+4. adopt_outbox_82, 83 (`missing_ok`): queued `remove:` rather than killed with a stand-in second process deleting the file mid-adoption; notes item 22 is about a guard repeating another check, which this isn't. If the owner reads it as a kept guard, a test can wrap the real `db.tx` so the file goes before the unlink.
