@@ -756,3 +756,45 @@ def test_the_mailer_never_signs_in_over_a_plain_link(monkeypatch):
     words = "sign-in needs STARTTLS or TLS: set Security, or clear the username"
     assert mail.describe(e.value) == words
     assert opened == [] and FakeSmtp.logins == [] and FakeSmtp.sent == []
+
+
+def test_smtp_is_as_settings_email_has_it_with_its_from_address_as_given(stored):
+    """S16.2: the host, port, security, username and From address are Settings › Email's, as
+    saved; a From address given is the sender, never the household's made-up one."""
+    from moolakata.mail import Smtp
+
+    stored.update(
+        smtpHost="smtp.home.lan",
+        smtpPort=465,
+        smtpSecurity="tls",
+        smtpUsername="money@home.lan",
+        smtpFrom="Money <bills@home.lan>",
+        householdName="The Shaws",
+    )
+    assert smtp_settings(None, b"k") == Smtp(
+        "smtp.home.lan", 465, "tls", "money@home.lan", None, "Money <bills@home.lan>"
+    )
+
+
+def test_the_vetted_socket_waits_20_seconds(monkeypatch):
+    """S13.5: SMTP waits 20 seconds, the socket to the vetted address included."""
+    from email.message import EmailMessage
+
+    from moolakata import mail
+
+    opened = []
+
+    class Base(FakeSmtp):
+        def _get_socket(self, host, port, timeout):
+            opened.append((host, port, timeout))
+
+        def __init__(self, host, port, timeout=None, context=None):
+            super().__init__(host, port, timeout, context)
+            self._get_socket(host, port, timeout)
+
+    FakeSmtp.sent, FakeSmtp.logins, FakeSmtp.fail, FakeSmtp.starttls_done = [], [], None, False
+    monkeypatch.setattr(smtplib, "SMTP", Base)
+    msg = EmailMessage()
+    msg["To"] = "dave@x.lan"
+    mail.deliver(mail.Smtp("smtp.home.lan", 25, "none", None, None, "m@h.lan"), msg, _Guard())
+    assert opened == [("192.0.2.25", 25, 20)]

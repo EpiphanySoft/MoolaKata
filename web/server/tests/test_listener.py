@@ -140,3 +140,71 @@ def test_a_key_of_another_kind_in_the_pairs_place_is_made_anew(tmp_path):
     made = serialization.load_pem_private_key(key.read_bytes(), password=None)
     assert isinstance(made, ec.EllipticCurvePrivateKey)
     ssl.create_default_context(ssl.Purpose.CLIENT_AUTH).load_cert_chain(cert, key)
+
+
+# How the listener serves (S13.3, S13.6): what it asks of Hypercorn, and what it hands it.
+
+
+def test_the_listener_lets_requests_finish_for_5_seconds_and_takes_headers_up_to_16_kb(config):
+    """S13.6: on SIGTERM requests in flight have up to 5 seconds to finish; S13.7.6: a request's
+    headers are taken up to 16 KB, over HTTP/1.1 and HTTP/2 alike."""
+    from moolakata.listener import hypercorn_config
+
+    hc = hypercorn_config(config)
+    assert hc.graceful_timeout == 5
+    assert (hc.h11_max_incomplete_size, hc.h2_max_header_list_size) == (16 * 1024, 16 * 1024)
+
+
+def test_a_response_names_no_server_software(config):
+    """Hypercorn's own `server` header would tell every caller what serves it; the listener
+    sends none (the date header stays)."""
+    from moolakata.listener import hypercorn_config
+
+    names = [name for name, _ in hypercorn_config(config).response_headers("h11")]
+    assert b"server" not in names and b"date" in names
+
+
+def test_hypercorns_own_errors_go_to_the_servers_log(config, caplog):
+    """An error Hypercorn meets serving a request is logged where the server's own lines go,
+    never dropped."""
+    import asyncio
+    import logging
+
+    from moolakata.listener import hypercorn_config
+
+    hc = hypercorn_config(config)
+    caplog.set_level(logging.ERROR)
+    asyncio.run(hc.log.error("a connection broke mid-request"))
+    assert "a connection broke mid-request" in caplog.text
+
+
+@pytest.mark.parametrize("host_app", [None, "host"])
+def test_each_server_is_given_its_app_its_own_config_and_its_stop(config, monkeypatch, host_app):
+    """S13.6: the listener serves the app with its own config and stops it through the trigger
+    that first ends the event streams; the host commands' app, when given, is served on its
+    socket's config (host.py) and stops with it."""
+    import asyncio
+    import signal
+
+    from hypercorn.config import Config as HypercornConfig
+
+    from moolakata import listener
+
+    served, stopped = {}, []
+
+    async def serve(app, hc, shutdown_trigger):
+        assert isinstance(hc, HypercornConfig)
+        served[app] = hc.bind
+        if app != "host":  # the listener's own serve, whatever app it was handed
+            signal.raise_signal(signal.SIGTERM)
+        await shutdown_trigger()
+
+    async def on_stop():
+        stopped.append("streams")
+
+    monkeypatch.setattr(listener, "serve", serve)
+    asyncio.run(listener.run("app", config, on_stop, host_app=host_app))
+    want = {"app": [config.bind]}
+    if host_app:
+        want["host"] = [f"unix:{config.socket_path}"]
+    assert served == want and stopped == ["streams"]
