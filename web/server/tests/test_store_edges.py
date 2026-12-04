@@ -46,15 +46,75 @@ def _pre_upgrade(config, store, name: str, ring: master.Keyring | None) -> copie
 
 
 def test_the_copies_list_passes_over_what_isnt_one(keyed_config):
-    """S15.7: a backup still being written, a stray file, a before-restore file that isn't a
-    folder or a set-aside keyring that isn't a file are no copies."""
+    """S15.7: a backup still being written, a stray file, a folder not named as a backup, a
+    before-restore file that isn't a folder or a set-aside keyring that isn't a file are no
+    copies."""
     made = _folder_copy(keyed_config, "moolakata-20261001-000000")
     (keyed_config.backup_dir / "notes.txt").write_text("not a backup")
+    (keyed_config.backup_dir / "elsewhere").mkdir()
     (keyed_config.backup_dir / "moolakata-20260101-000000.part").mkdir()
     (keyed_config.data_dir / "before-restore-20260101-000000").write_text("not a folder")
     (keyed_config.data_dir / (copies.SET_ASIDE_RING + "20260101-000000")).mkdir()
     assert [c.name for c in copies.copies(keyed_config)] == [made.name]
     assert copies.find(keyed_config, "moolakata-20991231-000000") is None
+
+
+def _at(path, when: dt.datetime) -> dt.datetime:
+    """Set a path's modified time, the time a copy without a readable one of its own is made."""
+    os.utime(path, (when.timestamp(), when.timestamp()))
+    return when
+
+
+def test_each_copy_is_listed_with_its_kind_time_size_and_what_it_is(keyed_config):
+    """S15.7: each kind of copy, as Settings lists it: a backup made at its manifest's time
+    (its folder's when the manifest names none) and as large as every file under it; a copy
+    made before a migration naming the revision it came before, as large as its database and
+    its keyring beside it, when there is one; what a restore set aside and a keyring a
+    re-encryption set aside, made when last written."""
+    ring = keyed_config.keyring_path.read_bytes()
+    utc = dt.UTC
+    stamped = _folder_copy(keyed_config, "moolakata-20261001-000000")
+    (stamped / "receipts").mkdir()
+    (stamped / "receipts" / "r1").write_bytes(b"x" * 7)
+    stamped_manifest = json.dumps({"made": "2026-10-01T09:30:00+00:00"})
+    (stamped / "manifest.json").write_text(stamped_manifest)
+    _at(stamped, dt.datetime(2026, 9, 1, 8, 0, tzinfo=utc))
+    unstamped = _folder_copy(keyed_config, "moolakata-20261002-000000")
+    (unstamped / "manifest.json").write_text(json.dumps({"files": {}}))
+    unstamped_made = _at(unstamped, dt.datetime(2026, 10, 2, 8, 0, tzinfo=utc))
+    older = keyed_config.data_dir / "pre-upgrade"
+    older.mkdir()
+    ringed = older / "moolakata-before-0009-20261003-000000.db"
+    ringed.write_bytes(b"d" * 100)
+    ringed.with_suffix(".keyring").write_bytes(ring)
+    ringed_made = _at(ringed, dt.datetime(2026, 10, 3, 8, 0, tzinfo=utc))
+    ringless = older / "moolakata-before-0010-20261004-000000.db"
+    ringless.write_bytes(b"d" * 50)
+    ringless_made = _at(ringless, dt.datetime(2026, 10, 4, 8, 0, tzinfo=utc))
+    replaced = keyed_config.data_dir / "before-restore-20261005-000000"
+    replaced.mkdir()
+    (replaced / "keyring").write_bytes(ring)
+    (replaced / "moolakata.db").write_bytes(b"d" * 30)
+    replaced_made = _at(replaced, dt.datetime(2026, 10, 5, 8, 0, tzinfo=utc))
+    aside = keyed_config.data_dir / (copies.SET_ASIDE_RING + "20261006-000000")
+    aside.write_bytes(ring)
+    aside_made = _at(aside, dt.datetime(2026, 10, 6, 8, 0, tzinfo=utc))
+    listed = [(c.kind, c.name, c.made, c.bytes, c.what, c.ring is not None)
+              for c in copies.copies(keyed_config)]  # fmt: skip
+    assert listed == [
+        ("backup", stamped.name, dt.datetime(2026, 10, 1, 9, 30, tzinfo=utc),
+         len(ring) + 7 + len(stamped_manifest), "a backup", True),
+        ("backup", unstamped.name, unstamped_made,
+         len(ring) + len(json.dumps({"files": {}})), "a backup", True),
+        ("pre-upgrade", ringed.name, ringed_made, 100 + len(ring),
+         "the database before migrating to revision 0009", True),
+        ("pre-upgrade", ringless.name, ringless_made, 50,
+         "the database before migrating to revision 0010", False),
+        ("before-restore", replaced.name, replaced_made, len(ring) + 30,
+         "what a restore replaced", True),
+        ("keyring", aside.name, aside_made, len(ring),
+         "a new keyring a re-encryption left unexplained, set aside", True),
+    ]  # fmt: skip
 
 
 def test_a_copy_says_how_it_opens_by_its_keyring(store, keyed_config, master_key):
@@ -752,6 +812,36 @@ def test_a_copy_that_fails_its_integrity_check_is_refused(tmp_path, monkeypatch)
     monkeypatch.setattr(copy, "connect", lambda path, key: Conn())
     with pytest.raises(RuntimeError, match=r"the copy moolakata.db failed its integrity check"):
         copy.verify(tmp_path / "moolakata.db", None)
+
+
+# ---------- the checks before a write commits (S2.8.2) ----------
+
+
+def test_a_registered_check_runs_before_every_write_commits(db, monkeypatch):
+    """S2.8.2: a check registered by the module that owns its rule runs in every write, once
+    its changes are in, without the write naming it."""
+    from moolakata.store import commit_checks
+
+    monkeypatch.setattr(commit_checks, "CHECKS", [])
+    seen: list = []
+    check = seen.append
+    assert commit_checks.register(check) is check
+    with db.tx(unscoped="test") as s:
+        assert seen == []
+    assert seen == [s]
+
+
+def test_a_write_begins_with_nothing_noted_by_the_one_before(db):
+    """S2.8.2: what the checks noted of a write is gone when the next one begins on the same
+    pooled connection, so no check acts on another write's changes."""
+    from moolakata.store import commit_checks
+
+    with db.tx(unscoped="test") as s:
+        kept = s.connection().info
+        commit_checks.notes(s)["left"] = True
+    with db.tx(unscoped="test") as s:
+        assert s.connection().info is kept  # the same connection, its info kept by the pool
+        assert commit_checks.notes(s) == {}
 
 
 # ---------- migrations (S14.1.3) ----------
