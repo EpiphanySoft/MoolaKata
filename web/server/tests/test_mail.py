@@ -798,3 +798,160 @@ def test_the_vetted_socket_waits_20_seconds(monkeypatch):
     msg["To"] = "dave@x.lan"
     mail.deliver(mail.Smtp("smtp.home.lan", 25, "none", None, None, "m@h.lan"), msg, _Guard())
     assert opened == [("192.0.2.25", 25, 20)]
+
+
+class _Recorded(FakeSmtp):
+    """Stands in for both SMTP clients, recording which one each connection used, the host it
+    names, how long it waits and the TLS context it is given, and STARTTLS's context."""
+
+    made: ClassVar[list] = []
+    starttls_with: ClassVar[list] = []
+    client = ""
+
+    def __init__(self, host, port, timeout=None, context=None):
+        super().__init__(host, port, timeout, context)
+        _Recorded.made.append((self.client, host, port, timeout, context))
+
+    def starttls(self, context=None):
+        _Recorded.starttls_with.append(context)
+
+
+def _record_smtp(monkeypatch):
+    FakeSmtp.sent, FakeSmtp.logins, FakeSmtp.fail, FakeSmtp.starttls_done = [], [], None, False
+    _Recorded.made, _Recorded.starttls_with = [], []
+    monkeypatch.setattr(smtplib, "SMTP", type("Plain", (_Recorded,), {"client": "SMTP"}))
+    monkeypatch.setattr(smtplib, "SMTP_SSL", type("Tls", (_Recorded,), {"client": "SMTP_SSL"}))
+
+
+def _message():
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    msg["To"], msg["From"] = "dave@x.lan", "placeholder"
+    return msg
+
+
+@pytest.mark.parametrize(
+    ("security", "port", "client"),
+    [("tls", 465, "SMTP_SSL"), ("starttls", 587, "SMTP"), ("none", 25, "SMTP")],
+)
+def test_each_security_connects_by_its_own_client_naming_the_host_and_waiting_20_seconds(
+    monkeypatch, security, port, client
+):
+    """S16.2: TLS is encrypted from the start (SMTP_SSL), STARTTLS and none begin plain (SMTP);
+    each names the host, which TLS checks the certificate against while the socket goes to the
+    vetted address (S13.5), and waits 20 seconds (S13.5)."""
+    from moolakata import mail
+
+    _record_smtp(monkeypatch)
+    smtp = mail.Smtp("smtp.home.lan", port, security, None, None, "m@h.lan")
+    mail.deliver(smtp, _message(), _Guard())
+    assert [m[:4] for m in _Recorded.made] == [(client, "smtp.home.lan", port, 20)]
+
+
+@pytest.mark.parametrize("security", ["tls", "starttls"])
+def test_tls_and_starttls_verify_the_servers_certificate_and_its_name(monkeypatch, security):
+    """S16.2: a password goes only over an encrypted connection, and one to a server whose
+    certificate isn't checked could be anyone's: the TLS context, given to SMTP_SSL or to
+    STARTTLS, requires a certificate the system trusts and the host's name on it."""
+    import ssl
+
+    from moolakata import mail
+
+    _record_smtp(monkeypatch)
+    smtp = mail.Smtp("smtp.home.lan", 587, security, None, None, "m@h.lan")
+    mail.deliver(smtp, _message(), _Guard())
+    ((*_, context),) = _Recorded.made
+    if security == "starttls":
+        assert context is None, "plain until STARTTLS"
+        (context,) = _Recorded.starttls_with
+    else:
+        assert _Recorded.starttls_with == []
+    assert isinstance(context, ssl.SSLContext)
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+
+
+def test_a_username_with_no_password_saved_signs_in_with_an_empty_one(monkeypatch):
+    """S16.2: the sign-in sends the password Settings › Email holds, and an empty one while it
+    holds none, never one made up."""
+    from moolakata import mail
+
+    _record_smtp(monkeypatch)
+    smtp = mail.Smtp("smtp.home.lan", 587, "starttls", "money@home.lan", None, "m@h.lan")
+    mail.deliver(smtp, _message(), _Guard())
+    assert FakeSmtp.logins == [("money@home.lan", "")]
+
+
+def _write_eml(folder, name, to=None, subject=None, body="Hello.\n"):
+    """An email in the mail folder as the server writes one (default policy, its bytes)."""
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    if to is not None:
+        msg["To"] = to
+    if subject is not None:
+        msg["Subject"] = subject
+    msg.set_content(body)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_bytes(bytes(msg))
+
+
+def test_written_emails_are_listed_newest_first_at_their_utc_time_with_headers_decoded(config):
+    """S16.2: Settings › Email lists the written emails (who for, subject, when), newest first;
+    the time is the UTC instant in the file's name, and a subject or name outside ASCII, which
+    the file holds encoded, is listed as it was written."""
+    import datetime as dt
+
+    from moolakata import mail
+
+    older, newer = "20261017-120000-000001-0000000a.eml", "20261018-093000-250000-0000000b.eml"
+    _write_eml(config.mail_dir, older, "dave@x.lan", "Reset your MoolaKata password")
+    _write_eml(config.mail_dir, newer, "Zoë Shaw <zoe@x.lan>", "Join the Müllers on MoolaKata")
+    assert mail.written(config) == [
+        mail.Written(
+            newer,
+            "Zoë Shaw <zoe@x.lan>",
+            "Join the Müllers on MoolaKata",
+            dt.datetime(2026, 10, 18, 9, 30, 0, 250000, tzinfo=dt.UTC),
+        ),
+        mail.Written(
+            older,
+            "dave@x.lan",
+            "Reset your MoolaKata password",
+            dt.datetime(2026, 10, 17, 12, 0, 0, 1, tzinfo=dt.UTC),
+        ),
+    ]
+
+
+def test_an_unreadable_file_is_passed_over_and_the_emails_after_it_still_listed(config):
+    """S16.2: a file that isn't a written email, listed before the rest (its name sorts last),
+    is left out and the emails after it are still listed."""
+    from moolakata import mail
+
+    good = "20261017-120000-000000-0000000a.eml"
+    _write_eml(config.mail_dir, good, "dave@x.lan", "Hello")
+    (config.mail_dir / "notes.eml").write_text("To: a@b.lan\n\nhello")
+    assert [w.name for w in mail.written(config)] == [good]
+
+
+def test_a_written_email_with_no_recipient_or_subject_lists_them_blank(config):
+    """S16.2: the list shows who an email is for and its subject; a file with neither shows
+    both blank, never made-up text."""
+    from moolakata import mail
+
+    name = "20261017-120000-000000-0000000a.eml"
+    _write_eml(config.mail_dir, name)
+    (listed,) = mail.written(config)
+    assert (listed.to, listed.subject) == ("", "")
+
+
+def test_an_opened_email_reads_as_its_recipient_subject_and_text(config):
+    """S16.2: Open shows a written email, links and all: its recipient, subject and text."""
+    from moolakata import mail
+
+    name = "20261017-120000-000000-0000000a.eml"
+    body = "Open https://money.home.lan/reset#tok to choose a new password.\n"
+    _write_eml(config.mail_dir, name, "dave@x.lan", "Reset your MoolaKata password", body)
+    assert mail.read_written(config, name) == (
+        f"To: dave@x.lan\nSubject: Reset your MoolaKata password\n\n{body}"
+    )
