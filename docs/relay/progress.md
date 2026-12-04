@@ -200,3 +200,20 @@ Doubts:
 1. setup_logging_3, 6, 10 (the line's layout): pinned as S13.7.8's admin reading the log (each line's time, level and logger). If the layout is judged log text, 3, 6 and 10 move to `equivalent:` ("log text"); 11 stays killed, since it loses every line.
 2. setup_logging_14, 15 (httpcore): I read S13.7.9's list of what a log line holds (ids, routes, outcomes) as keeping out the response headers httpcore's debug traces carry; no secret of ours is shown riding in them. If that is judged a noise choice, they move to `mark:` with alembic.
 3. setup_logging_1 showed timeout in the proof: counted queued, not killed, as no test states its rule.
+
+## Batch 26
+
+Files: `web/server/tests/test_main_dev.py` (new: no test file of this lane's covered `main.py`'s dev mode; `test_config.py`, where the older dev tests are, isn't this lane's; named per notes item 15).
+
+Counts (37): killed 36, standing 0, queued 1, bug 0, still left 0.
+
+Killed by: `test_a_dev_server_keeps_everything_it_writes_under_its_folder_and_listens_where_told` (dev_config_17, 18, 19, 21, 24, 25, 29, 30, 45, 46, 48, 49, 52 to 55: S17.7, data, backups and mail in the dev folder, emails in its `mail/`; S13.3, the host commands' socket there too, never `/run/moolakata`; the whole `Config` with a listen address other than the default every-interface one, stubs on, and a second call's stubs off); `test_with_no_folder_given_a_dev_server_and_its_peer_each_use_their_own_in_web` (4 to 11, 33 to 38: S17.7 and web/dev.md, `web/.dev` by default and `web/.dev-peer` for the peer, each named `dev` / `dev-peer`, the name Settings and a backup's manifest show); `test_dev_mode_refuses_root_the_image_and_an_installed_servers_data_saying_which` (refuse_dev_4, 11, 19: each refusal's words exactly, which follow "refusing to start: " on the terminal; the older tests in test_config.py match them as a search, so the XX-wrapped words passed); `test_only_a_dev_server_asked_to_plants_the_seed_users` (serve_1, 5, 7: S17.7, `moolakata serve` starts unseeded, `dev` seeded only with `--seed`; `runtime.start`, the running server, stood in for, notes item 6). Each was tried first against a scratch copy of the module (notes, item 1): exactly these 36 failed, the 1 below passed.
+
+Queued:
+- `moolakata.main.x_dev_config__mutmut_1` — remove: `listen`'s default; the one caller (`cmd_dev`) always passes `--listen`'s value, whose own default (127.0.0.1) is the rule, so the function's is never read (as batch 25's setup_logging_1).
+
+Proof: `EpiphanySoft/MoolaKata:47430037794`, killed 36, survived 1 (dev_config_1, queued), about 38 minutes.
+
+Doubts:
+1. dev_config_19, 30, 52 to 55 (`run/sock`): S13.3 says only that dev mode's socket is under `web/.dev/`; the `run/sock` names are pinned as the function's stated layout (the keys and db commands find it through the same config). If only "under the dev folder" is judged the rule, 52 to 55 move to `equivalent:` and 19, 30 stay killed.
+2. dev_config_17, 45, 46 (`backups/`): web/dev.md says the dev folder keeps the backups, not under what name; pinned likewise. Same alternative as 1 for 45, 46.
