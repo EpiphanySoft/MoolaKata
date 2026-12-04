@@ -140,3 +140,29 @@ Proof: `EpiphanySoft/MoolaKata:47376881581`: killed 60.
 Doubts for the coordinator: none. One table test (20 cases, each one part of an otherwise
 well-formed change out of its shape) and one test that a change with every part in its shape,
 or none at all, is let through; tried against all 60 changes in memory before the proof.
+
+## Batch 5
+
+Files: none (no test added; all four are queued).
+
+Counts: killed 0, standing 0, queued 4, bug 0, still left 0 (4).
+
+Queued:
+
+- `x__type_of__mutmut_9`, `x__type_of__mutmut_11`, `x__type_of__mutmut_22`: remove: the
+  `b""` default of `next(...)` is never reached: `open_sealed` yields its first chunk (an empty
+  one for an empty file: `seal` always writes a last chunk) or raises `SealError`, which
+  `_type_of` catches; it never ends without yielding, so `None`, no default, or `b"XXXX"` give
+  the same result. `next(sealed.open_sealed(...))` alone does the same.
+- `x__type_of__mutmut_27`: equivalent: `first[:17]` for `first[:16]`: `sniff` reads at most the
+  first 12 bytes (`head[8:12]`), so a 16- or 17-byte head gives the same type.
+
+Proof: none run. With no test added there is nothing for it to show but the round's own
+outcome (all four surviving), so I didn't spend 30-75 minutes of the shared runners on it.
+
+Doubts for the coordinator:
+
+1. The proof skipped as above: say if a batch with no killed survivor should still run one.
+2. The same `[:16]` head is passed to `sniff` in five other places (`connector/files.py`,
+   `receipts/__init__.py`, `ui/imports.py` twice, `ui/linked.py`); a `SNIFF_HEAD` constant (12,
+   what `sniff` reads) would make the number a stated rule, if the owner wants it.
