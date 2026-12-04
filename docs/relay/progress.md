@@ -37,3 +37,41 @@ Doubts for the coordinator:
    registry alone); nothing to remove, as the code states those rules, so no `remove:` line.
 2. The canonical-JSON test pins `_canonical`'s exact bytes: link-protocol.md §4.4 names that
    form (keys sorted, no spaces, `sealed` as its SHA-256), the bytes a peer signs.
+
+## Batch 2
+
+Files: `web/server/tests/test_changes_inbox.py` (new: `enqueue`'s rules need the server and a
+link, which batch 1's pure-unit `test_changes_sealed_parts.py` doesn't use; `test_sealed.py`
+is about `sealed.py` and spans the links lanes).
+
+Counts: killed 5, standing 0, queued 1, bug 4, still left 0 (10).
+
+Queued:
+
+- `x_enqueue__mutmut_100`: equivalent: `for_person=None` reads as `False` in `Copies.get`
+  (`if o is not None and for_person`), so the copy's last use isn't moved either way.
+
+Bugs (one test for all four: `test_an_inbox_past_its_cap_keeps_what_it_has`, xfail strict):
+
+- `x_enqueue__mutmut_72`, `_73`, `_74`, `_76`: bug: `missing_ok` on the unlinks of the
+  overflow's discard loop. S11.9.5.4 says an inbox at its cap takes no more data and keeps what
+  it has, nothing discarded or sent twice (decided on #604, item 7); the code deletes the whole
+  inbox and sets `needsFull`. **Already filed: #188** (open, its answer decided). The loop goes
+  when #188 is built, so I didn't pin the discard (a stray `.mks` without its `.mke` would have
+  killed 74 and 76, pinning behaviour the requirement drops; 72 and 73 can't be reached without
+  a concurrent apply).
+
+Proof: `EpiphanySoft/MoolaKata:47353632211`: killed 5, survived 5 (the 5 above).
+
+Doubts for the coordinator:
+
+1. `enqueue`'s return is read by no caller (`receive.py` drops it at both calls); the overflow
+   sets `needsFull` itself. `x_enqueue__mutmut_26` (`return False` with no copy key) is killed
+   by a direct test of the docstring's contract (note 3); a `remove:` for the return value, or
+   folding it into #188's change, is the owner's.
+2. `test_sealed.py::test_an_overflowing_inbox_is_discarded_for_a_full_snapshot` (not this
+   lane's file) pins the discard that S11.9.5.4 and #188 drop; it changes with #188.
+3. The at-cap test kills `x_enqueue__mutmut_71` (`>` to `>=`) with the cap set to exactly the
+   two kept changes' sizes: S11.9.5.4 says "reaches", so after #188 the next pull at the cap
+   would ask the registry alone; the test only pins that nothing at the cap is discarded, which
+   holds both now and after.
