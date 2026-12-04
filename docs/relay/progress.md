@@ -205,3 +205,47 @@ Doubts for the coordinator:
    pinned as the code states them: `_shape` lets them through (only `id` and `kind` are
    required), though `serve.py` always sends all three. If R3.11's refusal of a missing field
    should reach a peer's change too, `_shape` would refuse them and these defaults go.
+
+## Batch 7
+
+Files: `web/server/tests/test_link_client.py` (new: no file is lane 18's own for `client.py`;
+`test_link_parts.py` and `test_links.py` span the links lanes). Tests:
+`test_a_links_calls_are_judged_as_the_link_clients_by_the_guard`,
+`test_a_hello_over_a_certificate_other_than_the_pinned_one_names_the_key_it_presented`,
+`test_a_receipt_crosses_a_link_up_to_the_largest_sealed_one_not_a_json_answers_20_mb`,
+`test_a_link_address_keeps_its_path_without_the_slashes_that_end_it`,
+`test_a_peer_that_doesnt_answer_this_protocol_says_which_it_speaks_and_which_needs_updating`,
+`test_only_a_protocol_refusal_quotes_the_protocols_a_peer_lists`. Stub: the network at
+`net.network` (the sockets' edge), a `MockTransport` that makes the guard's check as the
+sockets' backend does and holds pins to the key the peer presents, as `linkpair.py`'s wire does;
+the guard, `net.Client`, signing and the server are real.
+
+Counts: killed 16, standing 0, queued 5, bug 0, still left 0 (21).
+
+Queued:
+
+- `x__thumbnail__mutmut_3`, `x__thumbnail__mutmut_4`: mark: the 1,000,000-character cap on a
+  peer's thumbnail (here `<=`, or 1,000,001) is a bound no requirement names (S11.9.6.5 and
+  link-protocol.md say only "thumbnail"); a tuning value (notes 14), as lane 19's `why[:500]`.
+- `x_refusal__mutmut_8`: equivalent: `shown(..., None)` for `shown(..., "")`: only `if spoken`
+  reads it, and `None` and `""` are both false, so the refusal falls back to the same words.
+- `x_checked_address__mutmut_4`: equivalent: a missing address read as `"XXXX"` in place of `""`
+  has no scheme either, so it is refused as `address-invalid` the same way (notes 13b).
+- `x__url__mutmut_7`: equivalent: `partition("XX?XX")` leaves the call's query in the path, and
+  `urlunsplit` joins `path?query` into the same text either way (checked for `/link/v1/hello`
+  and `/link/v1/deliver?file=Rcpt%2Fx` on a base with a path); the call paths are the code's
+  own and never hold `XX?XX`. The partition could go (`u.path + path` alone gives the same URL):
+  a `remove:` if the owner prefers.
+
+Proof: `EpiphanySoft/MoolaKata:47401429297`: killed 16, survived 5 (the 5 queued above).
+Tried first against all 21 in a scratch copy (notes 1): the same outcome.
+
+Doubts for the coordinator:
+
+1. The use test sets the guard's by-name hosts directly (`srv.guard.allow(..., {"link": ...})`)
+   rather than through `apply_egress` on a dev server with a link row: it pins that a link's
+   calls ask the guard as `link` (S13.5: a host named for SMTP or Bitcoin is exempt for its own
+   client alone), not when `apply_egress` names hosts for links (dev servers only).
+2. The receipt test sends 20 MB + 1 byte in memory (0.04 s here) to show a `file` answer isn't
+   held to the 20 MB JSON ceiling (link-protocol.md §1.4); its other side, one past
+   `max_receipt()`, is cut off on its stated length alone, no bytes sent.
