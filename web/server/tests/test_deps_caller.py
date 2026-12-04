@@ -66,6 +66,17 @@ def test_a_request_notes_its_sessions_use_and_keeps_its_token(server, at):
     assert c.get("/ui/api/session").status_code == 200
 
 
+def test_the_access_log_line_names_the_requests_user(server, caplog):
+    # S13.7.9: a log line holds user ids, record ids, routes and outcomes; a signed-in
+    # request's line names who made it.
+    jane = make_user(server, "jane")
+    c = sign_in(server, "jane")
+    with caplog.at_level("INFO", logger="moolakata.access"):
+        assert c.get("/ui/api/session").status_code == 200
+    lines = [r.getMessage() for r in caplog.records if r.name == "moolakata.access"]
+    assert any(m.startswith(f"GET /ui/api/session 200 {jane.id} ") for m in lines), lines
+
+
 def test_the_live_stream_never_extends_its_session(server, at):
     # S12.6: the live stream reads who is calling without noting the session's use; any
     # other request notes it.

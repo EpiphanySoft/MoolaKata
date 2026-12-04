@@ -88,3 +88,5 @@ Doubts:
 1. 132 is the access log's user id, data rather than wording; queued as log text (note 4). If an access line's user is a rule (S13.7.9 allows user ids in logs, doesn't require them), a caplog test kills it.
 2. The race test (97) pins only "no server error, the ended session stays ended" (200 or 401): whether a request racing a sign-out should be answered as begun (today's 200) or refused is not stated anywhere; the owner may want 401.
 3. The proof reports 29, 58 and 132 "not run" though their lines run in every signed-in request; they are queued either way.
+
+Ruling (the coordinator's, after the batch): the access log's user id is S13.7.9's rule ("user ids, record ids, routes and outcomes" are what a log line holds), so `x__resolve__mutmut_132` is killed by `test_the_access_log_line_names_the_requests_user` (`test_deps_caller.py`: a signed-in request's access line reads `GET /ui/api/session 200 <its user's id>`; a scratch-copy trial showed it killed), and is added to `batch-6.names`, so batch 6's proof covers it. Batch 5 now counts killed 31, standing 0, queued 4, bug 0, still left 0 (35).
