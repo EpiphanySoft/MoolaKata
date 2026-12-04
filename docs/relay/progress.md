@@ -369,3 +369,65 @@ Doubts for the coordinator:
    no `MK-Link-Protocol` as speaking its own (`request.headers.get(..., str(self.kind.protocol))`).
    Either §3.2 should say a missing protocol is read as the receiver's, or the gate refuses it
    (`unsigned` or `protocol-unsupported`). `gate.py` is this area's; its own batch may meet it.
+
+## Batch 10
+
+Files: `web/server/tests/test_link_client.py` (batches 7 to 9's file for `client.py`; the
+`linked` fixture takes `heard=` as `filed` does, and a `receipt` fixture writes a 1 MiB sealed
+receipt to `tmp_path`; the same stub, the network at `net.network`, which the streaming test
+wraps once more to see the pieces sent), `web/server/tests/test_copies.py` (`copies.py`'s file).
+Tests: `test_a_delivered_receipt_is_named_in_its_path_and_carries_the_protocol_and_version`,
+`test_a_delivered_receipt_is_sent_as_it_is_read_never_whole_in_memory`,
+`test_a_delivered_receipt_goes_only_over_the_certificate_key_the_link_was_made_with`,
+`test_a_signed_refusal_of_a_delivered_receipt_is_read_by_its_code_not_its_status`,
+`test_a_signed_answer_to_a_delivered_receipt_from_400_up_is_a_refusal`,
+`test_a_paused_links_copy_gets_its_access_key_once_and_then_only_by_reset`,
+`test_a_copys_folder_is_found_again_after_a_restart_by_the_name_kept_on_its_link`.
+
+Counts: killed 16, standing 0, queued 20, bug 0, still left 0 (36).
+
+Queued:
+
+- `x_send_file__mutmut_7`, `x_send_file__mutmut_8`: equivalent: `quote(file_id)` (keeping `/`)
+  or `safe="XXXX"` (keeping `X`, never quoted anyway): a receipt's id is letters, digits and one
+  `_` (`routes.FILE_ID`, which the receiver holds it to), none of which `quote` ever escapes.
+- `x_send_file__mutmut_21`: equivalent: `"post"` for `"POST"` in `sign_request_digest`: it
+  upper-cases the method it signs (link-protocol.md §3.1).
+- `x_send_file__mutmut_25`, `_26`, `_28`, `_29`, `_33`, `_34`, `_37`, `_38`: equivalent: a header
+  name in another case: HTTP header names are case-insensitive (RFC 9110 §5.1), and the gate
+  reads them so (as batches 8 and 9).
+- `x_send_file__mutmut_71`: equivalent: `"MK-LINK-SIGNATURE" not in r.headers`: httpx's
+  `Headers` match names regardless of case.
+- `x_send_file__mutmut_79`: equivalent: `refusal(code, None)` for an unsigned refusal: its
+  three codes each have their own words; the status is read only in the fallback (as batch 8's
+  `x_call__mutmut_76`).
+- `x_send_file__mutmut_105`, `x_send_file__mutmut_106`: equivalent: unread text: the address
+  and path go only into `_refused`'s log line (as batch 8's `x_call__mutmut_112`, `_113`).
+- `x_send_file__mutmut_47`, `x_send_file__mutmut_48`: mark: the 64 KiB read size of the
+  delivered file (`2 << 16`, `1 << 17`) is a tuning value no requirement names (notes 14); the
+  test pins only that the bytes go in pieces (§1.4, "never whole in memory"), which kills
+  `read(None)` (`_45`).
+- `x_named__mutmut_8`: remove: the `or "[]"` in `named`'s `json.loads(row or "[]")` is never
+  reached: `LinkedItem.viewers` is NOT NULL (default `'[]'`) and only ever written as
+  `json.dumps` of a list (as batch 6's `x__apply_one__mutmut_42`).
+- `x_make_key__mutmut_35`, `x_make_key__mutmut_36`: remove: `Copies.create`'s `user_id` and
+  `at` only fill the `Open` it makes and releases before it returns; nothing reads them (the
+  key's maker and time go on the link and in Activity from `make_key`'s own `by` and
+  `clock.now()`). Both parameters could go.
+
+Proof: `EpiphanySoft/MoolaKata:47429537455`: killed 16, survived 20 (the 20 queued above).
+
+Tried first against all 36 in a scratch copy (notes 1): the same outcome.
+
+Doubts for the coordinator:
+
+1. `x_send_file__mutmut_32`, `_36` are killed by the `deliver` call's protocol and version
+   headers, under the batch 9 ruling (link-protocol.md §3.1, §5.1: every call carries them).
+2. `x_send_file__mutmut_70` is killed by a signed 429 with code `busy`, read as `busy`, not as
+   the unsigned `limit`. A MoolaKata peer signs no 429 (§7 makes `limit` unsigned), so it is the
+   code's rule that a signed answer is read by its code whatever its status (notes 3); a
+   `shape:` call is the owner's.
+3. `x_make_key__mutmut_12`, `_13`: the test pins that a paused link's copy gets its key, as the
+   code says, though `link-not-active`'s words say "Only an active link's copy"; S11.9.2.1 names
+   no state. If the owner holds a paused link's key back, the words stay; if not, they might say
+   "an active or paused link's".
