@@ -109,3 +109,43 @@ Doubts for the coordinator:
    expected only later than that (a quarterly or yearly income more than 62 days out) counts
    as none, and the next 31 days count instead. If it is a rule, S7.6.1 should name it and a
    test pin it.
+
+## Batch 3
+
+Files: `web/server/tests/test_alerts.py`. No stand-ins: `occasion_title` is given the
+`gifts.Date` values `gifts.dates_in` makes from plain `Person` and `Occasion` records, wrapped
+in `gifts.Upcoming`; `recipients`' tests write User, Link and Alert rows through the `server`
+fixture.
+
+Counts (22): killed 21, standing 0, queued 1, bug 0, still left 0.
+
+Queued:
+- `moolakata.alerts.x_recipients__mutmut_11`: remove: `Alert.userId.in_(admins)` restates
+  `wanted`'s own filter: `owners` only takes admins out of the admins' list, so a non-admin
+  in it changes nothing; no output can differ.
+
+Bug (found beside the counts; its survivor, `x_occasion_title__mutmut_15`, counted killed):
+- bug: a wedding anniversary's alert and Dashboard line read *Lisa's Wedding anniversary in 9
+  days*: `occasion_title` lowers only the labels *Birthday* and *Anniversary*, and the
+  wedding's label from `gifts.dates_in` is *Wedding anniversary*; the wedding is no holiday
+  and no name anyone gave, so by the function's own rule it reads *wedding anniversary*.
+  Test: `test_a_wedding_anniversary_is_told_in_lower_case` (xfail strict).
+
+Tests: `test_an_occasion_is_told_as_today_tomorrow_or_in_its_days` (0, 1, 2, 9 days),
+`test_an_occasion_the_app_names_is_lower_case_and_a_holiday_or_a_name_keeps_its_capitals`
+(birthday, Christmas, an unnamed anniversary, *First Date*, a custom occasion named
+*Birthday*), `test_a_wedding_anniversary_is_told_in_lower_case` (xfail, the bug),
+`test_an_admin_who_owns_what_failed_is_told_once_as_its_owner` (an admin's own open alert of
+the cause keeps them off the admins' one; another cause's, a not yet opened or a resolved one
+doesn't), `test_a_users_alert_reaches_them_only_while_they_are_an_active_local_user`
+(active, deactivated, removed, linked).
+
+Proof: `EpiphanySoft/MoolaKata:47387442886` (success): killed 21, survived 1 (recipients_11:
+queued). Every counted kill shows killed. Each change was first tried on a scratch copy of
+the module tree (item 1), with the same outcome.
+
+Doubts for the coordinator:
+1. The wedding bug's fix also decides what *plain* means: I read the rule as "labels the app
+   gives (Birthday, Wedding anniversary, an unnamed Anniversary) are lower case; a holiday and a
+   name typed by hand keep their capitals". The kill test for `_15` pins a custom occasion
+   named *Birthday* keeping its capital, which holds under that fix.
