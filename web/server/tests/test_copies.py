@@ -658,3 +658,151 @@ def test_a_copys_keys_are_derived_apart_and_the_same_in_every_release():
     assert db.hex() == "cb2e02630cb9db764557dfcdb81798e2c0c5ee55cc2f1819b1e2131c4f63cbe8"
     assert lcopy._derive(key, lcopy.PRIVATE_LABEL) != db
     assert lcopy.public_of(key) == "mkHKyvOQpvvE5htpZ0qAj_YbwIhStlV5H2w3Oe1C-FU"
+
+
+def _made(tmp_path, link_id, now):
+    """A copy made under a clock the test moves, with its public key and its words."""
+    c = lcopy.Copies(clock=lambda: now[0])
+    public, words, _ = c.create(tmp_path, link_id, "u0", clock.now())
+    return c, public, " ".join(words)
+
+
+def _refused(c, tmp_path, link_id, public, words, user_id):
+    with pytest.raises(lcopy.CopyError) as e:
+        c.unlock(tmp_path, link_id, public, words, user_id, clock.now())
+    return e.value.code, e.value.message, e.value.wait
+
+
+def test_five_wrong_words_in_a_row_make_that_person_wait_15_minutes_and_then_count_afresh(
+    tmp_path,
+):
+    # S11.9.3: five wrong tries in a row make that user wait 15 minutes; right words end the
+    # run. The wait is over from its instant on, and the run then counts from none.
+    now = [0.0]  # a monotonic clock's start is arbitrary: no wait before any wrong try
+    c, public, words = _made(tmp_path, "Link_w", now)
+    wrong = " ".join(lcopy.phrase.to_words(bytes(16)))
+    wrong_words = ("words-wrong", "Those aren't this copy's words.", 0)
+    assert _refused(c, tmp_path, "Link_w", public, wrong, "u1") == wrong_words
+    for _ in range(3):
+        assert _refused(c, tmp_path, "Link_w", public, wrong, "u1")[0] == "words-wrong"
+    c.unlock(tmp_path, "Link_w", public, words, "u1", clock.now())
+    c.release("Link_w")
+    for _ in range(4):
+        assert _refused(c, tmp_path, "Link_w", public, wrong, "u1")[0] == "words-wrong"
+    assert c.unlock(tmp_path, "Link_w", public, words, "u1", clock.now()), "four in a row only"
+    c.release("Link_w")
+    for _ in range(5):
+        assert _refused(c, tmp_path, "Link_w", public, wrong, "u1")[0] == "words-wrong"
+    until = now[0] + lcopy.WAIT_SECONDS
+    now[0] += 10
+    assert _refused(c, tmp_path, "Link_w", public, words, "u1") == (
+        "too-many-wrong",
+        "Five wrong tries in a row: wait 15 minutes before trying again.",
+        lcopy.WAIT_SECONDS - 10,
+    )
+    now[0] = until
+    for _ in range(4):
+        assert _refused(c, tmp_path, "Link_w", public, wrong, "u1")[0] == "words-wrong"
+    assert c.unlock(tmp_path, "Link_w", public, words, "u1", clock.now()), "a fresh run of four"
+    c.release("Link_w")
+
+
+def test_a_copys_twenty_tries_an_hour_wait_until_the_oldest_is_an_hour_old(tmp_path):
+    # S11.9.3: at most 20 tries an hour on one copy, from everyone together; the refusal's wait
+    # (Retry-After) runs until the oldest try leaves the hour.
+    now = [10_000.0]
+    c, public, words = _made(tmp_path, "Link_t", now)
+    wrong = " ".join(lcopy.phrase.to_words(bytes(16)))
+    _refused(c, tmp_path, "Link_t", public, wrong, "u0")
+    now[0] += 600
+    for n in range(1, lcopy.PER_HOUR):
+        _refused(c, tmp_path, "Link_t", public, wrong, f"u{n}")
+    now[0] += 300
+    assert _refused(c, tmp_path, "Link_t", public, words, "u0") == (
+        "too-many-tries",
+        "This copy has had 20 tries in the last hour: try again later.",
+        2700.0,
+    )
+    now[0] = 10_000.0 + 3600
+    assert c.unlock(tmp_path, "Link_t", public, words, "u0", clock.now()), "the oldest has left"
+    c.release("Link_t")
+
+
+def test_an_open_copy_holds_who_opened_it_when_and_its_database_key_which_a_release_wipes(
+    tmp_path,
+):
+    # S11.9.2.2: the copy's database is keyed by the key derived under its own label;
+    # S11.9.3: the open copy names who unlocked it and when; S11.9.4: a release overwrites the
+    # copy key's bytes and the database key's, so nothing still holding the engine opens it.
+    import datetime as dt
+
+    from moolakata.store.db import HeldKey, WrongKey, make_engine
+
+    now = [1000.0]
+    c, public, words = _made(tmp_path, "Link_o", now)
+    at = dt.datetime(2026, 3, 1, 9, 30, tzinfo=dt.UTC)
+    o = c.unlock(tmp_path, "Link_o", public, words, "u1", at)
+    assert (o.by, o.at, o.used) == ("u1", at, 1000.0)
+    key = lcopy.phrase.from_words(words)
+    assert bytes(o.key) == key
+    path = lcopy.folder(tmp_path, "Link_o") / "shared.db"
+    mine = make_engine(path, HeldKey(lcopy._derive(key, lcopy.DB_LABEL)))
+    with mine.connect() as conn:
+        assert conn.exec_driver_sql("select count(*) from sqlite_master").scalar() > 0
+    mine.dispose()
+    held = o.db_key
+    assert isinstance(held, HeldKey) and not held.released
+    assert c.release("Link_o") is True
+    assert o.key == bytearray(16) and held.released
+    with pytest.raises(WrongKey):
+        o.engine.connect()
+    assert c.get("Link_o") is None
+    assert c.release("Link_o") is False, "nothing open is nothing released"
+
+
+def test_a_read_for_a_person_counts_as_a_use_and_the_lock_counts_down_from_the_last(tmp_path):
+    # S11.9.4: a copy locks once unused for the time Settings › Linked Servers sets; a read
+    # made for a person is a use, a look at its state isn't.
+    now = [1000.0]
+    c, public, words = _made(tmp_path, "Link_u", now)
+    assert c.locks_in("Link_u", 60) is None, "not open"
+    c.unlock(tmp_path, "Link_u", public, words, "u1", clock.now())
+    now[0] += 600
+    assert c.locks_in("Link_u", 60) == 3000.0
+    c.get("Link_u", for_person=False)
+    assert c.locks_in("Link_u", 60) == 3000.0
+    c.get("Link_u")
+    assert c.locks_in("Link_u", 60) == 3600.0
+    now[0] += 3600 + 5
+    assert c.locks_in("Link_u", 60) == 0.0, "never below none left"
+    assert c.sweep(60) == ["Link_u"]
+
+
+@pytest.mark.xfail(
+    strict=True, reason="walk: a copy unused for exactly its time locks (from its instant on)"
+)
+def test_a_copy_unused_for_exactly_its_time_locks(tmp_path):
+    # S11.9.4, the owner's walk (Dec 2): every expiry counts from its instant on, so a copy
+    # unused for exactly linkReleaseMinutes is locked by the sweep.
+    now = [1000.0]
+    c, public, words = _made(tmp_path, "Link_e", now)
+    c.unlock(tmp_path, "Link_e", public, words, "u1", clock.now())
+    now[0] += 60 * 60
+    try:
+        assert c.sweep(60) == ["Link_e"]
+    finally:
+        c.release("Link_e")
+
+
+def test_a_new_key_or_a_reset_locks_the_copy_that_was_open(tmp_path):
+    # S11.9.8: a new access key or a reset starts the copy again: whatever was open under the
+    # old key is released first, its key's bytes overwritten.
+    now = [1000.0]
+    c, public, words = _made(tmp_path, "Link_r", now)
+    old = c.unlock(tmp_path, "Link_r", public, words, "u1", clock.now())
+    public, new_words, _ = c.create(tmp_path, "Link_r", "u0", clock.now())
+    assert old.key == bytearray(16) and old.db_key.released and c.get("Link_r") is None
+    o = c.unlock(tmp_path, "Link_r", public, " ".join(new_words), "u1", clock.now())
+    c.reset(tmp_path, "Link_r")
+    assert o.key == bytearray(16) and o.db_key.released and c.get("Link_r") is None
+    assert not lcopy.folder(tmp_path, "Link_r").exists()
