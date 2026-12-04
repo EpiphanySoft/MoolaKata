@@ -1,0 +1,6 @@
+# Batch 9 of lane 21: area ui, 4 survivors in 2 function(s) of moolakata/ui/portfolios.py, moolakata/ui/reimbursements.py
+# From docs/hardening/mutation/survivors/ui.json (the H1.29 rest round's records, taken from its rest worktree at 8dc18718, not yet committed), at main 849031dd (these modules' code is the same at both).
+{"name": "moolakata.ui.portfolios.x__target__mutmut_6", "module": "moolakata/ui/portfolios.py", "function": "_target", "line": 346, "removed": ["        return None, all_mine(s, c.id), \"VT\""], "added": ["        return None, all_mine(s, c.id), \"XXVTXX\""]}
+{"name": "moolakata.ui.portfolios.x__target__mutmut_7", "module": "moolakata/ui/portfolios.py", "function": "_target", "line": 346, "removed": ["        return None, all_mine(s, c.id), \"VT\""], "added": ["        return None, all_mine(s, c.id), \"vt\""]}
+{"name": "moolakata.ui.portfolios.x__target__mutmut_17", "module": "moolakata/ui/portfolios.py", "function": "_target", "line": 348, "removed": ["    return p, seen_accounts(s, c.id, p), p.benchmark"], "added": ["    return p, seen_accounts(s, c.id, None), p.benchmark"]}
+{"name": "moolakata.ui.reimbursements.x__out__mutmut_3", "module": "moolakata/ui/reimbursements.py", "function": "_out", "line": 70, "removed": ["        splitId=r.splitId,"], "added": ["        splitId=None,"]}
