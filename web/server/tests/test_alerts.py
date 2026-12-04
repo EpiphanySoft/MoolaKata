@@ -573,3 +573,130 @@ def test_a_failure_is_told_in_hours_below_two_days_and_in_whole_days_from_then()
         "2 days",
         "3 days",
     ]
+
+
+def test_clearing_a_cause_resolves_its_open_alert_only(server, frozen):
+    """S12.11.2: a cause a person clears ends its own open alert at once, with how it ended;
+    another cause's alert stays open, and the same cause's earlier alert, resolved before,
+    keeps when and how it ended."""
+    from sqlalchemy import select
+
+    from moolakata.store.entities.alerts import Alert
+
+    before = T0 - dt.timedelta(days=9)
+
+    def alert(key, resolved=None):
+        return Alert(id=ids.new_id("Alert"), kind="import-left-out", causeKey=key, title=key,
+                     seenSince=before, resolvedAt=resolved,
+                     resolution="the cause cleared" if resolved else None)  # fmt: skip
+
+    with server.db.tx(unscoped="test") as s:
+        s.add_all([alert("left-out:a"), alert("left-out:b"), alert("left-out:a", resolved=before)])
+    at(hours=1)
+    with server.db.tx(unscoped="test") as s:
+        alerts.resolve(s, "left-out:a", "its rows were added")
+    with server.db.read(unscoped="test") as s:
+        got = sorted((a.causeKey, a.resolvedAt, a.resolution) for a in s.scalars(select(Alert)))
+    assert got == [
+        ("left-out:a", before, "the cause cleared"),
+        ("left-out:a", T0 + dt.timedelta(hours=1), "its rows were added"),
+        ("left-out:b", None, None),
+    ]
+
+
+def _series(usual: str, *on: dt.date):
+    """A recurring series expected on just these days (S7.5.1): yearly on each, so a 62-day
+    look ahead holds each once."""
+    from decimal import Decimal
+
+    from moolakata.budgets import recurring
+
+    return [
+        recurring.Series(
+            payee="p",
+            accountId="a",
+            every="yearly",
+            last=d - dt.timedelta(days=365),
+            next=d,
+            usual=Decimal(usual),
+            lastAmount=Decimal(usual),
+            count=3,
+            missed=False,
+            changed=False,
+            schedule=recurring.Schedule(d, months=12, days=(d.day,)),
+        )
+        for d in on
+    ]
+
+
+DAY = dt.date(2026, 3, 2)
+
+
+def _in(days: int) -> dt.date:
+    return DAY + dt.timedelta(days=days)
+
+
+def test_cash_dips_on_the_first_day_it_goes_below_zero_and_never_on_reaching_zero():
+    """S7.6.1: the balance carried day by day, each payment out taken off on its day; *below
+    zero* is below it: a balance left at exactly 0 does not dip."""
+    from decimal import Decimal
+
+    series = [
+        *_series("-60", _in(5)),
+        *_series("-40", _in(10)),
+        *_series("-0.01", _in(12)),
+        *_series("500", _in(20)),
+    ]
+    assert alerts._dips(series, Decimal("100"), DAY) == (_in(12), _in(20), True)
+    assert alerts._dips(series[:2] + series[3:], Decimal("100"), DAY) is None
+
+
+def test_any_money_in_a_dollar_among_it_ends_the_payments_counted_and_one_due_that_day_counts():
+    """S7.6.1: payments expected before the next money in count, payments out before money in
+    on the same day; money in of a dollar is money in."""
+    from decimal import Decimal
+
+    out = _series("-60", _in(20))
+    assert alerts._dips(out + _series("1.00", _in(10)), Decimal("50"), DAY) is None
+    assert alerts._dips(out + _series("1.00", _in(20)), Decimal("50"), DAY) == (
+        _in(20),
+        _in(20),
+        True,
+    )
+
+
+def test_with_no_money_in_expected_the_next_31_days_count():
+    """S7.6.1: *with no money in expected, the next 31 days count*: a payment on the 31st day
+    is taken off, one on the 32nd is not."""
+    from decimal import Decimal
+
+    assert alerts._dips(_series("-60", _in(31)), Decimal("50"), DAY) == (_in(31), _in(31), False)
+    assert alerts._dips(_series("-60", _in(32)), Decimal("50"), DAY) is None
+
+
+def test_a_day_of_the_month_is_named_as_an_ordinal():
+    """S7.6.1's *dips below zero on the 26th*: st, nd and rd after 1, 2 and 3, th after the
+    rest and after 11 to 13 (and 111 to 113)."""
+    days = [alerts._ordinal(n) for n in range(1, 32)]
+    assert days == [
+        "1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th", "9th", "10th",
+        "11th", "12th", "13th", "14th", "15th", "16th", "17th", "18th", "19th", "20th",
+        "21st", "22nd", "23rd", "24th", "25th", "26th", "27th", "28th", "29th", "30th",
+        "31st",
+    ]  # fmt: skip
+    assert [alerts._ordinal(n) for n in (101, 111, 112, 113, 121)] == [
+        "101st",
+        "111th",
+        "112th",
+        "113th",
+        "121st",
+    ]
+
+
+def test_a_pledges_period_names_its_year_only_when_not_this_one():
+    """S7.9.5: a due pledge's alert names its month (*September*), with the year when it is
+    not this one (*December 2025*), or a yearly pledge's year (*2025*)."""
+    today = dt.date(2026, 10, 13)
+    assert alerts._period("month", dt.date(2026, 9, 1), today) == "September"
+    assert alerts._period("month", dt.date(2025, 12, 1), today) == "December 2025"
+    assert alerts._period("year", dt.date(2025, 1, 1), today) == "2025"
