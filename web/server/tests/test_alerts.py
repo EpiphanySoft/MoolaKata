@@ -560,3 +560,16 @@ def test_a_share_asked_of_a_person_since_gone_alerts_nobody(server, frozen):
         activity.record(s, "person.share-asked", actor=jane.id, subject_kind="person",
                         subject_id="Prsn_gone", owner=jane.id)  # fmt: skip
     assert _causes(server, alerts.share_asked) == []
+
+
+def test_a_failure_is_told_in_hours_below_two_days_and_in_whole_days_from_then():
+    """S12.11.1.1: *not reached for 30 hours*, *for 2 days*: hours below 48, whole days from
+    48 on, each counted down to the last one begun."""
+    hours = [47, 47.99, 48, 71.99, 72]
+    assert [alerts._ago(dt.timedelta(hours=h)) for h in hours] == [
+        "47 hours",
+        "47 hours",
+        "2 days",
+        "2 days",
+        "3 days",
+    ]
