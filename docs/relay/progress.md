@@ -36,3 +36,18 @@ Doubts:
 1. A bug outside the batch's survivors: `email.opened` reads "Jane opened a written email to bob@x: something": its template's `{subject}` is the entry's item name (it has none), while the email's subject line is in `detail["subject"]`, never read. Test `test_an_opened_email_names_its_subject_line`, `xfail(strict=True, reason="mutation bug: ...")`, not counted in the batch. Yours to file.
 2. Templates with no writer in `src/`: `key.made`, `category.moved`, `category.tax-tag`, `category.retention` (categories write only added, renamed, kind, deleted, merged). Dead text or missing records; for the area PR.
 3. The `remove:` defaults are one owner choice for the whole `values` dict: drop the defaults (a missing key fails loudly) or build only the values a template reads.
+
+## Batch 3
+
+Proved on pguerrant/MoolaKata from this batch (note 21).
+
+Files: `web/server/tests/test_activity_visible.py` (new: `test_activity.py` is lane 14's, note 15). Entries made with `activity.record` and read in an unscoped session, where `_visible` alone stands between a user and another's entries (the standing access-check kind, tested unscoped: so killed). Nothing stubbed.
+
+Counts: killed 3, standing 0, queued 1, bug 0, still left 0 (4).
+
+- killed: `_visible` 5, 6, 7 (each user is given exactly their own entries: two of Jane's, so one is never the only one she sees, and one of John's).
+- x__filtered__mutmut_4: equivalent: the account filter's `subjectKind == "account"` restates the id: ids carry their table's prefix (schema.md), and every writer records an account's id with kind "account", so no entry of another kind has an account's id. Kept or removed is the owner's choice.
+
+Proof: `pguerrant/MoolaKata:47408038920`, success: killed 3, survived 1 (the 1 queued).
+
+Doubts: none.
