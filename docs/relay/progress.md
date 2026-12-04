@@ -515,3 +515,48 @@ Doubts for the coordinator:
    the public key): S11.9.2.2 names HKDF-SHA256 and a label per key, not the labels' text, but a
    copy on disk and its stored public key open only while the derivation is unchanged, so I
    counted the fixed answer as the rule.
+
+## Batch 13
+
+Files: `web/server/tests/test_copies.py` (`copy.py`'s `Copies` is tested there, as batch 12).
+Tests, each on a `Copies` with a clock the test moves and a copy made in `tmp_path`:
+`test_five_wrong_words_in_a_row_make_that_person_wait_15_minutes_and_then_count_afresh`,
+`test_a_copys_twenty_tries_an_hour_wait_until_the_oldest_is_an_hour_old`,
+`test_an_open_copy_holds_who_opened_it_when_and_its_database_key_which_a_release_wipes`,
+`test_a_read_for_a_person_counts_as_a_use_and_the_lock_counts_down_from_the_last`,
+`test_a_copy_unused_for_exactly_its_time_locks` (xfail strict, walk),
+`test_a_new_key_or_a_reset_locks_the_copy_that_was_open`. Nothing stubbed.
+
+Counts: killed 35, standing 0, queued 3, bug 1, still left 0 (39).
+
+Queued:
+
+- `xǁCopiesǁ_open__mutmut_24`: equivalent: `open_private(..., truncate=None)`: the flag is read
+  only as `os.O_TRUNC if truncate else 0`, where `None` is `False`.
+- `xǁCopiesǁcreate__mutmut_16`, `xǁCopiesǁcreate__mutmut_17`: equivalent: `create`'s `user_id`
+  and `at` fill only the `Open` it releases two lines later, under the lock; nothing reads its
+  `by` or `at`. Doubt 2.
+
+Bug:
+
+- `xǁCopiesǁsweep__mutmut_4`: bug: walk (notes 9, 18): a copy unused for exactly
+  `linkReleaseMinutes` is past its time (an expiry counts from its instant on), but the sweep
+  locks only when unused for longer (`>`); `test_a_copy_unused_for_exactly_its_time_locks`
+  (xfail strict, reason "walk: ..."). The change (`>=`) is the decided answer, so the proof
+  shows it killed (the xfail passes, strict).
+
+Proof: `EpiphanySoft/MoolaKata:47446948589`: killed 36 (the 35 killed and the bug's change),
+survived 3 (the 3 queued above).
+
+Tried first against all 39 in a scratch copy (notes 1): the same outcome.
+
+Doubts for the coordinator:
+
+1. `xǁCopiesǁrelease__mutmut_10` (the copy key's bytes set to 1, not 0, at a release) is killed
+   by asserting the key is all zeros: S11.9.4 says only "overwrites the key's bytes", but
+   `HeldKey.release` zeros the database key the same way, so I took zeros as the rule.
+2. `create__mutmut_16`, `_17`: queued `equivalent:` rather than `remove:`; dropping the two
+   parameters from `create` (and its callers' arguments) is the owner's if wanted.
+3. `xǁCopiesǁ_check_limits__mutmut_7` (no wait read as until 1, not 0) is killed with a clock
+   reading 0: a monotonic clock's origin is arbitrary, so no wait may come from the default.
+4. `locks_in` agrees with the walk already (0 left at the instant); only the sweep differs.
