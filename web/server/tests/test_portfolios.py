@@ -52,6 +52,20 @@ def test_a_portfolios_accounts_are_taken_out_and_put_back_by_its_owner_alone(ser
     assert his["name"] == "Ours"
 
 
+def test_a_portfolio_holds_only_its_own_accounts(server):
+    # S5.1: two portfolios of different accounts, each read with its own alone.
+    make_user(server, "jane")
+    jane = sign_in(server, "jane")
+    one = new_account(jane, name="One", openingBalance="100.00", openingDate="2026-01-01")
+    two = new_account(jane, name="Two", mask="1111", openingBalance="50.00",
+                      openingDate="2026-01-01")  # fmt: skip
+    a = made(make(jane, "Portf", name="A", accountIds=[one["id"]]))
+    b = made(make(jane, "Portf", name="B", accountIds=[two["id"]]))
+    for p, account, value in ((a, one, "100.00"), (b, two, "50.00")):
+        row = jane.get(f"/ui/api/portfolios/{p['id']}").json()
+        assert (row["accountIds"], row["value"]) == ([account["id"]], value)
+
+
 def test_a_portfolio_deleted_is_gone_and_recorded(server):
     make_user(server, "jane")
     jane = sign_in(server, "jane")
