@@ -51,3 +51,5 @@ Counts: killed 3, standing 0, queued 1, bug 0, still left 0 (4).
 Proof: `pguerrant/MoolaKata:47408038920`, success: killed 3, survived 1 (the 1 queued).
 
 Doubts: none.
+
+Ruling (note 22, the coordinator's, after the batch): the account filter's `subjectKind == "account"` is a second guard, kept and tested directly. `x__filtered__mutmut_4` is killed by `test_the_account_filter_keeps_only_entries_about_an_account` (`test_activity_visible.py`: a hand-made entry of kind "portfolio" carrying the account's id is left out), and is added to `batch-4.names`, so batch 4's proof covers it. Batch 3 now counts killed 4, standing 0, queued 0, bug 0, still left 0 (4).
