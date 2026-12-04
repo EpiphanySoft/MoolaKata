@@ -955,3 +955,104 @@ def test_an_opened_email_reads_as_its_recipient_subject_and_text(config):
     assert mail.read_written(config, name) == (
         f"To: dave@x.lan\nSubject: Reset your MoolaKata password\n\n{body}"
     )
+
+
+def _sent_and_written(config, *emails):
+    """What `Mailer.send` writes to the mail folder (no SMTP host), oldest first, parsed."""
+    import email
+    import email.policy
+    from email.message import EmailMessage
+
+    from moolakata.mail import Mailer
+
+    mailer = Mailer(config)
+    for e in emails:
+        mailer.send(None, e)
+    return [
+        email.message_from_bytes(p.read_bytes(), _class=EmailMessage, policy=email.policy.default)
+        for p in sorted(config.mail_dir.glob("*.eml"))
+    ]
+
+
+def test_an_email_is_from_the_households_moolakata_dated_now_in_utc_with_an_id_of_its_own(
+    stored, config
+):
+    """S16.2: an email is a whole message (RFC 5322 §3.6): from the household's MoolaKata, as
+    the sender is with no from address set; its Date the instant it was made, in UTC; and a
+    Message-ID of its own on MoolaKata's own domain, never naming the server's host."""
+    import datetime as dt
+    from email.utils import parsedate_to_datetime
+
+    from moolakata.mail import Email
+
+    stored["householdName"] = "The Shaws"
+    before = dt.datetime.now(dt.UTC).replace(microsecond=0)
+    msgs = _sent_and_written(
+        config, Email("dave@x.lan", "one", "1"), Email("erin@x.lan", "two", "2")
+    )
+    after = dt.datetime.now(dt.UTC)
+    # As written: the household rides in a comment, which a parsed address leaves out; a
+    # header's name is the same in any case (RFC 5322 §1.2.2).
+    raw = [p.read_text() for p in sorted(config.mail_dir.glob("*.eml"))]
+    sender = re.compile(r"^(?i:from): MoolaKata \(The Shaws\) <moolakata@localhost>$", re.MULTILINE)
+    assert all(sender.search(r) for r in raw), raw
+    for m in msgs:
+        date = parsedate_to_datetime(str(m["Date"]))
+        assert date.utcoffset() == dt.timedelta(0), "a zone of its own, UTC"
+        assert before <= date <= after
+    ids = [str(m["Message-ID"]) for m in msgs]
+    assert len(set(ids)) == 2, "each its own"
+    # A domain name is the same in any case (RFC 1035 §2.3.3), so it is compared without.
+    assert all(re.fullmatch(r"<[^<>@]+@moolakata\.local>", i, re.IGNORECASE) for i in ids), ids
+
+
+def test_a_subject_is_one_line_with_each_control_character_read_as_a_space(stored, config):
+    """A header can't hold a line break: a subject quoting a name with a control character in
+    it (a NUL, a bell, a DEL, a line break) has each read as a space, the spaces run together."""
+    from moolakata.mail import Email
+
+    subject = "Join\x00the\x07Shaws\x7f on\r\nMoolaKata\x1b "
+    (msg,) = _sent_and_written(config, Email("dave@x.lan", subject, "1"))
+    assert str(msg["Subject"]) == "Join the Shaws on MoolaKata"
+    assert [w.subject for w in written(config)] == ["Join the Shaws on MoolaKata"]
+
+
+def test_written_emails_are_removed_from_the_instant_their_links_expire_and_counted(stored, config):
+    """S16.2: a written email is removed once its link has expired, from that instant on;
+    each one removed is counted."""
+    import datetime as dt
+
+    from moolakata import clock
+    from moolakata.mail import Email, expire_written
+
+    hour = dt.timedelta(hours=1)
+    t0 = dt.datetime(2026, 10, 17, 12, 0, tzinfo=dt.UTC)
+    clock.fix(t0)
+    try:
+        _sent_and_written(
+            config,
+            Email("dave@x.lan", "reset", "1", keep=hour),
+            Email("erin@x.lan", "reset", "2", keep=hour),
+            Email("fay@x.lan", "other", "3"),
+        )
+    finally:
+        clock.fix(None)
+    assert expire_written(config, t0 + hour - dt.timedelta(microseconds=1)) == 0
+    assert expire_written(config, t0 + hour) == 2
+    assert [w.to for w in written(config)] == ["fay@x.lan"]
+
+
+def test_a_queued_email_starts_the_mail_task_once_its_transaction_has_committed(server):
+    """S16.2: with an SMTP host, an email is queued and the mail task started to send it at
+    once, after the request's transaction has committed it, not before."""
+    from moolakata.mail import Email
+
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "smtpHost", "smtp.home.lan", None)
+    mailer = server.services.mailer
+    started = []
+    mailer.notify = lambda: started.append(len(mailer.waiting()))
+    with server.db.tx(unscoped="test") as s:
+        mailer.send(s, Email("dave@x.lan", "hello", "1"))
+        assert started == [], "not before it is committed"
+    assert started == [1], "once, with the email there to send"
