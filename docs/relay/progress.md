@@ -1,0 +1,3 @@
+# Relay progress: settling mutation survivors, lane 24
+
+Batches 1 to 11 of area store (docs/relay/batch-N.txt; the area's batches are numbered across lanes 24 to 26): `moolakata/store/access_views.py`; whole functions of about 40 survivors, a function with more a batch of its own, 360 survivors in all, from the H1.29 rest round's final records (committed at 5f75d441 on h1-29-rest). Branched from main 242f5840, where these modules' code is the same. Lanes 14 to 27 run side by side, each writing tests only to its own files (brief, *Test files*). One agent at a time; the coordinator checks each batch before the next starts. Proofs on EpiphanySoft/MoolaKata.
