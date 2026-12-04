@@ -270,3 +270,58 @@ Doubts for the coordinator:
    its other effect, re-marking an already seen open alert.
 2. `test_the_badge_counts_...` pins that a second opening keeps an alert's first `seenAt`
    (nothing shows that instant on screen; it is the state's record of when it was seen).
+
+## Batch 7
+
+Files: `web/server/tests/test_alerts.py` (three tests), `web/server/tests/test_app_wiring.py`
+(new, two tests: `test_app.py` is the browser's; no file of the module's own fits, item 15).
+One stand-in, at the live stream's boundary: `server.events.publish` records what it is told
+(as in batch 4). The app tests make a `Server` from the plain `config` fixture with no store,
+as a locked server is. The daily summary tests use real User, Link, Alert and AlertState rows
+through the `server` fixture; the time zone test sets the process's `TZ` to UTC (restored
+after, as `test_price_sources.py`'s `chicago` does) so a day read in the host's zone rather
+than the user's shows on any machine.
+
+Counts (38): killed 37, standing 0, queued 1, bug 0, still left 0.
+
+Queued:
+- `moolakata.alerts.x_daily_summaries__mutmut_56` (`visible(None, ...)`): remove: `visible`'s
+  session parameter is never read (it only builds the select); no output can differ (as
+  batch 6's `unseen_4`, `mark_seen_3`, `dismiss_2`).
+
+Tests: `test_a_daily_summary_lists_each_users_alerts_opened_in_one_email` (Chicago at exactly
+07:00; the whole email of a user with two alerts and an admin with the admins' one: subject's
+count and plural, each line newest first, a dismissed one and one opened 25 hours before a
+first summary left out),
+`test_a_daily_summary_goes_to_active_local_users_who_chose_it_and_have_an_address` (nothing
+without SMTP; then ten sent, and passed over: deleted, inactive, linked, *each alert*, *none*,
+no address, before its time, summarized earlier today, nothing new; each one's
+`alertSummaryAt`),
+`test_a_daily_summary_goes_once_on_each_of_the_users_own_days` (Tokyo: one sent this morning
+there, yesterday in UTC, holds the next back until tomorrow there),
+`test_a_job_that_ends_tells_its_user_alone_on_the_live_stream` (S13.7.7: done and failed,
+each with its id and state to its own user; not its start),
+`test_a_locked_servers_mailer_has_no_queue_to_read` (S15.4.1: no database, an empty queue).
+
+Each change was first tried on a scratch copy of the module tree (item 1): all 37 killed,
+`_56` survived.
+
+Proof: `EpiphanySoft/MoolaKata:47416701460` (failure: its app.py job stopped on memory, every
+test reaching `Server.__post_init__`): `daily_summaries` killed 25, survived 1 (`_56`, queued).
+The 12 `app.Server.__post_init__` changes count killed (local), from the scratch-copy trial
+(coordinator's notes, item 23).
+
+Proof pending: memory (killed on a scratch copy, not yet in CI):
+`moolakata.app.xǁServerǁ__post_init____mutmut_2`, `_3`, `_4`, `_5`, `_8`, `_9`, `_11`, `_12`,
+`_13`, `_14`, `_15`, `_27`.
+
+Doubts for the coordinator:
+1. A user's first summary (no `alertSummaryAt`) covers the 24 hours before it
+   (`now - 1 day`); no requirement names that span. The test pins it (one opened 25 hours
+   before is left out); the owner's to confirm.
+2. Row order: the email's lines follow `visible`'s order (newest opened first, pinned in
+   batch 5); alerts opened at the same instant fall to row order (notes 16a), and users are
+   read in no stated order, so the mail queue's order rests on the database's. Not pinned.
+3. The time zone test sets the process's `TZ` to UTC for its run (restored after, as
+   `test_price_sources.py`'s `chicago`): a change reading the day in the host's zone rather
+   than the user's shows only when the two differ.
