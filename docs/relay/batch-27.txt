@@ -1,0 +1,24 @@
+# Batch 27 of lane 15: area core, 22 survivors in 1 function(s) of moolakata/main.py
+# From docs/hardening/mutation/survivors/core.json (the H1.29 rest round's records, taken from its rest worktree at 8dc18718, not yet committed), at main 849031dd (these modules' code is the same at both).
+{"name": "moolakata.main.x_cmd_dev__mutmut_1", "module": "moolakata/main.py", "function": "cmd_dev", "line": 88, "removed": ["    port = args.port or (37374 if args.peer else 37373)"], "added": ["    port = None"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_2", "module": "moolakata/main.py", "function": "cmd_dev", "line": 88, "removed": ["    port = args.port or (37374 if args.peer else 37373)"], "added": ["    port = args.port and (37374 if args.peer else 37373)"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_3", "module": "moolakata/main.py", "function": "cmd_dev", "line": 88, "removed": ["    port = args.port or (37374 if args.peer else 37373)"], "added": ["    port = args.port or (37374 if (args.peer) and False else 37373)"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_4", "module": "moolakata/main.py", "function": "cmd_dev", "line": 88, "removed": ["    port = args.port or (37374 if args.peer else 37373)"], "added": ["    port = args.port or (37374 if (args.peer) or True else 37373)"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_5", "module": "moolakata/main.py", "function": "cmd_dev", "line": 88, "removed": ["    port = args.port or (37374 if args.peer else 37373)"], "added": ["    port = args.port or (37375 if args.peer else 37373)"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_6", "module": "moolakata/main.py", "function": "cmd_dev", "line": 88, "removed": ["    port = args.port or (37374 if args.peer else 37373)"], "added": ["    port = args.port or (37374 if args.peer else 37374)"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_8", "module": "moolakata/main.py", "function": "cmd_dev", "line": 90, "removed": ["        port,"], "added": ["        None,"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_14", "module": "moolakata/main.py", "function": "cmd_dev", "line": 90, "removed": ["        port,"], "added": []}
+{"name": "moolakata.main.x_cmd_dev__mutmut_9", "module": "moolakata/main.py", "function": "cmd_dev", "line": 91, "removed": ["        args.stubs,"], "added": ["        None,"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_15", "module": "moolakata/main.py", "function": "cmd_dev", "line": 91, "removed": ["        args.stubs,"], "added": []}
+{"name": "moolakata.main.x_cmd_dev__mutmut_10", "module": "moolakata/main.py", "function": "cmd_dev", "line": 92, "removed": ["        args.peer,"], "added": ["        None,"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_16", "module": "moolakata/main.py", "function": "cmd_dev", "line": 92, "removed": ["        args.peer,"], "added": []}
+{"name": "moolakata.main.x_cmd_dev__mutmut_11", "module": "moolakata/main.py", "function": "cmd_dev", "line": 93, "removed": ["        Path(args.data) if args.data else None,"], "added": ["        None,"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_17", "module": "moolakata/main.py", "function": "cmd_dev", "line": 93, "removed": ["        Path(args.data) if args.data else None,"], "added": []}
+{"name": "moolakata.main.x_cmd_dev__mutmut_20", "module": "moolakata/main.py", "function": "cmd_dev", "line": 93, "removed": ["        Path(args.data) if args.data else None,"], "added": ["        Path(args.data) if (args.data) and False else None,"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_21", "module": "moolakata/main.py", "function": "cmd_dev", "line": 93, "removed": ["        Path(args.data) if args.data else None,"], "added": ["        Path(args.data) if (args.data) or True else None,"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_12", "module": "moolakata/main.py", "function": "cmd_dev", "line": 94, "removed": ["        listen=args.listen,"], "added": ["        listen=None,"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_18", "module": "moolakata/main.py", "function": "cmd_dev", "line": 94, "removed": ["        listen=args.listen,"], "added": []}
+{"name": "moolakata.main.x_cmd_dev__mutmut_13", "module": "moolakata/main.py", "function": "cmd_dev", "line": 95, "removed": ["        hostnames=tuple(args.hostname),"], "added": ["        hostnames=None,"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_19", "module": "moolakata/main.py", "function": "cmd_dev", "line": 95, "removed": ["        hostnames=tuple(args.hostname),", "    )"], "added": ["        )"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_27", "module": "moolakata/main.py", "function": "cmd_dev", "line": 106, "removed": ["        parsing.PINNED = False"], "added": ["        parsing.PINNED = None"]}
+{"name": "moolakata.main.x_cmd_dev__mutmut_29", "module": "moolakata/main.py", "function": "cmd_dev", "line": 107, "removed": ["    return serve(config, seed=args.seed)"], "added": ["    return serve(None, seed=args.seed)"]}
