@@ -313,3 +313,59 @@ Doubts for the coordinator:
 4. Side bug, the same kind: a signed answer whose body isn't JSON (`b"oops"`) raises
    `json.JSONDecodeError` out of `call`, not a `LinkError`, so `manage.call`'s `except LinkError`
    doesn't record it on the link. Only a linked peer's key can sign one. Worth an issue.
+
+## Batch 9
+
+Files: `web/server/tests/test_link_client.py` (batches 7 and 8's file for `client.py`; a `filed`
+fixture added beside `linked`: the stand-in peer's `file` answer, signed by its key over the
+sealed bytes' SHA-256; the same stub, the network at `net.network`, nothing else). Tests:
+`test_a_receipts_call_carries_the_protocol_and_version_every_signed_call_names`,
+`test_a_receipts_time_is_held_to_when_it_arrived_not_to_when_its_last_byte_was_read`,
+`test_a_receipts_peer_that_cant_be_reached_is_named_by_its_address`,
+`test_a_receipt_comes_only_over_the_certificate_key_the_link_was_made_with`. The arrival test
+stands a clock in for `time.time` that moves two minutes while the bytes are read, as batch 8's.
+
+Counts: killed 8, standing 0, queued 18, bug 0, still left 0 (26).
+
+Queued:
+
+- `x_iter_file__mutmut_8`, `x_iter_file__mutmut_10`: equivalent: JSON's default spacing in the
+  `{id}` body (`{"id": "x"}`); the signature covers the bytes sent, whatever they are, and the
+  peer's JSON parser reads them alike (as batch 8's `x_call__mutmut_5`, `_7`).
+- `x_iter_file__mutmut_13`: equivalent: `"XX,XX"` as the item separator of a one-key object:
+  no separator is written, so the bytes sent are the same.
+- `x_iter_file__mutmut_27`: equivalent: `"post"` for `"POST"` in `sign_request`: it upper-cases
+  the method it signs (link-protocol.md §3.1, "method, upper case").
+- `x_iter_file__mutmut_62`: equivalent: `"post"` for `"POST"` in the request: httpx upper-cases
+  a request's method.
+- `x_iter_file__mutmut_31`, `_32`, `_34`, `_35`, `_39`, `_40`, `_43`, `_44`: equivalent: a header
+  name in another case: HTTP header names are case-insensitive (RFC 9110 §5.1), and the gate
+  reads them so.
+- `x_iter_file__mutmut_37`: equivalent: `APPLICATION/JSON`: a media type's case doesn't matter
+  (RFC 9110 §8.3.1), and the gate reads only whether it starts `application/octet-stream`.
+- `x_iter_file__mutmut_33`, `x_iter_file__mutmut_36`: equivalent: no `Content-Type`, or
+  `XXapplication/jsonXX`: the gate reads a call's body as JSON unless its type starts
+  `application/octet-stream`, and link-protocol.md §3.1 names no type (as batch 8's `_29`, `_32`,
+  and its doubt 1).
+- `x_iter_file__mutmut_92`, `x_iter_file__mutmut_105`: equivalent: the body passed to
+  `verify_answer` (`None`, `b"XXXX"` for `b""`) is never read: it signs `digest or
+  body_hash(body)`, and `digest` is always the 64-character hex of the bytes read. The argument
+  only fills the signature's place.
+
+Proof: `EpiphanySoft/MoolaKata:47422764693`: killed 8, survived 18 (the 18 queued above).
+Tried first against all 26 in a scratch copy (notes 1): the same outcome.
+
+Doubts for the coordinator:
+
+1. `x_iter_file__mutmut_38`, `_42` are killed by a test that the `file` call carries
+   `MK-Link-Protocol` and `MK-Link-Version` (link-protocol.md §3.1, §5.1: on every call). No
+   receiver tells a missing one apart today: the `file` route doesn't read the version, and the
+   gate's `_protocol` reads a missing `MK-Link-Protocol` as its own protocol. I counted the
+   protocol document's statement as the rule (`call`'s same headers are killed by other tests);
+   if the owner reads it as notes 18's "stricter than the real judge", both move to
+   `equivalent:`.
+2. Side observation, not a survivor's outcome, so no test: link-protocol.md §3.2 says the
+   receiver refuses "a call without these headers", but `gate.py`'s `_protocol` takes a call with
+   no `MK-Link-Protocol` as speaking its own (`request.headers.get(..., str(self.kind.protocol))`).
+   Either §3.2 should say a missing protocol is read as the receiver's, or the gate refuses it
+   (`unsigned` or `protocol-unsupported`). `gate.py` is this area's; its own batch may meet it.
