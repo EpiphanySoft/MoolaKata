@@ -217,3 +217,15 @@ Proof: `EpiphanySoft/MoolaKata:47430037794`, killed 36, survived 1 (dev_config_1
 Doubts:
 1. dev_config_19, 30, 52 to 55 (`run/sock`): S13.3 says only that dev mode's socket is under `web/.dev/`; the `run/sock` names are pinned as the function's stated layout (the keys and db commands find it through the same config). If only "under the dev folder" is judged the rule, 52 to 55 move to `equivalent:` and 19, 30 stay killed.
 2. dev_config_17, 45, 46 (`backups/`): web/dev.md says the dev folder keeps the backups, not under what name; pinned likewise. Same alternative as 1 for 45, 46.
+
+## Batch 27
+
+Files: `web/server/tests/test_main_dev.py` (batch 26's file for `main.py`'s dev mode).
+
+Counts (22): killed 22, standing 0, queued 0, bug 0, still left 0.
+
+Killed by: `test_a_dev_server_starts_on_its_port_and_its_peer_on_the_next_unless_told_another` (cmd_dev_1 to 6: S17.7 and web/dev.md, 37373, the peer's 37374, `--port` over either); `test_a_dev_server_is_started_with_everything_its_command_line_says` (8 to 20 but 14's port also: every option reaches the started server's whole `Config`: stubs, peer, `--data`, a non-default `--listen`, two `--hostname`s; 29, `serve(None)`); `test_with_no_options_a_dev_server_keeps_its_data_in_web_and_starts_with_the_defaults` (21: plain `dev` keeps its data in `web/.dev`; `Path(None)` raises); `test_a_frozen_dev_server_has_a_fixed_clock_repeatable_ids_and_no_file_sandbox` (27: S12.9's generated mockup shows no Landlock wherever it's built: `parsing.PINNED is False`, which None would leave to the host's kernel; also the fixed clock and repeatable ids). `runtime.start` stood in for, as batch 26's `started` fixture (notes, item 6); the clock and ids state put back by monkeypatch. Each was tried first against a scratch copy of the module (notes, item 1): all 22 failed.
+
+Proof: `EpiphanySoft/MoolaKata:47436565609`, killed 22, about 32 minutes.
+
+Doubts: none.
