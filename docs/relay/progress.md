@@ -178,3 +178,25 @@ Doubts:
 4. adopt_outbox_82, 83 (`missing_ok`): queued `remove:` rather than killed with a stand-in second process deleting the file mid-adoption; notes item 22 is about a guard repeating another check, which this isn't. If the owner reads it as a kept guard, a test can wrap the real `db.tx` so the file goes before the unlink.
 
 Ruling (coordinator): `missing_ok` (adopt_outbox_82, 83) is a guard against the file going before it is removed, kept and killed directly: `test_an_earlier_outbox_email_whose_file_goes_before_its_removal_still_moves_in` wraps the server's real `db.tx` so the adopted file goes once the adoption has committed; the email is still queued and the emptied folder goes. Tried against a scratch copy (notes, item 1): both changes fail it. Both names are added to `batch-25.names`, so batch 25's proof covers them. send_waiting_41 (the send count) stays pinned. Counts (36): killed 26, standing 0, queued 10, bug 0, still left 0.
+
+## Batch 25
+
+Files: `web/server/tests/test_main_logging.py` (new: no test file of this lane's covered `main.py`'s log; named per notes item 15). Also proves batch 24's ruling (adopt_outbox_82, 83, added to `batch-25.names`).
+
+Counts (22): killed 17, standing 0, queued 5, bug 0, still left 0.
+
+Killed by: `test_the_log_takes_sign_ins_and_up_each_line_with_its_time_level_and_logger` (setup_logging_2, 5, 23: S13.7.9, sign-ins and admin actions are logged at info, which a root left at WARNING drops; 9: no debug lines without `-v`; 3, 6, 10, 11: S13.7.8, each line is its time, level, logger and message, which 11's upper-cased fields lose altogether); `test_with_v_the_log_also_takes_debug_lines` (8); `test_the_http_libraries_and_the_access_log_write_only_warnings_even_with_v` (12 to 19: S13.7.9, no secrets or tokens in the log, `-v` included: httpx logs each outbound URL, where a price source's `apiKey` rides; httpcore's debug traces carry response headers; hpack's each decoded request header, a session cookie among them; the access log each request's path; 18, 19 per notes item 22, a second guard behind the listener's `accesslog = None`). The log is set up through `main.parser()` and `setup_logging` with the test run's own handlers set aside (basicConfig acts only on a root with none) and a stderr of the test's own, then put back. Each was tried first against a scratch copy of the module (notes, item 1): exactly these 17 failed, the 5 below passed.
+
+Queued:
+- `moolakata.main.x_setup_logging__mutmut_1` — remove: `verbose`'s default; the one caller (`main`) always passes `-v`'s value, so the default is never read.
+- `moolakata.main.x_setup_logging__mutmut_4` — equivalent: `stream=None` gives basicConfig a StreamHandler whose own default is `sys.stderr`, read at the same moment; the argument could go (`remove:`).
+- `moolakata.main.x_setup_logging__mutmut_7` — equivalent: `stream` left out, the same.
+- `moolakata.main.x_setup_logging__mutmut_20` — mark: quieting alembic is a noise choice no requirement names (notes, item 14): its info lines name migration steps, no secret or record.
+- `moolakata.main.x_setup_logging__mutmut_21` — mark: the same, `ALEMBIC`.
+
+Proof: `EpiphanySoft/MoolaKata:47425186261`, killed 19 (the 17 above and batch 24's adopt_outbox_82, 83), survived 4 (4, 7, 20, 21, queued), timeout 1 (setup_logging_1, queued `remove:`; no test calls `setup_logging` without an argument, so the timeout is some test made slow by debug logging, not a rule pinned), about 25 minutes.
+
+Doubts:
+1. setup_logging_3, 6, 10 (the line's layout): pinned as S13.7.8's admin reading the log (each line's time, level and logger). If the layout is judged log text, 3, 6 and 10 move to `equivalent:` ("log text"); 11 stays killed, since it loses every line.
+2. setup_logging_14, 15 (httpcore): I read S13.7.9's list of what a log line holds (ids, routes, outcomes) as keeping out the response headers httpcore's debug traces carry; no secret of ours is shown riding in them. If that is judged a noise choice, they move to `mark:` with alembic.
+3. setup_logging_1 showed timeout in the proof: counted queued, not killed, as no test states its rule.
