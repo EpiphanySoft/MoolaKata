@@ -53,3 +53,59 @@ Doubts for the coordinator:
 3. `need_7`, `account_8` and `account_14` show "not run" though the new 404 test reaches them
    through `access.account`: presumably the run's test map doesn't yet hold the new tests' lines.
    All three are queued, so nothing rests on it.
+
+## Batch 2
+
+Files: `web/server/tests/test_alerts.py`. Merged MojoKata main (eaa698f9, #802) first
+(coordinator's notes, item 17). No stand-ins: `resolve`'s test writes Alert rows through the
+`server` fixture; `_dips` is given plain `recurring.Series` values (the dataclass
+`recurring.detect` returns), not a stub.
+
+Counts (35): killed 25, standing 0, queued 9, bug 0, still left 1.
+
+Queued:
+- `moolakata.alerts.x_act__mutmut_12`, `x_act__mutmut_13`, `x_act__mutmut_15`: equivalent: the
+  key is `left-out:<import id>` and an id (`ids.new_id`: prefix, `_`, base-32 digits) never
+  holds `:`, so splitting once, every time, or from the right gives the same id.
+- `moolakata.alerts.x__dips__mutmut_4`: mark: the 62 days `_dips` looks ahead for money in is a
+  value chosen in code; S7.6.1 says only *its next expected money in* (item 14).
+- `moolakata.alerts.x__dips__mutmut_7`, `x__dips__mutmut_22`: equivalent: `recurring.detect`
+  skips a 0 transaction, so no series has a usual of 0, and `> 0`/`>= 0`, `< 0`/`<= 0` split
+  the same series.
+- `moolakata.alerts.x__ordinal__mutmut_5`, `x__ordinal__mutmut_6`, `x__ordinal__mutmut_9`:
+  equivalent: 10 and 20 (and 110, 120) take *th* from the last digit as well, so the teens'
+  bounds `10 <=`, `11 <=`, `10 <` and `<= 20`, `< 20` give the same word.
+
+Also noted (counted killed): `x__ordinal__mutmut_8` (`% 101`) differs only from 101 on, which
+the test pins (`121st`); shape: `_ordinal` is only given a day of the month (1 to 31), where
+`n % 100` is `n`.
+
+Still left:
+- `moolakata.alerts.x__dips__mutmut_23` (`usual < 1` for `< 0`): it differs only for an account
+  already below zero with no payment out expected before money in of under $1: today no dip is
+  named (the loop has no payment to start from); the change names the payday. S7.6.1 doesn't
+  say what an account already below zero raises, so no test in reason (doubt 1).
+
+Tests: `test_clearing_a_cause_resolves_its_open_alert_only` (another cause's open alert stays
+open; the same cause's alert resolved earlier keeps when and how),
+`test_cash_dips_on_the_first_day_it_goes_below_zero_and_never_on_reaching_zero`,
+`test_any_money_in_a_dollar_among_it_ends_the_payments_counted_and_one_due_that_day_counts`,
+`test_with_no_money_in_expected_the_next_31_days_count` (day 31 counted, day 32 not),
+`test_a_day_of_the_month_is_named_as_an_ordinal` (1 to 31, and 101, 111 to 113, 121),
+`test_a_pledges_period_names_its_year_only_when_not_this_one`.
+
+Proof: `EpiphanySoft/MoolaKata:47380822887` (success): killed 25, survived 10 (act_12/13/15,
+_dips_4/7/22, _ordinal_5/6/9: all queued; _dips_23: still left). Every counted kill shows
+killed. Each change was first tried against the new tests on a scratch copy of the module
+tree (item 1), with the same outcome.
+
+Doubts for the coordinator:
+1. `_dips_23`, and S7.6.1 behind it: an account already below zero with no payment out expected
+   before its next money in raises no cash-short alert today (nothing is taken off, so no day
+   dips); with a payment out, it names that payment's day. S7.6.1's *would fall below zero*
+   leaves the already-below case open. The owner's to say whether it alerts (and on which day);
+   a test follows that.
+2. `_dips_4` is queued `mark:`, but the 62-day look-ahead also decides behaviour: money in
+   expected only later than that (a quarterly or yearly income more than 62 days out) counts
+   as none, and the next 31 days count instead. If it is a rule, S7.6.1 should name it and a
+   test pin it.
