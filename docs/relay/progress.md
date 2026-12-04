@@ -182,3 +182,44 @@ Doubts for the coordinator:
    they pass in either order; insertion order is what SQLite gives here and in CI.
 2. `evaluate`'s `a is not None` / `a is None` halves (an alert deleted between the run's read and
    its write) have no survivor here and no test: alerts are never deleted today.
+
+## Batch 5
+
+Files: `web/server/tests/test_alerts.py`. One stand-in, of the server's settings, not the
+module: `_where`'s test gives the `server` fixture a dev-mode `config`
+(`dataclasses.replace(..., dev=True, port=37999)`, as `test_link_parts.py` does) for the
+link built without a public URL. Everything else is real Alert, AlertState and User rows
+through the `server` fixture. `mark_seen`, `dismiss` and `visible` are called in unscoped
+sessions, as the alerts task and the daily summary call them: only the code's own filters
+pick the rows (the access check kind of `docs/mutation-testing.md`, tested unscoped).
+
+Counts (28): killed 27, standing 0, queued 0, bug 1, still left 0.
+
+Bug:
+- `moolakata.alerts.x_visible__mutmut_42` (`>` for `>=` against the 90-day cutoff): bug: a
+  resolved alert is still listed at exactly 90 days after it resolved; S12.11.2 keeps it 90
+  days, and a span kept and then gone ends at its instant (notes 9, 18), which is the change's
+  `>`. Test: `test_a_resolved_alert_is_gone_from_the_list_at_exactly_90_days` (xfail strict).
+
+Tests: `test_an_alert_email_links_its_fix_or_the_alerts_screen_from_the_public_url` (a fix's
+name and link, or *See it* and `/ui/alerts`; from the public URL, a dev server's own address
+without one, none without either),
+`test_seen_and_dismissed_mark_each_persons_own_state_of_that_alert` (two admins with emailed
+states on two alerts: each marks seen, one dismisses one; the whole state table and what each
+is shown with its own state),
+`test_each_person_sees_their_own_alerts_and_an_admin_the_admins_but_those_they_own`,
+`test_a_persons_alerts_come_newest_opened_first` (read in both row orders,
+PRAGMA reverse_unordered_selects),
+`test_a_resolved_alert_stays_listed_for_90_days_and_an_open_one_while_it_lasts` (89d 23h 59m
+listed, 90d 1m not, an open one 400 days old listed),
+`test_a_resolved_alert_is_gone_from_the_list_at_exactly_90_days` (xfail, the bug).
+
+Proof: `EpiphanySoft/MoolaKata:47406067649` (success): killed 28 (`visible_42` by the bug's
+xfail test passing on the change, strict; counted bug). Every counted kill shows killed. Each
+change was first tried on a scratch copy of the module tree (item 1), with the same outcome
+and the test meant for it failing.
+
+Doubts for the coordinator:
+1. The bug's fix also concerns `share_asked` (alerts.py, `Activity.at >= since`, the same
+   90 days): a share asked exactly 90 days ago still raises its alert. Not in this batch; the
+   same ruling (notes 9, 18) would make it `>`.
