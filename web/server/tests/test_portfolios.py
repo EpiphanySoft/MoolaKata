@@ -2,10 +2,41 @@
 the owner's choice alone; a portfolio deleted; and Holdings with what has no price or no
 cost basis (S5.2.3)."""
 
+import datetime as dt
+
 from conftest import make_user, sign_in
 from edits import change, make, remove, saved
 from edits import share as shared
+from sqlalchemy import select
 from test_accounts import add, new_account
+
+from moolakata import clock, valuation
+from moolakata.store.entities.accounts import Account
+from moolakata.store.entities.sharing import PortfolioAccount
+from moolakata.store.entities.users import User
+from moolakata.ui import portfolios
+
+AVATAR = "data:image/png;base64,iVBORw0KGgo="
+
+
+def with_avatar(server, user_id: str) -> None:
+    with server.db.tx(unscoped="test: an avatar") as s:
+        s.get(User, user_id).avatar = AVATAR
+
+
+def errors(r) -> list[tuple[str, str, str]]:
+    assert r.status_code == 422, r.text
+    return [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]]
+
+
+def brokerage(c, name="Brokerage", symbol="XQZ"):
+    """Cash of 1,000.00 from Jan 2, 2026; two shares bought at 100 on Feb 2 and one at 150 on
+    Mar 2: worth 1,000.00 on Feb 15 and 1,100.00 from Mar 2 on, priced by its own trades."""
+    a = new_account(c, name=name, type="brokerage")
+    add(c, a["id"], "1000.00", "2026-01-02", kind="deposit")
+    add(c, a["id"], "-200.00", "2026-02-02", kind="buy", symbol=symbol, quantity="2", price="100")
+    add(c, a["id"], "-150.00", "2026-03-02", kind="buy", symbol=symbol, quantity="1", price="150")
+    return a
 
 
 def made(r) -> dict:
@@ -87,3 +118,124 @@ def test_holdings_name_a_holding_without_a_price_or_a_basis_with_neither(server)
     (h,) = jane.get(f"/ui/api/portfolios/{p['id']}/holdings").json()["holdings"]
     assert h["symbol"] == "XNOPRICEZ" and h["quantity"] == 3
     assert h["value"] is h["costBasis"] is h["gain"] is h["weight"] is None
+
+
+def test_all_my_accounts_is_the_readers_own_implicit_portfolio(server):
+    # S5.1: everyone's implicit first portfolio, of their own accounts, against VT, never
+    # changed, shared or deleted.
+    jane = make_user(server, "jane")
+    with_avatar(server, jane.id)
+    c = sign_in(server, "jane")
+    one = new_account(c, name="One", openingBalance="100.00", openingDate="2026-01-01")
+    assert c.get("/ui/api/portfolios/all").json() == {
+        "id": "all",
+        "name": "All my accounts",
+        "implicit": True,
+        "ownerId": jane.id,
+        "ownerName": "Jane",
+        "ownerAvatar": AVATAR,
+        "access": {
+            "mine": True,
+            "writable": False,
+            "deletable": False,
+            "shareable": False,
+            "configurable": False,
+        },
+        "benchmark": "VT",
+        "accountIds": [one["id"]],
+        "value": "100.00",
+        "sharedWith": 0,
+        "notes": None,
+        "version": 1,
+    }
+
+
+def test_a_portfolio_names_its_owner_and_counts_its_people_for_who_may_share_it(server):
+    # S5.1, S10.4: a portfolio read by someone it is shared with names its owner, face too;
+    # how many others hold it is told to who may share it, its owner, and to no one else.
+    jane = make_user(server, "jane")
+    john = make_user(server, "john")
+    with_avatar(server, jane.id)
+    janes, johns = sign_in(server, "jane"), sign_in(server, "john")
+    p = made(make(janes, "Portf", name="Ours", accountIds=[]))
+    assert (p["implicit"], p["sharedWith"]) == (False, 0)
+    shared(janes, "portfolio", p["id"], users={john.id: "read"})
+    for c, sharing in ((janes, 1), (johns, 0)):
+        row = c.get(f"/ui/api/portfolios/{p['id']}").json()
+        assert (row["implicit"], row["ownerId"], row["ownerAvatar"], row["sharedWith"]) == (
+            False, jane.id, AVATAR, sharing)  # fmt: skip
+
+
+def test_a_portfolios_value_counts_an_investing_accounts_holdings(server):
+    # S5.1: an investing account is worth its cash and its holdings at their prices,
+    # any other account its cash alone.
+    make_user(server, "jane")
+    c = sign_in(server, "jane")
+    a = brokerage(c)
+    b = new_account(c, name="Checking", openingBalance="50.00", openingDate="2026-01-01")
+    p = made(make(c, "Portf", name="Both", accountIds=[a["id"], b["id"]]))
+    assert p["value"] == "1150.00"
+
+
+def test_a_portfolios_value_on_a_day_asks_that_days_prices_once(server, monkeypatch):
+    # What the accounts were worth on a day, at that day's prices; every investing account's
+    # prices are asked for at once, per owner, not once per account.
+    jane = make_user(server, "jane")
+    c = sign_in(server, "jane")
+    ids_ = [brokerage(c)["id"], brokerage(c, "Other", "XRZ")["id"]]
+    ids_.append(new_account(c, openingBalance="50.00", openingDate="2026-01-01")["id"])
+    asked = []
+    tiers = valuation._tiers
+
+    def counted(s, instrument_ids, first, last, owner):
+        asked.append((len(instrument_ids), first, last))
+        return tiers(s, instrument_ids, first, last, owner)
+
+    monkeypatch.setattr(valuation, "_tiers", counted)
+    day = dt.date(2026, 2, 15)
+    with server.db.read(user=jane.id) as s:
+        accounts = [s.get(Account, i) for i in ids_]
+        assert str(portfolios.value_of(s, accounts, day)) == "2050.00"
+    assert asked == [(2, day, day)]
+
+
+def test_a_portfolios_name_benchmark_and_accounts_are_checked_saying_why(server):
+    # A name of 1 to 80 characters, a benchmark of the three (S5.2.1), and only accounts the
+    # maker can see (S5.1); each refusal at its field, in the words the form shows.
+    make_user(server, "jane")
+    make_user(server, "john")
+    jane, john = sign_in(server, "jane"), sign_in(server, "john")
+    his = new_account(john, name="His")
+    assert made(make(jane, "Portf", name="x" * 80, accountIds=[]))["name"] == "x" * 80
+    r = make(jane, "Portf", name="x" * 81, benchmark="QQQ", accountIds=[his["id"]])
+    assert errors(r) == [
+        ("name", "name-invalid", "Enter a name of up to 80 characters."),
+        ("benchmark", "benchmark-invalid", "VT, SPY or a 60/40 mix."),
+        ("accountIds", "account-unknown", "Choose accounts you own or that are shared with you."),
+    ]
+
+
+def test_a_save_takes_accounts_out_and_puts_others_in_at_one_instant_by_its_saver(
+    server, monkeypatch
+):
+    # One save, one instant: an account taken out of a portfolio is gone at the
+    # moment another is put in, and names who took it out (schema.md §4.1).
+    jane = make_user(server, "jane")
+    c = sign_in(server, "jane")
+    one, two, three = (new_account(c, name=n, mask=m) for n, m in
+                       (("One", "1111"), ("Two", "2222"), ("Three", "3333")))  # fmt: skip
+    p = made(make(c, "Portf", name="P", accountIds=[one["id"], two["id"]]))
+    # A clock a microsecond on at each reading: one instant for the save is the code's
+    # choice, not a frozen clock's.
+    start = clock.now()
+    ticks = iter(start + dt.timedelta(microseconds=i) for i in range(10**6))
+    monkeypatch.setattr(clock, "now", lambda: next(ticks))
+    saved(change(c, "Portf", p, accountIds=[two["id"], three["id"]]))
+    monkeypatch.undo()
+    with server.db.read(unscoped="test: a portfolio's accounts") as s:
+        rows = {m.accountId: m for m in s.scalars(
+            select(PortfolioAccount).where(PortfolioAccount.portfolioId == p["id"]))}  # fmt: skip
+    put_in = rows[three["id"]].createdAt
+    assert put_in > start
+    assert (rows[one["id"]].deletedAt, rows[one["id"]].deletedById) == (put_in, jane.id)
+    assert rows[two["id"]].deletedAt is None
