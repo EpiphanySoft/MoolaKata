@@ -68,3 +68,23 @@ Proof: `pguerrant/MoolaKata:47415695969`, success: killed 52 (51 and batch 3's r
 
 Doubts:
 1. 43, 47, 59, 63, 84 and 107 (dropping the "only the page's ids" filter) change no rendered text: an extra name is never looked up. They are killed only by the direct test stating `_names`' rule that it reads only what the page's entries are about (users and groups aside, read whole). If you rule that no rule, they are `equivalent:` instead.
+
+## Batch 5
+
+Files: `web/server/tests/test_deps_caller.py` (new: no test file of `ui/deps.py`'s own; note 15) and `web/server/tests/test_portfolios.py` (one test added). Real sessions made by signing in, the server's clock fixed where a span decides. Stubbed: one test (`test_a_session_ended_by_another_request_meanwhile_is_not_brought_back`) wraps `server.db.tx` so its first write first ends the session, standing in for another request's sign-out landing between this request's read and its write (note 6: a concurrent request, the one boundary it can't make for real). `caller_quiet`, `caller` and `recent_auth` are also called directly (note 2) with a request built around the real server.
+
+Counts: killed 30, standing 0, queued 5, bug 0, still left 0 (35).
+
+- killed: the sign-out clears the cookie (`set_cookie` 3, 5); a deleted user is disabled though still active (a second guard, hand-made row, note 22: `_resolve` 46); a request notes its session's use and keeps its token, no new cookie (78, 98; `caller` 2, 5); the live stream never notes it (`caller_quiet` 5); a change of privilege hands over a new token that works (88); a session ended by another request meanwhile is not brought back and fails nothing (97); an ended session is refused with "Your session ended. Sign in again." (104, 111-113); 600 requests a minute per session, each session counted alone, refused with "Too many requests. Try again in a moment." (126, 130, 131); an admin's route refuses anyone else with its code and words (`admin` 3, 4, 9-13); the password again once more than 10 minutes have passed, exactly 10 still recent, with its code and words (`recent_auth` 2, 6, 13-15); a portfolio holds only its own accounts (`member_ids` 5).
+- x__resolve__mutmut_29: equivalent: `admin` for a session with no user is never read: `gone` refuses first and `rotate` needs not gone (and a user row is never removed).
+- x__resolve__mutmut_58: mark: `>=` against `>` at exactly `TOUCH_SECONDS` (60 s), a tuning value no requirement names (note 14).
+- x__resolve__mutmut_62: equivalent: unread text: the write's `unscoped=` reason (note 4); with None it reads the same, as it touches only `Session`, which has no access view.
+- x__resolve__mutmut_132: equivalent: unread text: `request.state.user_id` is read only by the access log's line (note 4, log text).
+- x_caller_quiet__mutmut_2: equivalent: `touch=None` is read only as a truth value, the same as False.
+
+Proof: `pguerrant/MoolaKata:47422947941`, success: killed 30, survived 2 (62, `caller_quiet` 2), not run 3 (29, 58, 132), all five queued.
+
+Doubts:
+1. 132 is the access log's user id, data rather than wording; queued as log text (note 4). If an access line's user is a rule (S13.7.9 allows user ids in logs, doesn't require them), a caplog test kills it.
+2. The race test (97) pins only "no server error, the ended session stays ended" (200 or 401): whether a request racing a sign-out should be answered as begun (today's 200) or refused is not stated anywhere; the owner may want 401.
+3. The proof reports 29, 58 and 132 "not run" though their lines run in every signed-in request; they are queued either way.
