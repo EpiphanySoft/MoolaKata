@@ -12,6 +12,7 @@ from test_accounts import add, new_account
 
 from moolakata import clock, valuation
 from moolakata.store.entities.accounts import Account
+from moolakata.store.entities.core import Activity
 from moolakata.store.entities.sharing import PortfolioAccount
 from moolakata.store.entities.users import User
 from moolakata.ui import portfolios
@@ -239,3 +240,35 @@ def test_a_save_takes_accounts_out_and_puts_others_in_at_one_instant_by_its_save
     assert put_in > start
     assert (rows[one["id"]].deletedAt, rows[one["id"]].deletedById) == (put_in, jane.id)
     assert rows[two["id"]].deletedAt is None
+
+
+def test_a_portfolio_is_made_as_its_maker_chose_and_recorded_as_theirs(server):
+    # S5.1, S5.2.1: a new portfolio keeps the benchmark and notes it was made with, and its
+    # making is recorded as its maker's, about it, theirs to see (S13.4).
+    jane = make_user(server, "jane")
+    c = sign_in(server, "jane")
+    one = new_account(c, name="One", openingBalance="100.00", openingDate="2026-01-01")
+    p = made(make(c, "Portf", name="Long", benchmark="SPY", notes="For later",
+                  accountIds=[one["id"]]))  # fmt: skip
+    row = c.get(f"/ui/api/portfolios/{p['id']}").json()
+    assert (row["benchmark"], row["notes"], row["accountIds"]) == ("SPY", "For later", [one["id"]])
+    with server.db.read(unscoped="test: a portfolio's activity") as s:
+        about = s.scalars(select(Activity).where(Activity.subjectId == p["id"]))
+        entries = [(a.kind, a.actorId, a.subjectKind, a.subjectId, a.ownerId) for a in about]
+    assert entries == [("portfolio.created", jane.id, "portfolio", p["id"], jane.id)]
+
+
+def test_a_portfolios_reader_is_refused_a_change_or_a_delete_as_a_reader(server):
+    # S10.4: a portfolio shared at read is the reader's to read, not change: a change or a
+    # delete is refused for that, before its version or its owner's rights are weighed.
+    make_user(server, "jane")
+    john = make_user(server, "john")
+    janes, johns = sign_in(server, "jane"), sign_in(server, "john")
+    p = made(make(janes, "Portf", name="Ours", accountIds=[]))
+    shared(janes, "portfolio", p["id"], users={john.id: "read"})
+    his = johns.get(f"/ui/api/portfolios/{p['id']}").json()
+    read_only = [(None, "share-read-only", "You can read this portfolio but not change it.")]
+    for r in (remove(johns, "Portf", his), change(johns, "Portf", {**his, "version": 0}, name="X")):
+        assert r.status_code == 403, r.text
+        assert [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]] == read_only
+    assert janes.get(f"/ui/api/portfolios/{p['id']}").json()["name"] == "Ours"
