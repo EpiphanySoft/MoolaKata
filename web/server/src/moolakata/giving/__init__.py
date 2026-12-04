@@ -80,6 +80,9 @@ class Gift:
     transactionId: str | None
     acknowledged: bool
     record: Donation | None = None
+    # Gifts to its organisation are deductible: a deleted one's setting kept, as its
+    # `organisation` is in no view (schema.md §6.4); spending that names none is.
+    toDeductible: bool = True
 
     @property
     def deductible(self) -> bool:
@@ -87,7 +90,7 @@ class Gift:
             return False
         if self.kind == "daf-contribution":
             return True
-        return self.organisation.deductible if self.organisation else True
+        return self.organisation.deductible if self.organisation else self.toDeductible
 
     @property
     def needsAck(self) -> bool:
@@ -108,32 +111,52 @@ def organisations(s: Session, owners: list[str]) -> dict[str, Organisation]:
 def gift(s: Session, d: Donation, orgs: dict[str, Organisation]) -> Gift:
     """A recorded donation as a gift, its organisation one of `orgs` (its owner's)."""
     org = orgs.get(d.organisationId or "")
+    to = True  # read from `org` while it is live, and never for a contribution
     if d.kind == "daf-contribution":
-        name = _fund_name(s, d.dafAccountId)
+        name = _kept_name(s, Account, d.dafAccountId, "Donor-advised fund")
+    elif org is not None:
+        name = org.name
     else:
-        name = org.name if org else "An organisation"
-    return Gift(d.id, d.date, d.kind, d.amount, org, name, d.transactionId, d.acknowledged, d)
+        name = _kept_name(s, Organisation, d.organisationId or "", "An organisation")
+        to = _kept_deductible(s, d)
+    return Gift(d.id, d.date, d.kind, d.amount, org, name, d.transactionId, d.acknowledged, d, to)
 
 
-def _fund_name(s: Session, account_id: str) -> str:
-    """The fund a contribution went into, by name: a deleted one keeps its name, marked
+def _kept_deductible(s: Session, d: Donation) -> bool:
+    """Whether gifts to a donation's deleted organisation are deductible, as it was set: a
+    deletion never changes a past gift's tax treatment (schema.md §6.4, S8.9), for whoever
+    reads the gift, though its name is kept for fewer (`_kept_name`)."""
+    kept = s.execute(
+        scoping.unscoped(
+            select(Organisation.deductible).where(
+                Organisation.id == (d.organisationId or ""),
+                Organisation.ownerId == d.ownerId,
+            ),
+            "a deleted organisation's deductible setting, for its gift's tax treatment",
+        )
+    ).scalar()
+    return bool(kept)
+
+
+def _kept_name(s: Session, entity: type[Account | Organisation], id_: str, unshown: str) -> str:
+    """A fund or organisation a gift names, by name: a deleted one keeps its name, marked
     *(deleted)*, for its owner and the server (schema.md §6.4: keeps name); one the reader
-    isn't shown, generically (S7.9.1)."""
-    fund = s.get(Account, account_id)
-    if fund is not None:  # the reader's to see, or read as the server, deleted ones too
-        return f"{fund.name} (deleted)" if fund.deleted else fund.name
+    isn't shown, generically (S7.9.1). Deletion never widens who reads a name (R3.14)."""
+    row = s.get(entity, id_)
+    if row is not None:  # the reader's to see, or read as the server, deleted ones too
+        return f"{row.name} (deleted)" if row.deleted else row.name
     # Deleted, it is in no view of its owner's.
     gone = s.execute(
         scoping.unscoped(
-            select(Account.name).where(
-                Account.id == account_id,
-                Account.ownerId == scoping.user_of(s),
-                Account.deletedAt.is_not(None),
+            select(entity.name).where(
+                entity.id == id_,
+                entity.ownerId == scoping.user_of(s),
+                entity.deletedAt.is_not(None),
             ),
-            "a deleted fund's name, for its owner",
+            "a deleted fund's or organisation's name, for its owner",
         )
     ).scalar()
-    return f"{gone} (deleted)" if gone is not None else "Donor-advised fund"
+    return f"{gone} (deleted)" if gone is not None else unshown
 
 
 def donations(s: Session, owners: list[str], year: int) -> list[Gift]:
