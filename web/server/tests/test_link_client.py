@@ -4,6 +4,7 @@ The network is stood in for at `net.network`, where the sockets are, so the guar
 ceiling on an answer and the pins are the real code's."""
 
 import hashlib
+import json
 
 import httpx
 import pytest
@@ -279,3 +280,113 @@ def test_a_signed_answer_with_no_body_is_one_with_no_fields(linked):
     srv, answer = linked
     answer(200, b"")
     assert client.call(srv, ADDRESS, PEER_PUBLIC, "/link/v1/ping") == {}
+
+
+# A receipt fetched with `file` (link-protocol.md §1.4, §3; its row in §4's table of calls).
+
+SEALED = b"sealed receipt"
+SEALED_SHA256 = hashlib.sha256(SEALED).hexdigest()
+
+
+@pytest.fixture
+def filed(wire):
+    """This server, with peer.test named for links, and `answer(now=None, then=None, heard=None)`:
+    the peer's `file` answer, `SEALED`, signed by its key over the sealed bytes' SHA-256 at
+    `now`; `then` runs as its bytes are read, and `heard` gets the call."""
+    srv, answer = wire
+    srv.guard.allow(["peer.test"], {"link": ["peer.test"]})
+
+    def filing(now=None, then=None, heard=None):
+        def handle(request: httpx.Request) -> httpx.Response:
+            if heard is not None:
+                heard.append(request)
+            h = request.headers
+            asked = signing.Asked(
+                h["mk-link-nonce"],
+                keys.fingerprint(keys.unb64(h["mk-link-key"])),
+                h["mk-link-body-sha256"],
+            )
+
+            def content():
+                if then is not None:
+                    then()
+                yield SEALED
+
+            return httpx.Response(
+                200,
+                content=content(),
+                headers=signing.sign_answer(PEER, 200, b"", asked, now=now, digest=SEALED_SHA256),
+            )
+
+        answer(handle)
+
+    return srv, filing
+
+
+def test_a_receipts_call_carries_the_protocol_and_version_every_signed_call_names(filed):
+    # link-protocol.md §3.1, §5.1: every call names the protocol it speaks and the caller's
+    # MoolaKata version, for the peer's Settings to show; a `file` call asks for the id alone.
+    srv, answer = filed
+    heard: list[httpx.Request] = []
+    answer(heard=heard)
+    got: list[str] = []
+    assert b"".join(client.iter_file(srv, ADDRESS, PEER_PUBLIC, "Rcpt_x", got)) == SEALED
+    assert got == [SEALED_SHA256]
+    (call,) = heard
+    assert (call.method, call.url.path, json.loads(call.content)) == (
+        "POST",
+        "/link/v1/file",
+        {"id": "Rcpt_x"},
+    )
+    assert (call.headers["mk-link-protocol"], call.headers["mk-link-version"]) == (
+        str(PROTOCOL),
+        srv.version,
+    )
+
+
+def test_a_receipts_time_is_held_to_when_it_arrived_not_to_when_its_last_byte_was_read(
+    filed, monkeypatch
+):
+    # link-protocol.md §3.3: a receipt takes as long as the line needs; two minutes reading
+    # its bytes is no clock problem.
+    import time
+
+    srv, answer = filed
+    clock = [1_800_000_000.0]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+
+    def slow():
+        clock[0] += 120
+
+    answer(now=clock[0], then=slow)
+    got: list[str] = []
+    assert b"".join(client.iter_file(srv, ADDRESS, PEER_PUBLIC, "Rcpt_x", got)) == SEALED
+    assert got == [SEALED_SHA256]
+
+
+def test_a_receipts_peer_that_cant_be_reached_is_named_by_its_address(wire):
+    srv, answer = wire
+    srv.guard.allow(["peer.test"], {"link": ["peer.test"]})
+
+    def down(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    answer(down)
+    with pytest.raises(client.LinkError) as e:
+        list(client.iter_file(srv, ADDRESS + "/mk", PEER_PUBLIC, "Rcpt_x", []))
+    assert (e.value.code, e.value.message) == (
+        "unreachable",
+        "https://peer.test/mk didn't answer (ConnectError).",
+    )
+
+
+def test_a_receipt_comes_only_over_the_certificate_key_the_link_was_made_with(filed):
+    # S11.1.3: a link's pinned certificate key holds every call to it, a `file` call too.
+    srv, answer = filed
+    answer()
+    got: list[str] = []
+    assert b"".join(client.iter_file(srv, ADDRESS, PEER_PUBLIC, "R", got, pins=[PRESENTED]))
+    with pytest.raises(client.LinkError) as e:
+        list(client.iter_file(srv, ADDRESS, PEER_PUBLIC, "R", got, pins=["a" * 64]))
+    assert (e.value.code, e.value.offered) == ("certificate-changed", PRESENTED)
+    assert got == [SEALED_SHA256]
