@@ -229,3 +229,23 @@ Killed by: `test_a_dev_server_starts_on_its_port_and_its_peer_on_the_next_unless
 Proof: `EpiphanySoft/MoolaKata:47436565609`, killed 22, about 32 minutes.
 
 Doubts: none.
+
+## Batch 28
+
+Files: `web/server/tests/test_main_health.py` (new: `main.py`'s health check; its older tests are in `test_welcome.py`, not this lane's; named per notes item 15).
+
+Counts (21): killed 17, standing 0, queued 4, bug 0, still left 0.
+
+Killed by: `test_in_tls_mode_the_check_asks_over_https_taking_the_servers_self_signed_certificate` (cmd_health_4, 6, 9, 10: S13.3, S13.6, a `tls` server is asked over https; 15, 18, 20: it takes the server's own self-signed certificate, which `verify=None` (httpcore's default context), `True` or the default refuse; 35: it prints the answer); `test_in_proxy_mode_the_check_asks_over_http_and_prints_a_locked_servers_answer` (35: a locked server's `locked` printed, exit 0); `test_with_nothing_answering_the_check_fails_saying_why_on_stderr` (22 to 25: why, on stderr, with nothing on stdout; in both modes); `test_something_else_answering_fails_the_check_naming_its_status_on_stderr` (30 to 33: `unhealthy: /healthz answered 502` on stderr; 34: exit 1, the image health check's one failing code, 2 being reserved). The tests run a real listener on a free loopback port (stdlib `ThreadingHTTPServer`, wrapped in TLS with `listener.self_signed`'s certificate for tls) and real httpx, so the certificate check is httpx's own (notes, item 18); nothing answering is a socket bound but not listening. Each was tried first against a scratch copy of the module (notes, item 1): exactly these 17 failed, the 4 below passed.
+
+Queued:
+- `moolakata.main.x_cmd_health__mutmut_7` — equivalent: `HTTPS://`: httpx reads a URL's scheme in any case (`httpx.URL('HTTPS://…')` is `https://…`; RFC 3986 §3.1), the real judge (notes, item 18).
+- `moolakata.main.x_cmd_health__mutmut_16` — mark: the request's timeout (4 s), a value chosen in code (notes, item 14); `None` waits until the image's HEALTHCHECK `--timeout=5s` stops it, which counts the same failure.
+- `moolakata.main.x_cmd_health__mutmut_19` — mark: the timeout left to httpx's default (5 s), the same.
+- `moolakata.main.x_cmd_health__mutmut_21` — mark: a timeout of 5 s, the same.
+
+Proof: `EpiphanySoft/MoolaKata:47441917977`, killed 17, survived 4 (the four queued), about 30 minutes.
+
+Doubts:
+1. cmd_health_22 to 25, 30 to 33 (stderr and its words): pinned as what a person running `moolakata health`, or reading Docker's health log, sees on failure, the same as the refusal words in batch 26. If the check's output is judged unread text (smoke.sh throws it away), 22, 24, 30, 32 move to `equivalent:` ("unread text"); 23, 25, 31, 33 (stdout for stderr) would follow them.
+2. cmd_health_16, 19, 21: the 4 s is just under the Dockerfile's `--timeout=5s`, so the check says why before Docker stops it; no requirement names either value. If the gap is judged a rule, a test can pin that the timeout is below the Dockerfile's.
