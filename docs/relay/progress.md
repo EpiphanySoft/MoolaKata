@@ -471,3 +471,47 @@ Doubts for the coordinator:
 2. `x_orphans__mutmut_23`, `_24`, `_25` are killed by the sweep test: a `None` inside the
    `where` reaches SQL as `NULL` (no row read, so this link's late receipt is swept), and
    without the link filter another link's row named `elsewhere.mkr` keeps that file here.
+
+## Batch 12
+
+Files: `web/server/tests/test_copies.py` (`copies.py`'s file, as batches 10 and 11; `copy.py`'s
+`Copies` is already tested there). Tests:
+`test_a_sweep_clears_an_open_copys_leftovers_and_records_each_lock_as_unused`,
+`test_a_copys_size_counts_every_file_in_its_folder_and_its_receipts_alone` (through Settings ›
+Linked Servers' `linkedCopy`, with a hand-made folder),
+`test_a_copys_keys_are_derived_apart_and_the_same_in_every_release` (known answers for a fixed
+copy key, note 2). Nothing stubbed.
+
+Counts: killed 30, standing 0, queued 7, bug 0, still left 0 (37).
+
+Queued:
+
+- `x_sweep__mutmut_1`, `x_sweep__mutmut_22`: equivalent: unread text: the `unscoped=` reasons
+  of the sweep's read (one setting) and its write (Activity rows only) (notes 4).
+- `x_size__mutmut_15`: equivalent: `... or True` on the receipts folder's `exists()`: on
+  Python 3.14 a missing folder globs to nothing, so the count is 0 either way (as batch 1's
+  `x_waiting__mutmut_7`). Doubt 1.
+- `xǁCopyErrorǁ__init____mutmut_2`: equivalent: unread text: the exception's own text
+  (`super().__init__(None)`); every catcher (`ui/links.py`, `ui/linked.py`, `copies.unlock`)
+  reads `e.code`, `e.message` and `e.wait`, never `str(e)` (notes 4).
+- `x__derive__mutmut_7`: equivalent: `salt=None` dropped: `None` is HKDF's default salt, the
+  same key (checked: identical bytes).
+- `x_new_name__mutmut_1`, `x_new_name__mutmut_2`: mark: the 12 random bytes of a copy's folder
+  name (`token_hex(None)` is 32, or 13): S11.9.1 and schema.md §2 say only "named at random",
+  so the length is a tuning value (notes 14).
+
+Proof: `EpiphanySoft/MoolaKata:47441222251`: killed 30, survived 7 (the 7 queued above).
+
+Tried first against all 37 in a scratch copy (notes 1): the same outcome.
+
+Doubts for the coordinator:
+
+1. `x_size__mutmut_15`: the `(path / "receipts").exists()` guard restates `glob` (nothing for a
+   missing folder), so no input tells `or True` apart and note 22's hand-made-row test can't
+   reach it; queued `equivalent:` rather than `remove:` because of note 22. The `_25`, `_26` and
+   `_27` changes on the same guard are killed (a receipts-less folder counts 0, a present one
+   its `.mkr` files).
+2. The key-derivation test pins the derived bytes for one copy key (the database key's hex and
+   the public key): S11.9.2.2 names HKDF-SHA256 and a label per key, not the labels' text, but a
+   copy on disk and its stored public key open only while the derivation is unchanged, so I
+   counted the fixed answer as the rule.
