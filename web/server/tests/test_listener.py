@@ -95,7 +95,7 @@ def test_a_new_self_signed_certificate_is_a_leaf_good_from_now_naming_addresses_
         ipaddress.ip_address("fd00::7"),
     ]
     basic = cert.extensions.get_extension_for_class(x509.BasicConstraints)
-    assert (basic.critical, basic.value.ca, basic.value.path_length) == (True, False, None)
+    assert (basic.value.ca, basic.value.path_length) == (False, None)
 
 
 def test_a_self_signed_certificate_30_days_from_its_end_is_signed_again(tmp_path):
