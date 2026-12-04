@@ -3583,6 +3583,7 @@
  *   | "group-unknown"
  *   | "held-from-after"
  *   | "held-from-not-gift"
+ *   | "held-other-way"
  *   | "holiday-invalid"
  *   | "how-invalid"
  *   | "http-error"
@@ -3664,6 +3665,7 @@
  *   | "months-invalid"
  *   | "months-order"
  *   | "months-overlap"
+ *   | "more-than-held"
  *   | "move-fixed"
  *   | "move-invalid"
  *   | "moves-needed"
@@ -4110,6 +4112,7 @@
  *       | "group-unknown"
  *       | "held-from-after"
  *       | "held-from-not-gift"
+ *       | "held-other-way"
  *       | "holiday-invalid"
  *       | "how-invalid"
  *       | "http-error"
@@ -4191,6 +4194,7 @@
  *       | "months-invalid"
  *       | "months-order"
  *       | "months-overlap"
+ *       | "more-than-held"
  *       | "move-fixed"
  *       | "move-invalid"
  *       | "moves-needed"
@@ -4584,7 +4588,6 @@
 
 /**
  * @typedef {Object} ProposalOut
- * @property {string} key
  * @property {string} kind
  * @property {string} accountId
  * @property {string} accountName
