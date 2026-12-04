@@ -1251,3 +1251,155 @@ def test_queued_emails_are_removed_from_the_instant_their_links_expire_and_count
         assert [w.recipient for w in server.services.mailer.waiting()] == ["c@x.lan"]
     finally:
         clock.fix(None)
+
+
+def _outbox_file(folder, name, at, **headers):
+    """An email as an earlier release left it in `outbox/`: its headers as given, a link in
+    its text, and its file last written at `at`."""
+    import os
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    for header, value in headers.items():
+        msg[header.replace("_", "-")] = value
+    msg.set_content("https://mk.test/ui/reset#token\n")
+    path = folder / name
+    path.write_bytes(bytes(msg))
+    os.utime(path, (at.timestamp(), at.timestamp()))
+    return path
+
+
+def _queued(server):
+    from moolakata.store.entities.core import QueuedEmail
+
+    with server.db.read(unscoped="test") as s:
+        return s.query(QueuedEmail).order_by(QueuedEmail.queuedAt).all()
+
+
+def test_an_earlier_outbox_email_moves_in_whole_queued_when_written_until_its_link_expires(
+    server,
+):
+    """S16.2: an email an earlier release left waiting moves into the queue as it was: its
+    recipient and subject read as words (an encoded subject decoded), its whole message,
+    queued when its file was written and kept until the expiry it carries; it is no refused
+    one, so it keeps no error."""
+    import datetime as dt
+    import email
+    import email.policy
+    from email.message import EmailMessage
+
+    from moolakata.mail import EXPIRES
+
+    folder = server.config.outbox_dir
+    folder.mkdir(parents=True)
+    at = dt.datetime(2026, 10, 17, 12, 0, tzinfo=dt.UTC)
+    expires = at + dt.timedelta(days=7)  # an invitation's week, not the default day
+    path = _outbox_file(
+        folder,
+        "20261017-120000-000000-0000000a.eml",
+        at,
+        To="Zoë <zoe@x.lan>",
+        Subject="Zoë, choisissez votre mot de passe",
+        **{EXPIRES.replace("-", "_"): expires.isoformat()},
+    )
+    sent = email.message_from_bytes(
+        path.read_bytes(), _class=EmailMessage, policy=email.policy.default
+    )
+    assert server.services.mailer.adopt_outbox() == 1
+    (row,) = _queued(server)
+    assert (row.recipient, row.subject) == ("Zoë <zoe@x.lan>", "Zoë, choisissez votre mot de passe")
+    assert row.message == sent.as_string()
+    assert (row.queuedAt, row.expiresAt) == (at, expires)
+    assert (row.refusedAt, row.error) == (None, None)
+
+
+def test_an_earlier_outbox_refused_email_moves_in_set_aside_without_its_message(server):
+    """S16.2: one the mail server refused outright keeps only its recipient, its subject and
+    the error, set aside when its file was written; it waits no more, and its file goes."""
+    import datetime as dt
+
+    folder = server.config.outbox_dir
+    folder.mkdir(parents=True)
+    at = dt.datetime(2026, 10, 17, 12, 0, tzinfo=dt.UTC)
+    _outbox_file(
+        folder, "20261017-120000-000000-0000000a.refused", at, To="dave@x.lan", Subject="Welcome"
+    )
+    assert server.services.mailer.adopt_outbox() == 1
+    (row,) = _queued(server)
+    assert (row.recipient, row.subject, row.message) == ("dave@x.lan", "Welcome", None)
+    assert (row.queuedAt, row.refusedAt) == (at, at) and row.error
+    assert server.services.mailer.waiting() == []
+    assert server.services.mailer.set_aside() == 1
+    assert not folder.exists()
+
+
+def test_an_earlier_outbox_moves_every_email_past_what_isnt_one_or_cant_be_read(server):
+    """What isn't an email, or can't be read, is passed over where it lies in the folder,
+    and every email after it still moves in."""
+    import datetime as dt
+
+    folder = server.config.outbox_dir
+    folder.mkdir(parents=True)
+    at = dt.datetime(2026, 10, 17, 12, 0, tzinfo=dt.UTC)
+    (folder / "0-notes.txt").write_text("not an email")  # listed first
+    (folder / "20261017-120000-000000-0000000a.eml").mkdir()  # can't be read, listed next
+    _outbox_file(folder, "20261017-120000-000000-0000000b.eml", at, To="fay@x.lan", Subject="Hi")
+    assert server.services.mailer.adopt_outbox() == 1
+    assert [r.recipient for r in _queued(server)] == ["fay@x.lan"]
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "0-notes.txt",
+        "20261017-120000-000000-0000000a.eml",
+    ]
+
+
+def test_an_earlier_outbox_email_with_no_recipient_or_subject_moves_in_with_them_blank(server):
+    import datetime as dt
+
+    folder = server.config.outbox_dir
+    folder.mkdir(parents=True)
+    at = dt.datetime(2026, 10, 17, 12, 0, tzinfo=dt.UTC)
+    _outbox_file(folder, "20261017-120000-000000-0000000a.eml", at)
+    assert server.services.mailer.adopt_outbox() == 1
+    (row,) = _queued(server)
+    assert (row.recipient, row.subject) == ("", "")
+
+
+def test_the_mail_task_counts_what_it_sent_and_sets_aside_a_refused_one_with_why(
+    server, monkeypatch
+):
+    """S16.2: the mail task sends the queue oldest first; one whose recipient the mail server
+    refuses outright is set aside then, without its message and with the refusal described,
+    and the rest still go; what it returns is how many went."""
+    import datetime as dt
+
+    from moolakata import clock, mail
+
+    now = dt.datetime(2026, 10, 17, 12, 0, tzinfo=dt.UTC)
+    hour = dt.timedelta(hours=1)
+    _, b, _ = _queue(
+        server,
+        *(
+            dict(recipient=r, subject="s", queuedAt=now - n * hour, expiresAt=now + hour)
+            for n, r in ((3, "a@x.lan"), (2, "b@x.lan"), (1, "c@x.lan"))
+        ),
+    )
+    refusal = smtplib.SMTPRecipientsRefused({"b@x.lan": (550, b"no such user")})
+    delivered = []
+
+    def deliver(smtp, msg, guard):
+        # The mail server, an outside boundary: it takes a and c and refuses b.
+        if msg["To"] == "b@x.lan":
+            raise refusal
+        delivered.append(str(msg["To"]))
+
+    monkeypatch.setattr(mail, "deliver", deliver)
+    smtp = mail.Smtp("smtp.home.lan", 587, "starttls", None, None, "m@h.lan")
+    clock.fix(now)
+    try:
+        assert server.services.mailer.send_waiting(smtp, _Guard()) == 2
+    finally:
+        clock.fix(None)
+    assert delivered == ["a@x.lan", "c@x.lan"]
+    (row,) = _queued(server)
+    assert (row.id, row.message, row.refusedAt) == (b, None, now)
+    assert row.error == mail.describe(refusal)
