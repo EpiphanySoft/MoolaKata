@@ -105,3 +105,81 @@ def test_only_a_dev_server_asked_to_plants_the_seed_users(tmp_path, started):
         ("dev", False),
         ("dev", True),
     ]
+
+
+def test_a_dev_server_starts_on_its_port_and_its_peer_on_the_next_unless_told_another(
+    tmp_path, started
+):
+    """S17.7 and web/dev.md: a dev server listens on 37373 and its peer, the second server links
+    are tried against, on 37374, so the two run side by side; `--port` sets either's own."""
+    run = main.parser().parse_args
+    data = ["--data", str(tmp_path / "dev")]
+    for argv in (
+        ["dev", *data],
+        ["dev", "--peer", *data],
+        ["dev", "--peer", "--port", "40001", *data],
+    ):
+        assert main.cmd_dev(run(argv)) == 0
+    assert [config.port for config, _ in started] == [37373, 37374, 40001]
+
+
+def test_a_dev_server_is_started_with_everything_its_command_line_says(tmp_path, started):
+    """S17.7: each of `moolakata dev`'s options reaches the server it starts: the stub price
+    source, the peer's name, the folder its data goes in, the address it listens on and the
+    names its certificate covers."""
+    argv = ["dev", "--stubs", "--peer", "--port", "40001", "--data", str(tmp_path / "dev")]
+    argv += ["--listen", "10.0.0.5", "--hostname", "box.lan", "--hostname", "10.0.0.5"]
+    assert main.cmd_dev(main.parser().parse_args(argv)) == 0
+    base = tmp_path / "dev"
+    assert started == [
+        (
+            Config(
+                name="dev-peer",
+                mode="tls",
+                data_dir=base / "data",
+                backup_dir=base / "backups",
+                host="10.0.0.5",
+                port=40001,
+                dev=True,
+                stubs=True,
+                mail_folder=base / "mail",
+                cert_names=("box.lan", "10.0.0.5"),
+                socket_path=base / "run" / "sock",
+            ),
+            False,
+        )
+    ]
+
+
+def test_with_no_options_a_dev_server_keeps_its_data_in_web_and_starts_with_the_defaults(
+    started,
+):
+    """S17.7: plain `moolakata dev` keeps its data in `web/.dev`, real price sources, on
+    127.0.0.1 only, its certificate naming no more than the defaults."""
+    assert main.cmd_dev(main.parser().parse_args(["dev"])) == 0
+    # dev_config's own layout is pinned above; these are the command line's defaults.
+    assert started == [(main.dev_config(37373, stubs=False, peer=False), False)]
+    assert started[0][0].data_dir == paths.WEB / ".dev" / "data"
+
+
+def test_a_frozen_dev_server_has_a_fixed_clock_repeatable_ids_and_no_file_sandbox(
+    tmp_path, started, monkeypatch
+):
+    """S12.9: the generated mockup is built from a dev server whose clock stands still and whose
+    ids repeat run to run, and it shows a host without Landlock wherever it is built (S9.8.4.2's
+    note and alert), whatever the building host's kernel offers."""
+    import datetime as dt
+
+    from moolakata import clock, ids, parsing
+
+    monkeypatch.setattr(clock, "_fixed", None)  # put back after the test
+    monkeypatch.setattr(ids, "_counts", None)
+    argv = ["dev", "--data", str(tmp_path / "dev"), "--frozen", "2026-03-01T12:00:00+00:00"]
+    assert main.cmd_dev(main.parser().parse_args(argv)) == 0
+    assert clock.now() == dt.datetime(2026, 3, 1, 12, tzinfo=dt.UTC)
+    first = ids.new_id("User")
+    ids.repeatable()  # a second build starting over makes the same id
+    assert ids.new_id("User") == first
+    assert parsing.PINNED is False
+    assert parsing.file_sandbox() is False
+    assert [config.data_dir for config, _ in started] == [tmp_path / "dev" / "data"]
