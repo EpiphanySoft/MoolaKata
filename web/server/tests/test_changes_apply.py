@@ -5,7 +5,7 @@ in one transaction; a failure sets the whole inbox aside and is recorded on the 
 import datetime as dt
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import create_engine, select
 from test_changes_inbox import _keyed, _peer
 from test_copies import setup  # noqa: F401
 from test_sealed import signed_change
@@ -362,3 +362,215 @@ def test_a_change_with_any_part_out_of_its_shape_is_refused_whole(part):
     with pytest.raises(changes.ChangeError) as e:
         changes._shape({**WELL_FORMED, **part})
     assert str(e.value) == "change 7 isn't in the shape of a change"
+
+
+# ---------- One change applied to the copy's tables (`_apply_one`, S11.4)
+
+PNG = "data:image/png;base64,iVBORw0KGgo="  # a thumbnail kept as it came (S11.9.6.5)
+
+
+def _copydb():
+    """A copy's tables, empty, in memory: `_apply_one` works on a connection alone."""
+    engine = create_engine("sqlite://")
+    copydb.metadata.create_all(engine)
+    return engine
+
+
+def _put(engine, table, *rows: dict) -> None:
+    with engine.begin() as conn:
+        for r in rows:
+            conn.execute(table.insert(), r)
+
+
+def _one(engine, c: dict, names=None, types=None) -> list[str]:
+    with engine.begin() as conn:
+        return changes._apply_one(conn, c, names or {}, types or {})
+
+
+def _rows(engine, table) -> list[dict]:
+    with engine.connect() as conn:
+        rows = [dict(r._mapping) for r in conn.execute(select(table))]
+    return sorted(rows, key=lambda r: [str(v) for v in r.values()])
+
+
+def _item(id_: str, **more) -> dict:
+    row = {"id": id_, "kind": "account", "name": id_, "ownerName": "Jane", "viewers": "[]"}
+    return {**row, "version": 1, "asOf": "2026-03-01T09:00:00+00:00", **more}
+
+
+def _doc(item_id: str, path: str, viewer: str, body: str = '{"x":1}') -> dict:
+    return {"itemId": item_id, "path": path, "viewer": viewer, "body": body}
+
+
+def _file(id_: str, item_id: str, file_name: str, **more) -> dict:
+    row = {"id": id_, "itemId": item_id, "fileName": file_name, "length": 1, "sha256": "ab"}
+    return {**row, "contentType": "image/png", "thumbnail": None, "meta": "{}", **more}
+
+
+def test_a_full_change_replaces_everything_and_its_files_go():
+    # S11.4: a full change is the whole of what is shared: every item, doc and file the copy
+    # held before goes, and the files that had arrived are returned to delete; a row whose
+    # file never arrived ("") has none.
+    e = _copydb()
+    _put(e, copydb.Item, _item("Acct_1"))
+    _put(e, copydb.Doc, _doc("Acct_1", "", "Per_1"))
+    _put(e, copydb.File, _file("F1", "Acct_1", "r1"), _file("F2", "Acct_1", "r2"))
+    _put(e, copydb.File, _file("F3", "Acct_1", ""))
+    gone = _one(e, {"full": True, "items": [{"id": "Acct_2", "kind": "account"}]})
+    assert sorted(gone) == ["r1", "r2"]
+    assert [r["id"] for r in _rows(e, copydb.Item)] == ["Acct_2"]
+    assert _rows(e, copydb.Doc) == [] and _rows(e, copydb.File) == []
+
+
+def test_a_removed_item_takes_its_own_docs_and_files_alone():
+    # S11.4: an item no longer shared leaves the copy with its docs and files; another
+    # item's stay.
+    e = _copydb()
+    _put(e, copydb.Item, _item("Acct_1"), _item("Acct_2"))
+    _put(e, copydb.Doc, _doc("Acct_1", "", "Per_1"), _doc("Acct_2", "", "Per_1"))
+    _put(e, copydb.File, _file("F1", "Acct_1", "r1"), _file("F2", "Acct_2", "r2"))
+    _one(e, {"removed": ["Acct_1"]})
+    assert [r["id"] for r in _rows(e, copydb.Item)] == ["Acct_2"]
+    assert [r["itemId"] for r in _rows(e, copydb.Doc)] == ["Acct_2"]
+    assert [r["id"] for r in _rows(e, copydb.File)] == ["F2"]
+
+
+def test_people_taken_off_an_item_lose_its_docs_alone():
+    # S11.4: people taken off an item still shared are hidden from it and their documents of
+    # it go; their documents of another item, and others' of this one, stay.
+    e = _copydb()
+    _put(e, copydb.Item, _item("Acct_1", viewers='["Per_1", "Per_2"]'), _item("Acct_2"))
+    _put(e, copydb.Doc, _doc("Acct_1", "", "Per_1"), _doc("Acct_1", "", "Per_2"))
+    _put(e, copydb.Doc, _doc("Acct_2", "", "Per_1"))
+    _one(e, {"narrowed": [{"id": "Acct_1", "viewers": ["Per_1"]}]})
+    viewers = {r["id"]: r["viewers"] for r in _rows(e, copydb.Item)}
+    assert viewers == {"Acct_1": '["Per_2"]', "Acct_2": "[]"}
+    docs = [(r["itemId"], r["viewer"]) for r in _rows(e, copydb.Doc)]
+    assert docs == [("Acct_1", "Per_2"), ("Acct_2", "Per_1")]
+
+
+def test_an_item_is_kept_as_it_came_its_missing_parts_blank():
+    # S11.4, link-protocol.md §4.2: an item's row is what the change names; a part it leaves
+    # out is blank (no name, no owner, no one, version 0), and its time is its own, else the
+    # change's, else none.
+    e = _copydb()
+    c = {
+        "asOf": "2026-03-02T09:00:00+00:00",
+        "items": [
+            {"id": "Acct_1", "kind": "account"},
+            {"id": "Acct_2", "kind": "plan", "version": 3, "asOf": "2026-03-01T08:00:00+00:00"},
+        ],
+    }
+    _one(e, c)
+    _one(e, {"items": [{"id": "Acct_3", "kind": "account"}]})
+    blank = {"name": "", "ownerName": "", "viewers": "[]"}
+    assert _rows(e, copydb.Item) == [
+        {"id": "Acct_1", "kind": "account", **blank, "version": 0, "asOf": c["asOf"]},
+        {
+            "id": "Acct_2",
+            "kind": "plan",
+            **blank,
+            "version": 3,
+            "asOf": "2026-03-01T08:00:00+00:00",
+        },
+        {"id": "Acct_3", "kind": "account", **blank, "version": 0, "asOf": ""},
+    ]
+
+
+def test_a_removed_doc_is_the_one_named_by_item_path_and_viewer():
+    # S11.4: a doc is named by its item, path and viewer together; removing one leaves those
+    # that differ in any one of the three.
+    e = _copydb()
+    target = _doc("Acct_1", "p", "Per_1")
+    others = [
+        _doc("Acct_2", "p", "Per_1"),
+        _doc("Acct_1", "q", "Per_1"),
+        _doc("Acct_1", "p", "Per_2"),
+    ]
+    _put(e, copydb.Doc, target, *others)
+    _one(e, {"docsRemoved": [{k: target[k] for k in ("itemId", "path", "viewer")}]})
+    assert _rows(e, copydb.Doc) == sorted(others, key=lambda r: [str(v) for v in r.values()])
+
+
+def test_a_first_appended_piece_follows_no_other_docs_records():
+    # S11.4: a later piece of a long list goes ahead of that same doc's older records alone;
+    # the first piece of it, with others of the same path for another item or viewer, is
+    # kept as it came, compact.
+    e = _copydb()
+    _put(e, copydb.Doc, _doc("Acct_2", "log", "Per_1", '{"items":[1]}'))
+    _put(e, copydb.Doc, _doc("Acct_1", "log", "Per_2", '{"items":[2]}'))
+    d = {"itemId": "Acct_1", "path": "log", "viewer": "Per_1", "append": True}
+    _one(e, {"docs": [{**d, "body": {"items": [3]}}]})
+    bodies = {(r["itemId"], r["viewer"]): r["body"] for r in _rows(e, copydb.Doc)}
+    assert bodies[("Acct_1", "Per_1")] == '{"items":[3]}'
+
+
+def test_every_removed_file_is_returned_to_delete():
+    # S11.4: each file a change removes goes with its row, and its file is returned to delete;
+    # another file stays.
+    e = _copydb()
+    _put(e, copydb.File, *(_file(f"F{n}", "Acct_1", f"r{n}") for n in (1, 2, 3)))
+    assert _one(e, {"filesRemoved": ["F1", "F2"]}) == ["r1", "r2"]
+    assert [r["id"] for r in _rows(e, copydb.File)] == ["F3"]
+
+
+def test_a_file_not_arrived_waits_as_a_row_without_one():
+    # S11.4: a file whose bytes haven't arrived gets a row naming none ("") and an unknown
+    # type, with its length, thumbnail and details as the change names them (a part left out
+    # blank); one already here stays as it is, and each later file is still kept.
+    e = _copydb()
+    here = _file("F1", "Acct_1", "r1")
+    _put(e, copydb.File, here)
+    files = [
+        {"id": "F1", "itemId": "Acct_1", "sha256": "cd", "length": 9},
+        {"id": "F2", "itemId": "Acct_1", "sha256": "ef", "length": 3, "thumbnail": PNG},
+        {"id": "F3", "itemId": "Acct_1", "sha256": "01"},
+    ]
+    files[1]["meta"] = {"payee": "Cafe"}
+    assert _one(e, {"files": files}) == []
+    waiting = {"fileName": "", "contentType": "application/octet-stream"}
+    assert _rows(e, copydb.File) == [
+        here,
+        {"id": "F2", "itemId": "Acct_1", **waiting, "length": 3, "sha256": "ef"}
+        | {"thumbnail": PNG, "meta": '{"payee": "Cafe"}'},
+        {"id": "F3", "itemId": "Acct_1", **waiting, "length": 0, "sha256": "01"}
+        | {"thumbnail": None, "meta": "{}"},
+    ]
+
+
+def test_an_arrived_file_takes_its_found_type_and_returns_the_one_it_replaces():
+    # S11.4, S11.9.6.5: an arrived file's row names it, its type the one found from its bytes
+    # (unknown when none was), its length and thumbnail as the change names them (left out:
+    # 0, none); the file it replaces is returned to delete, never another's.
+    e = _copydb()
+    _put(e, copydb.File, _file("F1", "Acct_1", "old"), _file("F4", "Acct_1", "r4"))
+    files = [
+        {"id": "F1", "itemId": "Acct_1", "sha256": "cd", "length": 5, "thumbnail": PNG},
+        {"id": "F2", "itemId": "Acct_1", "sha256": "ef"},
+    ]
+    names = {"F1": "new", "F2": "r2"}
+    assert _one(e, {"files": files}, names, {"F1": "image/jpeg"}) == ["old"]
+    got = {r["id"]: r for r in _rows(e, copydb.File)}
+    assert got["F1"] == {"id": "F1", "itemId": "Acct_1", "fileName": "new"} | {
+        "contentType": "image/jpeg",
+        "length": 5,
+        "sha256": "cd",
+        "thumbnail": PNG,
+        "meta": "{}",
+    }
+    assert got["F2"] == {"id": "F2", "itemId": "Acct_1", "fileName": "r2"} | {
+        "contentType": "application/octet-stream",
+        "length": 0,
+        "sha256": "ef",
+        "thumbnail": None,
+        "meta": "{}",
+    }
+    assert got["F4"]["fileName"] == "r4"
+
+
+def test_a_file_sent_again_under_its_own_name_is_not_deleted():
+    # S11.4: a file the change names under the name it already has is the same file, kept.
+    e = _copydb()
+    _put(e, copydb.File, _file("F1", "Acct_1", "r1"))
+    files = [{"id": "F1", "itemId": "Acct_1", "sha256": "ab"}]
+    assert _one(e, {"files": files}, {"F1": "r1"}, {"F1": "image/png"}) == []
