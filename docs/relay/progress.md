@@ -149,3 +149,36 @@ Doubts for the coordinator:
    gives (Birthday, Wedding anniversary, an unnamed Anniversary) are lower case; a holiday and a
    name typed by hand keep their capitals". The kill test for `_15` pins a custom occasion
    named *Birthday* keeping its capital, which holds under that fix.
+
+## Batch 4
+
+Files: `web/server/tests/test_alerts.py`. One stand-in, at the live stream's boundary:
+`server.events.publish` records what it is told (the pattern of `test_import_routes.py` and
+others). The race test adds a check to `alerts.CHECKS` for its run (as `broken_check` replaces
+one) that, after the run's read has begun, resolves two alerts in a transaction of its own, as a
+person clearing a cause would (WAL: the run's read still sees them open); no module internals
+stubbed. Everything else is real rows through the `server` fixture.
+
+Counts (32): killed 32, standing 0, queued 0, bug 0, still left 0.
+
+Tests: `test_a_cause_with_a_delay_opens_its_alert_once_it_has_held_that_long` (a failing source:
+the waiting alert follows its title at 47h59m without opening, opens at exactly 48 hours),
+`test_a_new_alert_shows_its_causes_icon`, `test_while_two_checks_fail_each_keeps_its_own_alerts`,
+`test_an_alert_resolved_while_the_checks_run_keeps_how_it_ended` (one cleared, one changed, one
+changed after them),
+`test_an_opened_alert_tells_its_recipients_streams_a_count_only` (kind, `{"count": 1}`, the
+admins' ids),
+`test_an_opened_alert_is_emailed_to_each_who_chose_each_alert_and_has_an_address` (whole body
+with its link from `publicUrl`; daily-summary and no-address admins skipped; each state's
+`emailedAt`).
+
+Proof: `EpiphanySoft/MoolaKata:47397663816` (success): killed 32. Each change was first tried on
+a scratch copy of the module tree (item 1), with the same outcome.
+
+Doubts for the coordinator:
+1. `x_evaluate__mutmut_70` (`continue` → `break`) and `x__announce__mutmut_15` are killed only
+   while the skipped item comes before a later one in row order: `_unresolved` and
+   `admin_ids` select with no ORDER BY (item 16(a), #778). The tests compare sorted results, so
+   they pass in either order; insertion order is what SQLite gives here and in CI.
+2. `evaluate`'s `a is not None` / `a is None` halves (an alert deleted between the run's read and
+   its write) have no survivor here and no test: alerts are never deleted today.
