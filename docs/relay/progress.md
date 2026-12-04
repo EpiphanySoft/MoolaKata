@@ -223,3 +223,50 @@ Doubts for the coordinator:
 1. The bug's fix also concerns `share_asked` (alerts.py, `Activity.at >= since`, the same
    90 days): a share asked exactly 90 days ago still raises its alert. Not in this batch; the
    same ruling (notes 9, 18) would make it `>`.
+
+## Batch 6
+
+Files: `web/server/tests/test_alerts.py` (two tests; the batch 5 bug's xfail reason now cites
+GH #812, its filed issue). No stand-ins: real Alert, AlertState and User rows through the
+`server` fixture; `visible`, `unseen`, `mark_seen` and `dismiss` read unscoped, as the alerts
+task and the daily summary call them, so only the code's own filters pick the rows. Two rows
+are hand-made second-guard cases (coordinator's notes, item 22): an owner's alert not yet
+opened beside the admins' open one (they open together), and the admin's key on another
+user's alert (the key carries its user's id).
+
+Counts (20): killed 16, standing 0, queued 4, bug 0, still left 0.
+
+Killed already by batch 5's tests (tried on a scratch copy, item 1): `_owned_3`, `_4`, `_5`,
+`_6`, `_12`, `_13`, `_14`, `mark_seen_13`.
+
+Queued:
+- `moolakata.alerts.x__owned__mutmut_11` (`select(None)` for `select(own.id)`): equivalent:
+  inside EXISTS the selected column is never read; SQLite gets `EXISTS (SELECT NULL ...)`,
+  true for the same rows.
+- `moolakata.alerts.x_unseen__mutmut_4`, `x_mark_seen__mutmut_3`, `x_dismiss__mutmut_2`
+  (`visible(None, ...)`): remove: `visible`'s session parameter is never read (it only builds
+  the select); no output can differ.
+
+Tests: `test_an_admins_alert_gives_way_only_to_the_admins_own_alert_of_that_cause_and_episode`
+(the same episode open, and resolved together: told once as the admin's own; the admin's own
+alert of an earlier episode, one not yet opened, and the admin's key on another user's alert
+each leave the admins' alert listed),
+`test_the_badge_counts_open_alerts_not_seen_and_opening_the_screen_marks_each_once` (fresh,
+emailed-only, seen, dismissed and resolved alerts of a user and an admins' one: the count is 2;
+opening twice marks the fresh and emailed ones at the first opening, leaves the seen and
+dismissed ones as they were, and touches no admins' alert of a non-admin).
+
+Proof: `EpiphanySoft/MoolaKata:47411400863` (success): killed 16, survived 4 (_owned_11,
+unseen_4, mark_seen_3, dismiss_2: all queued). Every counted kill shows killed. Each change
+was first tried on a scratch copy of the module tree (item 1), with the same outcome.
+
+Doubts for the coordinator:
+1. What opening the screen does to a resolved alert's state is left unpinned: `mark_seen` marks
+   only open alerts, so a resolved alert never seen reads `seen: false` in `/ui/api/alerts`
+   for good, though S12.11.3 says *Opening the screen marks the user's alerts as seen* (all of
+   them, read plainly). Nothing reads it today (the screen and the badge read `seen` of open
+   alerts only), so the test leaves resolved rows out of its state table. The owner's to say
+   whether a resolved alert is marked seen too; `mark_seen_9` (`and` → `or`) is killed here by
+   its other effect, re-marking an already seen open alert.
+2. `test_the_badge_counts_...` pins that a second opening keeps an alert's first `seenAt`
+   (nothing shows that instant on screen; it is the state's record of when it was seen).
