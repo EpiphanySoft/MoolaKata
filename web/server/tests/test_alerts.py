@@ -2,6 +2,7 @@
 
 import contextlib
 import datetime as dt
+import time
 
 import pytest
 from conftest import make_user, sign_in
@@ -1221,3 +1222,139 @@ def test_the_badge_counts_open_alerts_not_seen_and_opening_the_screen_marks_each
         ("fresh", jane.id, first),
         ("seen", jane.id, T0),
     ]
+
+
+def _opened(title: str, user_id, hours_ago: float, about: str):
+    a = _alert(title, user_id, opened=T0 - dt.timedelta(hours=hours_ago))
+    a.about = about
+    return a
+
+
+def test_a_daily_summary_lists_each_users_alerts_opened_in_one_email(server, frozen):
+    """S12.11.5: at the summary's time in their own time zone (07:00 by default), each user on
+    the daily summary gets one email listing, newest first, the alerts they see (an admin's
+    the admins' too) opened since the last one, or in the last day before a first one, but
+    those they dismissed; its subject counts them."""
+    from moolakata.store.entities.alerts import AlertState
+    from moolakata.store.entities.users import User
+
+    jane, bea = make_user(server, "jane"), make_user(server, "bea", admin=True)
+    pledge = _opened("Pledge due", jane.id, 1, "Food bank")
+    dismissed = _opened("Option expiring", jane.id, 1, "SPY call")
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "smtpHost", "smtp.home.lan", None)
+        # 12:00 UTC is 07:00 in Chicago (CDT): the summary's time, to the second.
+        for u in (jane, bea):
+            s.get(User, u.id).timeZone = "America/Chicago"
+        s.add_all([
+            _opened("Backup failed", None, 2, "disk full"),
+            _opened("Statement overdue", jane.id, 23, "Savings"),
+            pledge,
+            dismissed,
+            _opened("Prices stale", jane.id, 25, "VTI"),
+        ])  # fmt: skip
+        s.flush()
+        s.add_all([
+            AlertState(alertId=pledge.id, userId=jane.id, seenAt=T0),
+            AlertState(alertId=dismissed.id, userId=jane.id, seenAt=T0, dismissedAt=T0),
+        ])  # fmt: skip
+    assert alerts.daily_summaries(server) == 2
+    sent = sorted(
+        (w.recipient, w.subject, w.message.get_content()) for w in server.services.mailer.waiting()
+    )
+
+    def body(name: str, *lines: str) -> str:
+        listed = "".join(f"- {line}\n" for line in lines)
+        return (
+            f"Hello {name},\n\nOpened since your last summary:\n\n{listed}\n"
+            "See them on the Alerts screen. Choose how alerts reach you in Profile.\n"
+        )
+
+    assert sent == [
+        ("bea@home.lan", "MoolaKata: 1 new alert", body("Bea", "Backup failed (disk full)")),
+        (
+            "jane@home.lan",
+            "MoolaKata: 2 new alerts",
+            body("Jane", "Pledge due (Food bank)", "Statement overdue (Savings)"),
+        ),
+    ]
+
+
+def test_a_daily_summary_goes_to_active_local_users_who_chose_it_and_have_an_address(
+    server, frozen
+):
+    """S12.11.5: without SMTP nothing is sent and nothing marked. With it, the summary goes
+    to each active local user on the daily summary with an email address, past its time in
+    their time zone, once that day, and none on a day without new alerts; each it is made for
+    is marked as summarized. Each one passed over sits between two sent, so the rest go on
+    after it whichever way the users are read."""
+    from sqlalchemy import select
+
+    from moolakata.store.entities.links import Link
+    from moolakata.store.entities.users import User
+
+    sent = ("ann", "bob", "cat", "dan", "fay", "gus", "hal", "ian", "joe", "kim")
+    passed = ("rex", "ivy", "lin", "eve", "noa", "nel", "lee", "sam", "nil")
+    order = [n for pair in zip(sent, (*passed, ""), strict=True) for n in pair if n]
+    made = {n: make_user(server, n) for n in order}
+    earlier = T0 - dt.timedelta(hours=2)
+    with server.db.tx(unscoped="test") as s:
+        link = Link(id=ids.new_id("Link"), state="active", role="inviter")
+        s.add(link)
+        s.flush()
+        users = {n: s.get(User, u.id) for n, u in made.items()}
+        for n, u in users.items():
+            u.timeZone = "UTC"
+            if n != "nil":
+                s.add(_opened(f"For {n}", u.id, 1, n))
+        users["rex"].deletedAt = T0
+        users["ivy"].active = False
+        lin = users["lin"]
+        lin.linkId, lin.remoteId, lin.passwordHash = link.id, "lin", None
+        users["eve"].alertEmails = "each"
+        users["noa"].alertEmails = "none"
+        users["nel"].email = None
+        users["lee"].timeZone = "America/Los_Angeles"  # 05:00 there, before 07:00
+        users["sam"].alertSummaryAt = earlier  # today's went before its alert opened
+    assert alerts.daily_summaries(server) == 0, "no SMTP: nothing is sent"
+    assert _outbox_subjects(server) == []
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "smtpHost", "smtp.home.lan", None)
+    assert alerts.daily_summaries(server) == len(sent)
+    assert sorted(w.recipient for w in server.services.mailer.waiting()) == [
+        f"{n}@home.lan" for n in sent
+    ]
+    with server.db.read(unscoped="test") as s:
+        marked = {u.username: u.alertSummaryAt for u in s.scalars(select(User))}
+    assert {n: marked[n] for n in order} == {
+        **{n: T0 for n in sent},
+        **{n: None for n in passed},
+        "sam": earlier,
+        "nil": T0,
+    }
+
+
+def test_a_daily_summary_goes_once_on_each_of_the_users_own_days(server, frozen):
+    """S12.11.5, S14.9.5: the summary goes once a day, the day being the user's own: one sent
+    this morning in Tokyo, yesterday in UTC, holds the next back until tomorrow there, which
+    lists what opened since. The host's own zone is UTC, so a day read in it shows."""
+    from moolakata.store.entities.users import User
+
+    jane = make_user(server, "jane")
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "smtpHost", "smtp.home.lan", None)
+        u = s.get(User, jane.id)
+        # Oct 12, 23:00 UTC is Oct 13, 08:00 in Tokyo; now, 12:00 UTC, is 21:00 there.
+        u.timeZone, u.alertSummaryAt = "Asia/Tokyo", T0 - dt.timedelta(hours=13)
+        s.add(_opened("Backup failed", jane.id, 2, "disk full"))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("TZ", "UTC")
+        time.tzset()
+        try:
+            assert alerts.daily_summaries(server) == 0, "one went today, Tokyo's day"
+            at(days=1)
+            assert alerts.daily_summaries(server) == 1
+        finally:
+            mp.undo()
+            time.tzset()
+    assert _outbox_subjects(server) == ["MoolaKata: 1 new alert"]
