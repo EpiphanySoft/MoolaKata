@@ -154,14 +154,17 @@ PEER_PUBLIC = keys.raw_public(PEER.public_key())
 
 @pytest.fixture
 def linked(wire):
-    """This server, with peer.test named for links, and `answer(status, body, now=None, then=None)`:
-    the peer's answer signed by its key to the call it answers, at `now`; `then` runs as its
-    body is read."""
+    """This server, with peer.test named for links, and
+    `answer(status, body, now=None, then=None, heard=None)`: the peer's answer signed by its key
+    to the call it answers, at `now`; `then` runs as its body is read, and `heard` gets the
+    call."""
     srv, answer = wire
     srv.guard.allow(["peer.test"], {"link": ["peer.test"]})
 
-    def signed(status: int, body: bytes, now=None, then=None):
+    def signed(status: int, body: bytes, now=None, then=None, heard=None):
         def handle(request: httpx.Request) -> httpx.Response:
+            if heard is not None:
+                heard.append(request)
             h = request.headers
             asked = signing.Asked(
                 h["mk-link-nonce"],
@@ -390,3 +393,122 @@ def test_a_receipt_comes_only_over_the_certificate_key_the_link_was_made_with(fi
         list(client.iter_file(srv, ADDRESS, PEER_PUBLIC, "R", got, pins=["a" * 64]))
     assert (e.value.code, e.value.offered) == ("certificate-changed", PRESENTED)
     assert got == [SEALED_SHA256]
+
+
+# A receipt delivered ahead of the change that names it (link-protocol.md §1.4, §4.3).
+
+RECEIPT_ID = "Rcpt_" + "0" * 26
+
+
+@pytest.fixture
+def receipt(tmp_path):
+    """A sealed receipt on disk as `deliver` sends it: its path, bytes and SHA-256."""
+    data = bytes(range(256)) * 4096  # 1 MiB, many reads' worth
+    path = tmp_path / "sealed.mkr"
+    path.write_bytes(data)
+    return path, data, hashlib.sha256(data).hexdigest()
+
+
+def test_a_delivered_receipt_is_named_in_its_path_and_carries_the_protocol_and_version(
+    linked, receipt
+):
+    # link-protocol.md §3.1, §4.3, §5.1: the sealed bytes as the body, the receipt named in the
+    # path's `file`, signed over their SHA-256; like every call it names its protocol and the
+    # caller's MoolaKata version.
+    srv, answer = linked
+    path, data, digest = receipt
+    heard: list[httpx.Request] = []
+    answer(200, b'{"ok":true}', heard=heard)
+    assert client.send_file(srv, ADDRESS, PEER_PUBLIC, RECEIPT_ID, path, digest) is None
+    (call,) = heard
+    h = call.headers
+    assert (call.method, call.url.path, call.url.params["file"], call.content) == (
+        "POST",
+        "/link/v1/deliver",
+        RECEIPT_ID,
+        data,
+    )
+    assert (
+        h["content-type"],
+        h["mk-link-body-sha256"],
+        h["mk-link-protocol"],
+        h["mk-link-version"],
+    ) == ("application/octet-stream", digest, str(PROTOCOL), srv.version)
+
+
+def test_a_delivered_receipt_is_sent_as_it_is_read_never_whole_in_memory(
+    linked, receipt, monkeypatch
+):
+    # link-protocol.md §1.4: a receipt's sealed bytes go out in pieces as the file is read.
+    srv, answer = linked
+    path, data, digest = receipt
+    answer(200, b'{"ok":true}')
+    pieces: list[int] = []
+    stand_in = net.network
+
+    def network(guard, pins):
+        transport = stand_in(guard, pins)
+
+        class Tapped(httpx.BaseTransport):
+            def handle_request(self, request: httpx.Request) -> httpx.Response:
+                sent = request.stream
+
+                def tapped():
+                    for piece in sent:
+                        pieces.append(len(piece))
+                        yield piece
+
+                request.stream = tapped()
+                return transport.handle_request(request)
+
+        return Tapped()
+
+    monkeypatch.setattr(net, "network", network)
+    client.send_file(srv, ADDRESS, PEER_PUBLIC, RECEIPT_ID, path, digest)
+    assert sum(pieces) == len(data) and max(pieces) < len(data), pieces
+
+
+def test_a_delivered_receipt_goes_only_over_the_certificate_key_the_link_was_made_with(
+    linked, receipt
+):
+    # S11.1.3: a link's pinned certificate key holds every call to it, a `deliver` too.
+    srv, answer = linked
+    path, _data, digest = receipt
+    answer(200, b'{"ok":true}')
+    client.send_file(srv, ADDRESS, PEER_PUBLIC, RECEIPT_ID, path, digest, pins=[PRESENTED])
+    with pytest.raises(client.LinkError) as e:
+        client.send_file(srv, ADDRESS, PEER_PUBLIC, RECEIPT_ID, path, digest, pins=["a" * 64])
+    assert (e.value.code, e.value.offered) == ("certificate-changed", PRESENTED)
+
+
+def test_a_signed_refusal_of_a_delivered_receipt_is_read_by_its_code_not_its_status(
+    linked, receipt
+):
+    # link-protocol.md §7: only an unsigned answer is read by its status alone; a signed one,
+    # whatever its status, says its own code.
+    srv, answer = linked
+    path, _data, digest = receipt
+    answer(429, b'{"code":"busy"}')
+    with pytest.raises(client.LinkError) as e:
+        client.send_file(srv, ADDRESS, PEER_PUBLIC, RECEIPT_ID, path, digest)
+    assert (e.value.code, e.value.message) == ("busy", client.REFUSALS["busy"])
+
+
+@pytest.mark.parametrize(
+    "status, body, told",
+    [(400, b'{"code":"weird-code"}', "weird-code"), (409, b"", "refused")],
+)
+def test_a_signed_answer_to_a_delivered_receipt_from_400_up_is_a_refusal(
+    linked, receipt, status, body, told
+):
+    # S13.8.3: a code this server doesn't know is `refused`, its words quoting the code and
+    # status; an answer with no body is refused all the same, in this server's words.
+    srv, answer = linked
+    path, _data, digest = receipt
+    answer(status, body)
+    with pytest.raises(client.LinkError) as e:
+        client.send_file(srv, ADDRESS, PEER_PUBLIC, RECEIPT_ID, path, digest)
+    assert (e.value.code, e.value.message) == (
+        "refused",
+        f"The other server refused the call ({told}, HTTP {status}).",
+    )

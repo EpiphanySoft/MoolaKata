@@ -216,6 +216,39 @@ def test_a_copys_key_lock_and_unlock_are_refused_for_a_link_or_person_it_isnt_fo
     assert copies.orphans(server, link_id) == 0, "a locked copy's files aren't swept"
 
 
+def test_a_paused_links_copy_gets_its_access_key_once_and_then_only_by_reset(server, setup):
+    # S11.9.2.1, S11.9.8: a paused link is still a link whose copy pulls; its key is made once,
+    # and a second is refused in words that say how to get a new one.
+    from moolakata.links import copies
+
+    link_id, _admin, jane, _john = setup
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    with server.db.tx(unscoped="test") as s:
+        s.get(Link, link_id).state = "paused"
+    assert len(copies.make_key(server, link_id, jane_id)) == 12
+    with pytest.raises(lcopy.CopyError) as e:
+        copies.make_key(server, link_id, jane_id)
+    assert (e.value.code, e.value.message) == (
+        "key-exists",
+        "This copy has its access key. Reset copy makes a new one.",
+    )
+
+
+def test_a_copys_folder_is_found_again_after_a_restart_by_the_name_kept_on_its_link(server, setup):
+    # S11.9.1: the copy's folder has a random name, kept on the link so a restart finds it.
+    from moolakata import runtime
+    from moolakata.links import copies
+
+    link_id, _admin, jane, _john = setup
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    copies.make_key(server, link_id, jane_id)
+    made = lcopy.folder(server.config.data_dir, link_id)
+    assert made.name != link_id and (made / "shared.db").exists()
+    lcopy.NAMES.pop(link_id)
+    runtime.load_copy_folders(server)
+    assert lcopy.folder(server.config.data_dir, link_id) == made
+
+
 def test_a_sweep_that_fails_for_one_copy_still_locks_the_unused_ones(server, setup, monkeypatch):
     from moolakata.links import copies
 
