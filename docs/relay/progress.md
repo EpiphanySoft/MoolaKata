@@ -90,3 +90,39 @@ Doubts:
 1. `test_tls_and_starttls_verify_the_servers_certificate_and_its_name` (deliver_14, 22, 26, 45): S16.2 says sign-in goes "only over an encrypted connection" and S13.5 that TLS names the host, but no requirement says in words that SMTP's certificate is verified. I read it as the rule (an unverified TLS hands the password to whoever answers; `_vetted`'s docstring says "verifies the host"). If S16.2 should say it, that is a requirements line, not a test change.
 2. `test_a_username_with_no_password_saved_signs_in_with_an_empty_one` (deliver_51): Save allows a username with no password over STARTTLS or TLS, and the code sends an empty password; I pinned that rather than queue `shape:`. If a username without a password should be refused at Save, the test goes and `_51` is queued `shape:`.
 3. `test_a_written_email_with_no_recipient_or_subject_lists_them_blank` (written_44, 50): the server always writes To and Subject, so only a file put in the folder by hand lacks them (as `notes.eml` in the existing test); killed per notes item 3, and could also be `shape:` if the list should skip such files.
+
+## Batch 22
+
+Files: `web/server/tests/test_mail.py`.
+
+Counts (33): killed 14, standing 0, queued 19, bug 0, still left 0.
+
+Killed by: `test_an_email_is_from_the_households_moolakata_dated_now_in_utc_with_an_id_of_its_own` (send_2, 10, 11, 33, 34, 38, 39, 40, 43, 44: a written email's From is `MoolaKata (<household>) <moolakata@localhost>`, read from the file as written since a parsed address drops the comment; Date is the instant it was made with a UTC offset; Message-ID is each email's own on `moolakata.local`, never the host's name `make_msgid` would put there); `test_a_subject_is_one_line_with_each_control_character_read_as_a_space` (send_30: NUL, bell, DEL and ESC, which `str.split` leaves alone, become spaces); `test_written_emails_are_removed_from_the_instant_their_links_expire_and_counted` (expire_written_23, 28: S16.2, from its instant on, notes items 9 and 13d; two removed count 2); `test_a_queued_email_starts_the_mail_task_once_its_transaction_has_committed` (send_86: S16.2, sent at once once committed, not at the next five-minute run). The written-email tests use the file's `stored` settings and `config` (no server); the queue test the `server` world, with `notify` recorded in place of the task runner. Each was tried first against a scratch copy of the module (notes, item 1): exactly these 14 failed, the 19 below passed.
+
+Queued:
+- `moolakata.mail.x_expire_written__mutmut_13` — equivalent: `_class=None` gives the default policy's own message factory, EmailMessage (as batch 21's written_14); the argument could go (`remove:`).
+- `moolakata.mail.x_expire_written__mutmut_16` — equivalent: `_class` left out, the same.
+- `moolakata.mail.x_expire_written__mutmut_17` — equivalent: parsed under compat32 in place of the default policy, the one header read (`X-MoolaKata-Expires`, an ISO instant the server writes, never folded or encoded) reads as the same text.
+- `moolakata.mail.xǁMailerǁ__init____mutmut_4` — equivalent: the stand-in `notify`'s return is never read (and runtime.py replaces it at start).
+- `moolakata.mail.xǁMailerǁsend__mutmut_12` — equivalent: `msg["from"]`: a header's name is the same in any case (RFC 5322 §1.2.2), and EmailMessage reads it so (as batch 21's deliver_57).
+- `moolakata.mail.xǁMailerǁsend__mutmut_13` — equivalent: `msg["FROM"]`, the same.
+- `moolakata.mail.xǁMailerǁsend__mutmut_16` — equivalent: `msg["to"]`, the same.
+- `moolakata.mail.xǁMailerǁsend__mutmut_17` — equivalent: `msg["TO"]`, the same.
+- `moolakata.mail.xǁMailerǁsend__mutmut_20` — equivalent: `msg["subject"]`, the same.
+- `moolakata.mail.xǁMailerǁsend__mutmut_21` — equivalent: `msg["SUBJECT"]`, the same.
+- `moolakata.mail.xǁMailerǁsend__mutmut_31` — equivalent: `[\x00-\x1F\x7F]` is the same character class as `[\x00-\x1f\x7f]`.
+- `moolakata.mail.xǁMailerǁsend__mutmut_35` — equivalent: `msg["date"]`, a header name in any case.
+- `moolakata.mail.xǁMailerǁsend__mutmut_36` — equivalent: `msg["DATE"]`, the same.
+- `moolakata.mail.xǁMailerǁsend__mutmut_41` — equivalent: `msg["message-id"]`, the same.
+- `moolakata.mail.xǁMailerǁsend__mutmut_42` — equivalent: `msg["MESSAGE-ID"]`, the same.
+- `moolakata.mail.xǁMailerǁsend__mutmut_45` — equivalent: the Message-ID's domain as `MOOLAKATA.LOCAL`: a domain name is the same in any case (RFC 1035 §2.3.3; notes, item 18).
+- `moolakata.mail.xǁMailerǁsend__mutmut_79` — equivalent: `once=None` keeps the commit listener after it fires, but every session `Db.tx` opens commits once and is then closed (save.py's `point.commit()` is a savepoint, which fires no `after_commit`), so it never fires again; and a second start of the mail task finds nothing more to send.
+- `moolakata.mail.xǁMailerǁsend__mutmut_83` — equivalent: `once` left out, the same.
+- `moolakata.mail.xǁMailerǁsend__mutmut_87` — equivalent: `once=False`, the same.
+
+Proof: `EpiphanySoft/MoolaKata:47400210958`, killed 14, survived 18, not run 1 (`Mailer.__init___4`, queued: the run gave it no test, its line being reached only as a constructor default); the 19 not killed are the nineteen queued.
+
+Doubts:
+1. send_2, 10, 11 (the From line `send` writes): with SMTP set up `deliver` replaces From with the sender, so it is only ever seen in a written email's file, which Settings › Email lists and opens without it (who for, subject, when; Open shows To, Subject and text). I pinned it as part of the file being a whole email (RFC 5322 §3.6 requires From), read from the file's text. If a written file's From is judged unread text, the three move to `equivalent:` ("unread text").
+2. send_44 (`XXmoolakata.localXX`): killed by pinning the Message-ID's domain, which the code states (and `ui/settings.py`'s test email shares); the rule I meant is that it never names the server's host (send_43). If only that rule stands, 44 is `equivalent:` (any fixed domain of its own does).
+3. send_79, 83, 87 (`once`): I queued them rather than kill them with a session committed twice, a shape no caller makes; a direct test could pin "one start per queued email" if that is judged a rule.
