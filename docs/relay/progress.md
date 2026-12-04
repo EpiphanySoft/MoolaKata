@@ -27,3 +27,30 @@ Doubts:
 
 Ruling (coordinator's notes, item 18): `moolakata.listener.x_self_signed__mutmut_84` (BasicConstraints marked critical) is `equivalent:`: RFC 5280 §4.2.1.9 leaves the flag open for an end-entity certificate, so no test stricter than the real judge pins it. The certificate-shape test no longer asserts the flag (its `ca` and `path_length` stay). Counts (30): killed 25, standing 0, queued 5, bug 0, still left 0.
 - `moolakata.listener.x_self_signed__mutmut_84` — equivalent: BasicConstraints' critical flag, which RFC 5280 §4.2.1.9 leaves open for a leaf; TLS clients accept either.
+
+## Batch 20
+
+Files: `web/server/tests/test_listener.py`, `web/server/tests/test_mail.py`.
+
+Counts (23): killed 14, standing 0, queued 9, bug 0, still left 0.
+
+Killed by: `test_the_listener_lets_requests_finish_for_5_seconds_and_takes_headers_up_to_16_kb` (hypercorn_config_3, 6, 7: S13.6's 5 seconds, S13.7.6's 16 KB); `test_hypercorns_own_errors_go_to_the_servers_log` (hypercorn_config_9: with no error log Hypercorn drops its errors); `test_a_response_names_no_server_software` (hypercorn_config_14, read through Hypercorn's own `response_headers`); `test_each_server_is_given_its_app_its_own_config_and_its_stop`, with and without the host app (run_1, 35, 36, 37, 46, 52; Hypercorn's `serve` stood in, as test_config.py's run tests do); `test_smtp_is_as_settings_email_has_it_with_its_from_address_as_given` (smtp_settings_18, 43); `test_the_vetted_socket_waits_20_seconds` (_vetted_3: S13.5, SMTP waits 20 seconds). Each was tried first against a scratch copy of the module (notes, item 1): exactly these 14 failed, the 9 below passed.
+
+Queued:
+- `moolakata.listener.x_hypercorn_config__mutmut_5` — mark: `keep_alive_max_requests` 1,000,000 (here 1,000,001) is a tuning value no requirement names (notes, item 14); `test_a_connection_is_not_closed_after_a_thousand_requests` pins the rule (`>= 1_000_000`).
+- `moolakata.listener.x_hypercorn_config__mutmut_8` — equivalent: `accesslog = ""` and `None` are the same to Hypercorn (`_create_logger` makes a logger only for a truthy target): no access log either way.
+- `moolakata.listener.x_hypercorn_config__mutmut_10` — equivalent: unread text: Hypercorn's errors logged through the root logger in place of `hypercorn.error` differ only in the logger's name on the line (main.py's format); no level is set on either.
+- `moolakata.listener.x_hypercorn_config__mutmut_11` — equivalent: unread text: the error logger's name (`XXhypercorn.errorXX`), the tool's placeholder (notes, item 13b).
+- `moolakata.listener.x_hypercorn_config__mutmut_12` — equivalent: unread text: the error logger's name upper-cased.
+- `moolakata.listener.x_hypercorn_config__mutmut_13` — equivalent: `include_server_header = None` is read by Hypercorn as false (`if self.include_server_header:`), so no server header either way (notes, item 18).
+- `moolakata.listener.x_hypercorn_config__mutmut_18` — shape: `tls_cert and tls_key` vs `or`, as batch 19's `renew_5`: they differ only with one of the pair set, which config.py refuses at load.
+- `moolakata.listener.x_run__mutmut_13` — mark: the one-second window in which a repeated signal is the same request (here `>=`) is a launcher allowance no requirement names (S13.6 says only that a second signal stops at once); the existing tests pin within and past it.
+- `moolakata.listener.x_run__mutmut_14` — mark: the same window made 2 seconds.
+
+Proof: `EpiphanySoft/MoolaKata:47364483349`, killed 14, survived 9 (the nine queued).
+
+Doubts:
+1. `test_a_response_names_no_server_software` (hypercorn_config_14): no requirement names the missing `server` header; I read the code's deliberate `False` (and host.py's same line) as the rule that a response doesn't tell callers what serves it. If that is judged a choice rather than a rule, the test goes and `_14` is queued `mark:`.
+2. `test_hypercorns_own_errors_go_to_the_servers_log` (hypercorn_config_9) states that Hypercorn's errors are logged, never dropped; the log line's text and logger name stay unpinned (10, 11, 12 queued as unread text).
+3. test_config.py's `test_the_first_signal_ends_the_streams_and_a_repeat_within_a_second_is_the_same` raises its signal only when its stand-in is handed `"app"`, so under `run_35` (app None) it waits forever rather than failing (a timeout in a mutation run, not a kill). My new test signals from the listener's serve whatever app it gets; the old test is test_config.py's (not this lane's file) and left as it is.
+4. The proof's mail job made its own stats again (the `docs/relay/` doccheck failure, notes item 17; #802 was still open at this batch's start) and took about 65 minutes.
