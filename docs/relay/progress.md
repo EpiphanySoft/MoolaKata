@@ -53,3 +53,18 @@ Proof: `pguerrant/MoolaKata:47408038920`, success: killed 3, survived 1 (the 1 q
 Doubts: none.
 
 Ruling (note 22, the coordinator's, after the batch): the account filter's `subjectKind == "account"` is a second guard, kept and tested directly. `x__filtered__mutmut_4` is killed by `test_the_account_filter_keeps_only_entries_about_an_account` (`test_activity_visible.py`: a hand-made entry of kind "portfolio" carrying the account's id is left out), and is added to `batch-4.names`, so batch 4's proof covers it. Batch 3 now counts killed 4, standing 0, queued 0, bug 0, still left 0 (4).
+
+## Batch 4
+
+Files: `web/server/tests/test_activity_names.py` (new: `test_activity.py` is lane 14's, note 15). `_names` called directly (note 2) on a page of hand-made entries, one about each kind it names, beside a record of each kind no entry is about and deleted ones; the records are real rows added in an unscoped session, nothing stubbed.
+
+Counts: killed 51, standing 0, queued 3, bug 0, still left 0 (54).
+
+- killed: each kind named as the Share dialog names it: a group, account, portfolio, projection, budget and person by name, a link as its server, its household, then "another server" (S11.8), gift plans by their own person (three people, two plans, so a wrong or missing join shows), giving plans and tax books by year (23, 24, 27-29, 32, 33, 36, 37, 57, 71, 73-76, 81, 82, 85, 88-100, 105, 106, 110, 111, 116, 117); a deleted person, gift plan, giving plan or tax book is not named, a deleted account is (3, 77, 80, 83, 86, 101, 104, 108); no record no entry is about is read (43, 47, 59, 63, 84, 107).
+- x__names__mutmut_11, _12, _13: equivalent: unread text: the `unscoped=` reason (note 4).
+- Batch 3's `x__filtered__mutmut_4` (ruling, note 22) is in this batch's names: killed in this proof.
+
+Proof: `pguerrant/MoolaKata:47415695969`, success: killed 52 (51 and batch 3's ruling), survived 3 (the 3 queued).
+
+Doubts:
+1. 43, 47, 59, 63, 84 and 107 (dropping the "only the page's ids" filter) change no rendered text: an extra name is never looked up. They are killed only by the direct test stating `_names`' rule that it reads only what the page's entries are about (users and groups aside, read whole). If you rule that no rule, they are `equivalent:` instead.
