@@ -560,3 +560,6 @@ Doubts for the coordinator:
 3. `xǁCopiesǁ_check_limits__mutmut_7` (no wait read as until 1, not 0) is killed with a clock
    reading 0: a monotonic clock's origin is arbitrary, so no wait may come from the default.
 4. `locks_in` agrees with the walk already (0 left at the instant); only the sweep differs.
+
+Filed as MojoKata/MoolaKata#818 (`Copies.sweep` locks only past `linkReleaseMinutes`); the xfail
+reason names it.
