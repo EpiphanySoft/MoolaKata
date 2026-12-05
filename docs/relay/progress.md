@@ -137,3 +137,17 @@ Doubts:
 2. The bug (89) shows only under the fixed clock or two saves in one microsecond; a fix is the portfolio's version moved by hand (or a membership counter), not the stamp. If you rule a fixed clock outside what versions promise, 89 is `equivalent:` instead and the xfail test goes.
 
 Filed (the coordinator's, after the batch): the bug (89) is MojoKata/MoolaKata#819, named in the xfail test's reason.
+
+## Batch 9
+
+First, its own commit (ac921604): batch 8's bug is #819, named in its xfail test's reason and noted under Batch 8.
+
+Files: `web/server/tests/test_portfolios.py` (one test added) and `web/server/tests/test_reimbursements.py` (assertions added to `test_a_split_part_paid_back_and_the_rest_counted_again`). Real users, accounts, a portfolio, a split transaction and its pairing made through the API. Nothing stubbed.
+
+Counts: killed 4, standing 0, queued 0, bug 0, still left 0 (4).
+
+- killed: a portfolio's series, returns and holdings are of its own accounts alone, against the benchmark it was given, All my accounts' against "VT" (`_target` 6, 7, 17: `test_a_portfolios_figures_read_its_own_accounts_against_its_own_benchmark`); a pairing as saved names the part it pays back, beside its spending, deposit, amount and version (`_out` 3).
+
+Proof: `pguerrant/MoolaKata:47461382026`, success: killed 4.
+
+Doubts: none.
