@@ -305,3 +305,20 @@ Doubts:
 1. _who_64, 68 (the caller's `admin`): no tool of S10.9.5 reads `caller.admin` today, so neither change differs through `/mcp`; killed by the direct test as S10.9.3's rule (a token never reaches Settings), the caller being an admin's. 64 (`None`) is killed by `admin is False`: `Caller.admin` is a bool, and a None would reach `categories`' `merge=c.admin and not fixed` as null. If a token caller's `admin` being falsy is judged enough, 64 moves to `equivalent:`.
 2. _who_23: queued `equivalent:` rather than `remove:`, since notes item 22 keeps a second guard; but this one can't be tested directly without standing in for `tokens.find` (notes item 6), whose own prefix check makes it unreachable. If it's judged a guard restating another, it is `remove:` (or kept per item 22, untestable).
 3. _date_3, 9: `_date`'s refusal is reached by no call (its tool's schema, `_invalid`, refuses a malformed date first, and `_call` reads only a Problem's words), so per notes item 3 also `remove:` if judged otherwise: the `try` could go, or its status be any.
+
+## Batch 32
+
+Files: `web/server/tests/test_mcp.py`.
+
+Counts (37): killed 37, standing 0, queued 0, bug 0, still left 0.
+
+Killed by: `test_the_tools_are_s10_9_5s_with_their_arguments_and_the_whole_households_marked` (batch 30's, written after the round's records: its whole `tools/list` entries for two tools catch all 16 of `_tools_list`, 5 to 31); `test_a_call_without_arguments_takes_none` (_call_6, 8: MCP's `arguments` may be left out); `test_a_call_missing_several_arguments_is_told_each_it_needs` (25: "needs_two needs a, b."; no tool of S10.9.5 needs two, so the test adds one to `TOOLS` with `monkeypatch.setitem`, see doubt 2); `test_a_chosen_items_token_reads_only_its_items`, extended (34, 35: the whole-household refusal's words exactly, which it matched only on "chosen"); `test_each_call_is_recorded_in_activity_as_the_users_own_through_mcp` (48: the feed's entry is the token's user's, actorId and name, its text; 50, 56, 60, 61: its `via` `mcp`, which the feed sends; 49, 55: the row's `ownerId`, read from the database, see doubt 1); `test_a_tools_answer_is_its_result_as_exact_json_text_and_not_an_error` (74 to 82: the result's keys, its one text content of type `text`, the text exact JSON, S13.8.2, a balance `0.00`). Each change was tried first on a scratch copy of the module (notes, item 1) against `test_mcp.py`: all 37 failed, the unchanged copy passed.
+
+Bug found beside the batch (not a survivor, not counted): `test_a_tools_structured_content_is_the_same_exact_json_as_its_text`, `xfail(strict=True, reason="mutation bug: structuredContent carries a Decimal as its internal mark, not a number")`. `/mcp` answers a `tools/call` with a plain `JSONResponse(_result(id_, out))`, so the `structuredContent` sends each Decimal as exactjson's internal marked string (`"\u0000<token>#0.00"` for an account's balance) where S13.8.2.3 says MCP's JSON goes through the exact encoder (a number literal `0.00`). The text content is right (`exactjson.dumps`). For the coordinator to file.
+
+Proof: `EpiphanySoft/MoolaKata:47466063912`, killed 37 of 37, about 23 minutes.
+
+Doubts:
+1. _call_49, 55 (`owner=None` or left out): the entry stays visible to the user through `actorId` (Activity's view reads actor or owner), so only the row read tells them apart. Killed as the who-column rule (notes, item 13a: an entry is its token's user's own, S10.8 "those they made or own"); if `ownerId` is judged not a who-column here, both move to `equivalent:`.
+2. _call_25 (the ", " joining missing arguments): reached only by a tool needing two arguments, which S10.9.5 has none of; killed by the direct test with an added tool (notes, items 2, 3), and also `shape:` if judged otherwise (today at most one is missing).
+3. _call_50, 56, 60, 61 (`via`): pinned through the feed, which sends `via`; the Activity screen shows it only for an entry without a person (`host`), so if `via` on a person's entry is judged unread, they move to `equivalent:`.
