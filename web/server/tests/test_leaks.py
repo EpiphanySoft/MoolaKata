@@ -279,16 +279,18 @@ def test_a_views_row_takes_a_value_for_each_column_no_more_no_fewer():
 
 
 def test_the_base_views_name_their_columns_as_every_rule_reads_them(household):  # noqa: F811
-    """AccessUser, AccessMember and AccessAdmin, which every view reads (schema.md §7.3): their
-    columns as named, read by name by whatever reads them raw."""
+    """AccessUser, AccessMember and AccessAdmin, which every view reads (schema.md §7.3), and
+    ReceiptTarget, which the receipt views read (S11.5): their columns as named, read by name
+    by whatever reads them raw."""
     srv, _ = household
     with srv.db.read(unscoped="test") as s:
         cols = {
             name: [r[1] for r in s.execute(text(f'PRAGMA table_info("{name}")'))]
-            for name in ("AccessUser", "AccessMember", "AccessAdmin")
+            for name in access_views.BASES
         }
     assert cols == {
         "AccessUser": ["userId", "local", "linkId", "personId"],
         "AccessMember": ["userId", "groupId", "builtIn"],
         "AccessAdmin": ["userId"],
+        "ReceiptTarget": ["linkId", "receiptId", "userId", "writable", "carried"],
     }
