@@ -134,3 +134,78 @@ def test_the_apps_allowed_ranges_keep_every_other_address_from_ui_and_mcp(server
         assert c.get("/ui/api/session").status_code == 404
         assert c.post("/mcp", json={}).status_code == 404
         assert c.get("/healthz").status_code == 200
+
+
+def test_a_dev_servers_page_says_it_is_one(config):
+    """S17.7: a dev server's page is marked as one (`mk-dev`), for the DEV pill every screen
+    shows; an installed server's carries no mark."""
+    import dataclasses
+
+    from fastapi.testclient import TestClient
+
+    from moolakata.app import create_app
+
+    for dev, mark in ((True, "1"), (False, "")):
+        server = Server(config=dataclasses.replace(config, dev=dev, port=37999), ready=True)
+        with TestClient(create_app(server), base_url="http://mk.test") as c:
+            page = c.get("/ui/").text
+        assert f'<meta name="mk-dev" content="{mark}">' in page, dev
+
+
+def test_the_app_serves_no_api_schema_or_docs_pages(bare_client):
+    """S13.8, R3.9: the API's document is generated from the routes and shipped with the app,
+    never served by the server: the app turns off the schema and each of its docs pages by
+    name, so neither page comes back should the schema's be turned on."""
+    app = bare_client.app
+    assert (app.openapi_url, app.docs_url, app.redoc_url) == (None, None, None)
+    served = {getattr(r, "path", None) for r in app.routes}
+    assert not served & {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+
+
+def test_the_connectors_upload_is_held_to_the_import_limit_not_the_receipts(server):
+    """S13.7.6, S16.8: a file the connector posts is held to Settings › Imports' size, with the
+    form around it, even where the receipt limit is larger: past it, refused for its size
+    before a byte is read."""
+    from conftest import new_client
+
+    from moolakata import settings
+
+    with server.db.tx(unscoped="test") as s:
+        settings.put(s, "importMaxMb", 3, None)
+        settings.put(s, "receiptMaxMb", 5, None)
+    cap = server.import_cap()
+    headers = {"Content-Type": "multipart/form-data; boundary=x"}
+    with new_client(server) as c:
+        r = c.post("/connector/accounts/Acct_x/files", content=b"x" * (cap + 1), headers=headers)
+        assert (r.status_code, r.json()["detail"]) == (413, "The request is larger than 4 MB.")
+        r = c.post("/connector/accounts/Acct_x/files", content=b"x" * cap, headers=headers)
+        assert r.status_code != 413
+
+
+def test_behind_a_proxy_the_allowed_ranges_check_the_address_it_forwards(server, admin_client):
+    """S16.14, S13.3: in proxy mode the address Allowed to use the app checks is the client's as
+    a trusted proxy forwards it; a server serving TLS itself ignores what a request says it was
+    forwarded for."""
+    import dataclasses
+    import ipaddress
+
+    from conftest import new_client
+    from edits import save_settings
+
+    r = save_settings(admin_client, {"networkAppRanges": ["10.0.0.0/8"]})
+    assert r.status_code == 200, r.text
+    proxy = (ipaddress.ip_address("127.0.0.1"),)  # the test client's own address
+    forwarded = {"X-Forwarded-For": "10.1.2.3"}
+    server.config = dataclasses.replace(server.config, mode="proxy", trusted_proxies=proxy)
+
+    def answer(c, **headers):
+        r = c.get("/ui/api/session", headers=headers)
+        return r.status_code, r.json()["code"]
+
+    # Let through, the app asks for a sign-in; kept out, it answers as for nothing there.
+    with new_client(server) as c:
+        assert answer(c, **forwarded) == (401, "not-signed-in")
+        assert answer(c) == (404, "not-found")
+    server.config = dataclasses.replace(server.config, mode="tls")
+    with new_client(server) as c:
+        assert answer(c, **forwarded) == (404, "not-found")

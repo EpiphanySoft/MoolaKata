@@ -79,6 +79,8 @@ def test_the_config_comes_from_the_file_named_then_the_environment_then_the_defa
     assert configured(str(named), {CONFIG_ENV: text}).name == "from-file"
     with pytest.raises(RefuseStart, match=f"config file {DEFAULT_CONFIG} does not exist"):
         configured(None, {CONFIG_ENV: "  "})
+    with pytest.raises(RefuseStart, match=f"config file {DEFAULT_CONFIG} does not exist"):
+        configured(None, {})  # neither named nor in the environment
     with pytest.raises(RefuseStart, match=f"{CONFIG_ENV} is not valid TOML"):
         configured(None, {CONFIG_ENV: "[server"})
     with pytest.raises(RefuseStart, match=f"{CONFIG_ENV}: unknown key server.colour"):
