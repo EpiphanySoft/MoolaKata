@@ -720,6 +720,27 @@ def test_an_address_that_isnt_one_is_outside_every_range():
     assert starts[0]["status"] == 200
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="#831: a connection with no client address passes the range check; it must fail closed",
+)
+def test_a_connection_with_no_client_address_is_outside_every_range():
+    """S16.14: a connection the server can't place in the allowed ranges (ASGI's `client` is
+    None, as on a Unix socket) is refused as one from outside them; what is open to any address
+    still answers."""
+    from moolakata.middleware import AddressRanges
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    mw = AddressRanges(app, lambda: {"app": ["10.0.0.0/8"]})
+    starts, _ = _asgi(mw, "/healthz", client=None)
+    assert starts[0]["status"] == 200
+    status, code, detail, _ = _refusal(*_asgi(mw, "/ui/api/x", client=None))
+    assert (status, code, detail) == (404, "not-found", "Not found.")
+
+
 @pytest.mark.parametrize(
     ("state", "detail", "retry"),
     [
