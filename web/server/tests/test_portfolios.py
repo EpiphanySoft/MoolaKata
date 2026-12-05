@@ -3,7 +3,10 @@ the owner's choice alone; a portfolio deleted; and Holdings with what has no pri
 cost basis (S5.2.3)."""
 
 import datetime as dt
+import json
+from types import SimpleNamespace
 
+import pytest
 from conftest import make_user, sign_in
 from edits import change, make, remove, saved
 from edits import share as shared
@@ -11,9 +14,10 @@ from sqlalchemy import select
 from test_accounts import add, new_account
 
 from moolakata import clock, valuation
+from moolakata.errors import Problem
 from moolakata.store.entities.accounts import Account
 from moolakata.store.entities.core import Activity
-from moolakata.store.entities.sharing import PortfolioAccount
+from moolakata.store.entities.sharing import Portfolio, PortfolioAccount
 from moolakata.store.entities.users import User
 from moolakata.ui import portfolios
 
@@ -272,3 +276,115 @@ def test_a_portfolios_reader_is_refused_a_change_or_a_delete_as_a_reader(server)
         assert r.status_code == 403, r.text
         assert [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]] == read_only
     assert janes.get(f"/ui/api/portfolios/{p['id']}").json()["name"] == "Ours"
+
+
+def entries(server, portfolio_id: str) -> list[tuple]:
+    """The portfolio's own entries after its making, its shares' aside, oldest first."""
+    with server.db.read(unscoped="test: a portfolio's activity") as s:
+        about = s.scalars(
+            select(Activity)
+            .where(Activity.subjectId == portfolio_id, Activity.kind.like("portfolio.%"),
+                   Activity.kind != "portfolio.created")
+            .order_by(Activity.id)
+        )  # fmt: skip
+        return [(a.kind, a.actorId, a.subjectKind, a.subjectId, a.ownerId, json.loads(a.detail))
+                for a in about]  # fmt: skip
+
+
+def test_a_portfolios_change_keeps_its_notes_as_written_and_is_recorded_naming_what_changed(
+    server,
+):
+    # S5.1, S5.2.1: a change trims the name, as making it does, and keeps the notes as
+    # written, cleared too; each save is recorded as its saver's, about the portfolio, its
+    # owner's to see (S13.4), naming the fields it changed in the form's order.
+    jane = make_user(server, "jane")
+    c = sign_in(server, "jane")
+    one = new_account(c, name="One", openingBalance="100.00", openingDate="2026-01-01")
+    p = made(make(c, "Portf", name="Old", accountIds=[]))
+    p = saved(change(c, "Portf", p, name="  Long  ", benchmark="SPY", notes="  For later  ",
+                     accountIds=[one["id"]]))  # fmt: skip
+    assert (p["name"], p["benchmark"], p["notes"], p["accountIds"]) == (
+        "Long", "SPY", "  For later  ", [one["id"]])  # fmt: skip
+    p = saved(change(c, "Portf", p, notes=None))
+    assert p["notes"] is None
+    assert entries(server, p["id"]) == [
+        ("portfolio.updated", jane.id, "portfolio", p["id"], jane.id,
+         {"fields": ["name", "benchmark", "notes", "accounts"]}),
+        ("portfolio.updated", jane.id, "portfolio", p["id"], jane.id, {"fields": ["notes"]}),
+    ]  # fmt: skip
+
+
+def test_a_writer_who_cant_see_every_account_changes_the_rest(server):
+    # S5.1.1: a portfolio shared at write may hold accounts its writer can't see; left as
+    # they are, they are not judged, and the writer's change is saved and recorded as theirs.
+    jane = make_user(server, "jane")
+    john = make_user(server, "john")
+    janes, johns = sign_in(server, "jane"), sign_in(server, "john")
+    one = new_account(janes, name="One", openingBalance="100.00", openingDate="2026-01-01")
+    two = new_account(janes, name="Two", mask="1111")
+    p = made(make(janes, "Portf", name="Ours", accountIds=[one["id"], two["id"]]))
+    shared(janes, "account", one["id"], users={john.id: "read"})
+    shared(janes, "portfolio", p["id"], users={john.id: "write"})
+    his = johns.get(f"/ui/api/portfolios/{p['id']}").json()
+    assert saved(change(johns, "Portf", his, name="Renamed"))["name"] == "Renamed"
+    assert entries(server, p["id"]) == [
+        ("portfolio.updated", john.id, "portfolio", p["id"], jane.id, {"fields": ["name"]})
+    ]
+
+
+def test_a_portfolios_change_is_refused_to_its_reader_by_the_change_itself(server):
+    # S10.4: the change asks for write access of its own, not only the save's read of the
+    # record before it (a second guard, kept, tested on its own).
+    make_user(server, "jane")
+    john = make_user(server, "john")
+    janes = sign_in(server, "jane")
+    p = made(make(janes, "Portf", name="Ours", accountIds=[]))
+    shared(janes, "portfolio", p["id"], users={john.id: "read"})
+    body = portfolios.PortfolioRecord(name="Theirs", accountIds=[])
+    with pytest.raises(Problem) as e, server.db.tx(user=john.id) as s:
+        ctx = SimpleNamespace(s=s, caller=SimpleNamespace(id=john.id))
+        portfolios._portfolio_update(ctx, s.get(Portfolio, p["id"]), body)
+    assert (e.value.status, e.value.code, e.value.detail) == (
+        403, "share-read-only", "You can read this portfolio but not change it.")  # fmt: skip
+    assert janes.get(f"/ui/api/portfolios/{p['id']}").json()["name"] == "Ours"
+
+
+def test_a_portfolio_is_deleted_by_its_owner_alone_and_recorded_as_theirs(server):
+    # S10.4: a writer it is shared with changes it but may not delete it; its owner's delete
+    # names who deleted it (schema.md §4.1) and is recorded as theirs, about it (S13.4).
+    jane = make_user(server, "jane")
+    john = make_user(server, "john")
+    janes, johns = sign_in(server, "jane"), sign_in(server, "john")
+    p = made(make(janes, "Portf", name="Ours", accountIds=[]))
+    shared(janes, "portfolio", p["id"], users={john.id: "write"})
+    r = remove(johns, "Portf", johns.get(f"/ui/api/portfolios/{p['id']}").json())
+    assert r.status_code == 403, r.text
+    assert [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]] == [
+        (None, "owner-only", "Only the portfolio's owner can do this.")
+    ]
+    assert (
+        remove(janes, "Portf", janes.get(f"/ui/api/portfolios/{p['id']}").json()).status_code == 200
+    )
+    with server.db.read(unscoped="test: a deleted portfolio") as s:
+        row = s.get(Portfolio, p["id"])
+        assert (row.deletedAt is not None, row.deletedById) == (True, jane.id)
+    assert entries(server, p["id"]) == [
+        ("portfolio.deleted", jane.id, "portfolio", p["id"], jane.id, {})
+    ]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: under a fixed clock (S12.9), a save changing only a portfolio's "
+    "accounts at the instant of its last save leaves its version as it was",
+)
+def test_a_portfolios_version_moves_with_its_accounts_under_a_fixed_clock(server, monkeypatch):
+    # S13.8.11: a save that changes only which accounts a portfolio holds moves its version,
+    # so a copy read before it is stale; the clock fixed (the generated mockup's build) is no
+    # exception, though the portfolio's stamp then reads the same instant as before.
+    make_user(server, "jane")
+    c = sign_in(server, "jane")
+    one = new_account(c, name="One", mask="1111")
+    monkeypatch.setattr(clock, "_fixed", clock.now())
+    p = made(make(c, "Portf", name="P", accountIds=[]))
+    assert saved(change(c, "Portf", p, accountIds=[one["id"]]))["version"] == p["version"] + 1
