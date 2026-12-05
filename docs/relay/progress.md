@@ -571,3 +571,5 @@ Doubts for the coordinator:
    reaches other fields this batch had no change on: a ratio sent with a symbol change is
    applied (`leg.quantity = held * ratio`), a new price with a spin-off kept on its new leg, a
    basis share with a merger stored and unread.
+
+Coordinator: the bug belongs to the R3.11 sweep, MojoKata/MoolaKata#755; its xfail reason now cites `#755`.

@@ -172,8 +172,8 @@ def test_an_all_cash_merger_records_the_lot_method_in_force(server, jane):
         assert s.get(Transaction, old["id"]).lotMethod == "hifo"
 
 
-@pytest.mark.xfail(strict=True, reason="mutation bug: cash sent with an action that pays none is "
-                   "taken and dropped, not refused (GH #755)")  # fmt: skip
+@pytest.mark.xfail(strict=True, reason="mutation bug (#755): cash sent with an action that pays "
+                   "none is taken and dropped, not refused (R3.11)")  # fmt: skip
 @pytest.mark.parametrize(
     ("kind", "fields"),
     [
