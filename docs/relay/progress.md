@@ -322,3 +322,5 @@ Doubts:
 1. _call_49, 55 (`owner=None` or left out): the entry stays visible to the user through `actorId` (Activity's view reads actor or owner), so only the row read tells them apart. Killed as the who-column rule (notes, item 13a: an entry is its token's user's own, S10.8 "those they made or own"); if `ownerId` is judged not a who-column here, both move to `equivalent:`.
 2. _call_25 (the ", " joining missing arguments): reached only by a tool needing two arguments, which S10.9.5 has none of; killed by the direct test with an added tool (notes, items 2, 3), and also `shape:` if judged otherwise (today at most one is missing).
 3. _call_50, 56, 60, 61 (`via`): pinned through the feed, which sends `via`; the Activity screen shows it only for an entry without a person (`host`), so if `via` on a person's entry is judged unread, they move to `equivalent:`.
+
+Filed (coordinator): the structuredContent bug is MojoKata/MoolaKata#823, now named in its xfail reason.

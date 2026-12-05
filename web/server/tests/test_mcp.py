@@ -546,7 +546,10 @@ def test_a_tools_answer_is_its_result_as_exact_json_text_and_not_an_error(jane, 
 
 @pytest.mark.xfail(
     strict=True,
-    reason="mutation bug: structuredContent carries a Decimal as its internal mark, not a number",
+    reason=(
+        "mutation bug (#823): structuredContent carries a Decimal as its internal mark,"
+        " not a number"
+    ),
 )
 def test_a_tools_structured_content_is_the_same_exact_json_as_its_text(jane, agent):
     """S13.8.2: MCP's JSON goes through the exact encoder, so the structured content holds the
