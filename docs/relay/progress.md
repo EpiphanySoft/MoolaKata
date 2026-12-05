@@ -253,3 +253,46 @@ Proof pending: memory: batch 1's ten (unchanged) and batch 5's three: `x__receip
 Doubts for the coordinator:
 1. The three kills rest on batch 1's doubt 1 (a view's column names are its schema, though every reader in `src/` matches them in any case). If that ruling goes the other way, they move to `equivalent:` with the four of batch 1, and the test goes back to the three Access views.
 2. Batch 5 changed a test, so per your instruction I stopped here; batches 6 and 7 are untouched.
+
+## Batch 6
+
+Files: none (no test added: every change in `_receipt` and `_receipt_link` is a case-only change to SQL text; both views are `_collapse`d, so their column names come from `_collapse` and none changes).
+
+Counts (26): killed 0, standing 0, queued 26, bug 0, still left 0.
+
+Queued (26):
+- `x__receipt__mutmut_19`: equivalent: SQL reads names in any case (`r."ownerid"`; its AS "userId" stays).
+- `x__receipt__mutmut_20`: equivalent: SQL reads names in any case (`R."OWNERID"`; its AS stays).
+- `x__receipt__mutmut_28`: equivalent: SQL reads names in any case (the owner part's FROM, alias `R`).
+- `x__receipt__mutmut_31`: equivalent: SQL reads names in any case (the owner's AccessUser join; `"AccessUser"` is still named in the documents part, so `ordered` keeps the edge).
+- `x__receipt__mutmut_33`: equivalent: SQL reads its words and names in any case (the owner part's WHERE).
+- `x__receipt__mutmut_51`: equivalent: SQL reads names in any case (the kept part's `R.ID`; its AS stays).
+- `x__receipt__mutmut_53`: equivalent: SQL reads names in any case (`t."userid"`; its AS stays).
+- `x__receipt__mutmut_54`: equivalent: SQL reads names in any case (`T."USERID"`; its AS stays).
+- `x__receipt__mutmut_56`: equivalent: SQL reads names in any case (`T.WRITABLE`; its AS stays).
+- `x__receipt__mutmut_66`: equivalent: SQL reads names in any case (`JOIN "RECEIPTTARGET"`); `ordered`'s case-sensitive pattern loses ReceiptAccess's only ReceiptTarget edge and the order does change (ReceiptAccess 78th, 90th unmutated, still after ReceiptTarget), but SQLite makes a view before what it reads exists (notes 18; as batch 3's `x__gift__mutmut_85`).
+- `x__receipt__mutmut_86`: equivalent: SQL reads names in any case (the documents part's `R.ID`; its AS stays).
+- `x__receipt__mutmut_91`: equivalent: SQL reads names in any case (`A.WRITABLE`; its AS stays).
+- `x__receipt__mutmut_100`: equivalent: SQL reads its words and names in any case (the tax document join).
+- `x__receipt__mutmut_104`: equivalent: SQL reads names in any case (`JOIN "TAXDOCUMENTACCESS"`); `ordered` loses ReceiptAccess's only TaxDocumentAccess edge, order unchanged (checked).
+- `x__receipt__mutmut_106`: equivalent: SQL reads its words and names in any case (the documents part's AccessUser join; edge kept by the owner part).
+- `x__receipt__mutmut_107`: equivalent: SQL reads names in any case (the same join, uppercased).
+- `x__receipt__mutmut_109`: equivalent: SQL reads its words and names in any case (the documents part's WHERE and EXISTS).
+- `x__receipt__mutmut_112`: equivalent: SQL reads its words and names in any case (the tax book share's FROM and WHERE).
+- `x__receipt__mutmut_113`: equivalent: SQL reads names in any case (the same, uppercased).
+- `x__receipt__mutmut_116`: equivalent: SQL reads names in any case (`S."INCLUDERECEIPTS" AND NOT S."EFFECTIVEDELETED"`).
+- `x__receipt_link__mutmut_17`: equivalent: SQL reads names in any case (`t."linkid"`; its AS "targetId" stays).
+- `x__receipt_link__mutmut_21`: equivalent: SQL reads names in any case (`T."USERID"`; its AS stays).
+- `x__receipt_link__mutmut_25`: equivalent: SQL reads names in any case (`T.WRITABLE`; its AS stays).
+- `x__receipt_link__mutmut_30`: equivalent: SQL reads its words and names in any case (`from "receipttarget" as t`); `ordered` loses ReceiptLinkAccess's ReceiptTarget edge, order unchanged (checked).
+- `x__receipt_link__mutmut_33`: equivalent: SQL reads its words and names in any case (the ReceiptAccess join); `ordered` loses ReceiptLinkAccess's ReceiptAccess edge, order unchanged (checked).
+- `x__receipt_link__mutmut_34`: equivalent: SQL reads names in any case (the same join, uppercased; same edge, order unchanged).
+
+As in batches 1 to 5, the equivalents could take `# pragma: no mutate`; that's a mark, so queued. Both functions run whenever the views are made, so every test reaches them (notes 28).
+
+In-process check (each change's module compiled beside the real one; `ordered`'s order and edges compared; every view made on an empty schema in the changed order and again with the changed view first; the changed view's columns compared in exact case; and the changed view's SELECT run on the `household` world beside the real one's, column names and rows compared): all 26 make and read, no column name changes, rows equal (ReceiptAccess and ReceiptLinkAccess 6 rows each). Two deliberately wrong changes (`AND NOT u.local`, a link's `deletable` 0) showed rows differing, so the check tells changes apart.
+
+Proof: nothing of batch 6 is counted killed, so it needs none (notes 20); no CI run. Proof pending: memory unchanged (batch 1's ten, batch 5's three; nothing new). Nothing left unrun to carry into batch 7.
+
+Doubts for the coordinator:
+1. `x__receipt__mutmut_66` is the fifth change (after `x__person__mutmut_43`, `x__gift__mutmut_85`, `x__donation__mutmut_71`/`72`) that changes `ordered`'s graph and order without SQLite caring; same doubt as batches 3 and 4 about `ordered` itself.
