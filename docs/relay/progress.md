@@ -52,3 +52,61 @@ Proof pending: memory (12, each killed in a scratch-copy trial of every batch ch
 Doubts for the coordinator:
 1. The base views' column-name test (`test_the_base_views_name_their_columns_as_every_rule_reads_them`) kills changes that only change case of an AS name. No reader in src reads those views raw by name (every view matches in any case); I counted them killed because the view's columns are its schema (as `schema_check` pins the `<Table>Access` views' seven), and a raw read by name would see the other case. If you'd rather they were `equivalent:`, drop that test and move the four.
 2. `test_a_per_user_view_declared_configurable_gives_its_user_configurable` calls private `_per_user` directly (notes 2, 3) and runs its SELECT on the household's Tag table.
+
+## Batch 2
+
+Files: none (no test added: every change in `_tax_book`, `_root_body` and `_person` is a case-only change to SQL text or an argument nothing reads).
+
+Counts (40): killed 0, standing 0, queued 40, bug 0, still left 0.
+
+Queued (40):
+- `x__tax_book__mutmut_3`: remove: `_root_body`'s `share` is never read (as batch 1's `x__root__mutmut_3`), so `_tax_book`'s `"tax-book"` goes nowhere.
+- `x__tax_book__mutmut_10`: remove: the same unread `share` argument (`"TAX-BOOK"`).
+- `x__tax_book__mutmut_7`: equivalent: SQL reads names in any case (`"taxbookEffective"`, `"taxbookShareEffective"` name the same views; the dependency pattern only looks for `…Access`/`…Target` and the base views).
+- `x__tax_book__mutmut_37`: equivalent: SQL reads its words and names in any case (the filers' FROM).
+- `x__tax_book__mutmut_38`: equivalent: SQL reads its words and names in any case (alias `B`).
+- `x__tax_book__mutmut_40`: equivalent: SQL reads its words and names in any case (the filers' join).
+- `x__tax_book__mutmut_43`: equivalent: SQL reads its words and names in any case (`acceptedat is not null`).
+- `x__tax_book__mutmut_49`: equivalent: SQL reads its words and names in any case (the WHERE).
+- `x__root_body__mutmut_19`: equivalent: SQL reads names in any case (`t."ownerid"`; its AS "userId" stays).
+- `x__root_body__mutmut_28`: equivalent: SQL reads its words and names in any case (the owner's join; `"AccessUser"` is still named in `_grants`, so the view order keeps its edge).
+- `x__root_body__mutmut_29`: equivalent: SQL reads its words and names in any case (the owner's join, uppercased; edge kept as above).
+- `x__root_body__mutmut_31`: equivalent: SQL reads its words and names in any case (the owner's WHERE).
+- `x__root_body__mutmut_32`: equivalent: SQL reads names in any case (`T."EFFECTIVEDELETED"`).
+- `x__root_body__mutmut_44`: equivalent: SQL reads names in any case (`g."userid"`; its AS stays).
+- `x__root_body__mutmut_45`: equivalent: SQL reads names in any case (`G."USERID"`; its AS stays).
+- `x__root_body__mutmut_50`: equivalent: SQL reads its words and names in any case (the grants' WHERE).
+- `x__person__mutmut_4`: equivalent: SQL reads names in any case (`U."PERSONID" = P.ID` in `own`).
+- `x__person__mutmut_6`: equivalent: SQL reads its words and names in any case (`own`'s owner clause).
+- `x__person__mutmut_10`: equivalent: SQL reads names in any case (`own`'s `"USEREFFECTIVE" AS X`).
+- `x__person__mutmut_30`: equivalent: SQL reads names in any case (`P.ID`; its AS "targetId" stays).
+- `x__person__mutmut_39`: equivalent: SQL reads its words and names in any case (the holders' FROM).
+- `x__person__mutmut_40`: equivalent: SQL reads names in any case (the holders' FROM, alias `P`).
+- `x__person__mutmut_43`: equivalent: SQL reads names in any case (`"ACCESSADMIN"`); `ordered`'s case-sensitive pattern loses PersonAccess's AccessAdmin edge, but the order it gives is unchanged (AccessAdmin 13th, PersonAccess 16th, checked) and SQLite makes a view before what it reads exists anyway.
+- `x__person__mutmut_46`: equivalent: SQL reads names in any case (the holders' WHERE).
+- `x__person__mutmut_66`: equivalent: SQL reads names in any case (`U."USERID"`; its AS stays).
+- `x__person__mutmut_74`: equivalent: SQL reads names in any case (the public part's FROM and join; `"AccessUser"` is still named in the holders, so the order keeps its edge).
+- `x__person__mutmut_105`: equivalent: SQL reads names in any case (the shared part's FROM).
+- `x__person__mutmut_108`: equivalent: SQL reads names in any case (`_grants("person")` names `"personShareEffective"`).
+- `x__person__mutmut_111`: equivalent: SQL reads its words and names in any case (the shared part's WHERE).
+- `x__person__mutmut_131`: equivalent: SQL reads names in any case (`s."userid"`; its AS stays).
+- `x__person__mutmut_132`: equivalent: SQL reads names in any case (`S."USERID"`; its AS stays).
+- `x__person__mutmut_139`: equivalent: SQL reads its words and names in any case (the plans part's FROM).
+- `x__person__mutmut_140`: equivalent: SQL reads names in any case (the plans part's FROM, alias `P`).
+- `x__person__mutmut_142`: equivalent: SQL reads its words and names in any case (the gift plan join).
+- `x__person__mutmut_143`: equivalent: SQL reads names in any case (the gift plan join, uppercased).
+- `x__person__mutmut_146`: equivalent: SQL reads names in any case (`_grants("giftplan")`).
+- `x__person__mutmut_147`: equivalent: SQL reads names in any case (`_grants("GIFTPLAN")`).
+- `x__person__mutmut_149`: equivalent: SQL reads its words and names in any case (the plans part's WHERE).
+- `x__person__mutmut_150`: equivalent: SQL reads names in any case (`P."EFFECTIVEDELETED"`).
+- `x__person__mutmut_154`: equivalent: SQL reads its words in any case (`union all`).
+
+As in batch 1, the equivalents could take `# pragma: no mutate`; that's a mark, so queued. Every one of these runs whenever the views are made, so every test reaches them (note 28); none is counted killed, so none is in the proof.
+
+Proof: nothing of batch 2 is counted killed, so it needs none (notes 20). Per notes 28, the proof carried batch 1's nine killed-local changes that its memory stop left unrun (`x__cols__mutmut_12/15/16`, `x__per_user__mutmut_9/10`, `x__access_user__mutmut_3/5/6`, `x__access_member__mutmut_3`), names in a scratch file, `docs/relay/batch-2.names` unchanged: `EpiphanySoft/MoolaKata:47461851362`: killed 2 (`x__per_user__mutmut_9`, `x__per_user__mutmut_10`), not run 7. Its one mutate job (store.n-1, job 145501080610) stopped on memory again ("12.0 GB past the 12 GB limit", after 41 minutes): `_cols`, `_access_user` and `_access_member` run whenever the views are made, so every test reaches them as it reaches `has_view`; they weren't left unrun only by the earlier stop.
+
+Proof pending: memory (batch 1's, 10 now, each killed in batch 1's scratch-copy trial): `x_has_view__mutmut_9`, `x_has_view__mutmut_10`, `x_has_view__mutmut_14`, and the seven this proof left unrun: `x__cols__mutmut_12`, `x__cols__mutmut_15`, `x__cols__mutmut_16`, `x__access_user__mutmut_3`, `x__access_user__mutmut_5`, `x__access_user__mutmut_6`, `x__access_member__mutmut_3`. Batch 1's `_per_user` 9 and 10 are now proven (batch 1: 8 proven, 10 pending). Nothing new from batch 2.
+
+Doubts for the coordinator:
+1. Every function of this file that builds view SQL runs whenever a test makes a database, so its changes all reach every test: a proof of any of them that the job doesn't stop on is unlikely, whichever batch it's in (`_per_user` fit only because it is called for few tables). Later batches here will mostly be queued, but whatever they kill will likely land under "proof pending: memory" too; say if you'd rather they be proven another way (fewer workers, or a single-change job).
+2. `x__person__mutmut_43` changes `ordered`'s graph (its pattern is case-sensitive) without changing the order; I counted it equivalent. `ordered`'s own order isn't needed by SQLite at all (a view may be made before what it reads), which may matter when `ordered`'s survivors come up.
