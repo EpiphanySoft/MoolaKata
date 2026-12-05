@@ -200,3 +200,56 @@ Proof: nothing of batch 4 is counted killed, so it needs none (notes 20); no CI 
 
 Doubts for the coordinator:
 1. `x__donation__mutmut_71`/`72` are the third and fourth changes (after `x__person__mutmut_43` and `x__gift__mutmut_85`) that change `ordered`'s graph; like `x__gift__mutmut_85` they change the order it gives without SQLite caring. Same doubt as batch 3's: `ordered` itself may deserve a `remove:`/`shape:` line when its batch comes up.
+
+## Batch 5
+
+Files: `web/server/tests/test_leaks.py` (batch 1's base-view column test, `test_the_base_views_name_their_columns_as_every_rule_reads_them`, now reads every view of `access_views.BASES`, ReceiptTarget's five columns included; no new test function, no stubs).
+
+Counts (34): killed 3 (killed (local), proof pending: memory), standing 0, queued 31, bug 0, still left 0.
+
+Killed (3), each by the base-view column test (`PRAGMA table_info("ReceiptTarget")` reads `linkId, receiptId, userId, writable, carried`), as batch 1's `_access_user`/`_access_member` AS-name changes: `x__receipt_target__mutmut_16` (`"linkid"`, `"receiptid"`, `"userid"`), `x__receipt_target__mutmut_17` (`"LINKID"`, `"RECEIPTID"`, `"USERID"`), `x__receipt_target__mutmut_20` (`AS WRITABLE`). The loop's first SELECT names the view's columns; the gift and donation parts' SELECTs (37, 70) name nothing, a UNION taking its names from its first part.
+
+Queued (31):
+- `x__receipt_target__mutmut_22`: equivalent: SQL reads its words and names in any case (`or exists (select 1 from "accountshareeffective" as s`).
+- `x__receipt_target__mutmut_23`: equivalent: SQL reads its words and names in any case (`U.LOCAL OR EXISTS (… "ACCOUNTSHAREEFFECTIVE" AS S`; the next line's `s.` is the same alias).
+- `x__receipt_target__mutmut_25`: equivalent: SQL reads its words and names in any case (`and not s."effectivedeleted") as carried`; the column's name is unchanged).
+- `x__receipt_target__mutmut_28`: equivalent: SQL reads its words and names in any case (the account kinds' FROM).
+- `x__receipt_target__mutmut_32`: equivalent: SQL reads its words and names in any case (the account kinds' AccessUser join; `"AccessUser"` is still named in the gift and donation parts, so `ordered` keeps the edge).
+- `x__receipt_target__mutmut_33`: equivalent: SQL reads names in any case (the same join, uppercased; edge kept as above).
+- `x__receipt_target__mutmut_37`: equivalent: SQL reads names in any case (the gift part's select list; a UNION part names no column).
+- `x__receipt_target__mutmut_39`: equivalent: SQL reads its words and names in any case (the gift part's `or exists (select 1 from "giftpersonseffective"`).
+- `x__receipt_target__mutmut_42`: equivalent: SQL reads its words and names in any case (the gift plan join).
+- `x__receipt_target__mutmut_43`: equivalent: SQL reads names in any case (the gift plan join, uppercased).
+- `x__receipt_target__mutmut_46`: equivalent: SQL reads names in any case (`PL."OWNERID" = G."OWNERID"`).
+- `x__receipt_target__mutmut_49`: equivalent: SQL reads names in any case (the gift plan share join).
+- `x__receipt_target__mutmut_54`: equivalent: SQL reads its words and names in any case (the gift persons' WHERE).
+- `x__receipt_target__mutmut_55`: equivalent: SQL reads names in any case (the same WHERE, uppercased).
+- `x__receipt_target__mutmut_57`: equivalent: SQL reads its words and names in any case (the gift part's FROM and gift join).
+- `x__receipt_target__mutmut_63`: equivalent: SQL reads its words and names in any case (the gift part's AccessUser join; edge kept by the other parts).
+- `x__receipt_target__mutmut_64`: equivalent: SQL reads names in any case (the same join, uppercased).
+- `x__receipt_target__mutmut_66`: equivalent: SQL reads its words and names in any case (the gift part's WHERE; `'gift'` was lowercase already).
+- `x__receipt_target__mutmut_70`: equivalent: SQL reads its words and names in any case (the donation part's select list; a UNION part names no column).
+- `x__receipt_target__mutmut_74`: equivalent: SQL reads its words and names in any case (the donation part's `OR EXISTS (SELECT 1 FROM "GIVINGPLANEFFECTIVE" AS PL`).
+- `x__receipt_target__mutmut_76`: equivalent: SQL reads its words and names in any case (the giving plan share join).
+- `x__receipt_target__mutmut_79`: equivalent: SQL reads its words and names in any case (the share's user, *Include receipts* and deleted clause).
+- `x__receipt_target__mutmut_80`: equivalent: SQL reads names in any case (the same clause, uppercased).
+- `x__receipt_target__mutmut_82`: equivalent: SQL reads its words and names in any case (`where pl."ownerid" = d."ownerid"`).
+- `x__receipt_target__mutmut_85`: equivalent: SQL reads its words and names in any case (`and pl.year = cast(substr(d.date, 1, 4) as integer))`).
+- `x__receipt_target__mutmut_86`: equivalent: SQL reads its words and names in any case (the same, uppercased; `SUBSTR` is `substr`).
+- `x__receipt_target__mutmut_88`: equivalent: SQL reads its words and names in any case (the donation part's FROM and donation join).
+- `x__receipt_target__mutmut_89`: equivalent: SQL reads names in any case (the same, uppercased).
+- `x__receipt_target__mutmut_92`: equivalent: SQL reads names in any case (`JOIN "DONATIONACCESS"`); `ordered`'s case-sensitive pattern loses ReceiptTarget's DonationAccess edge, but the order it gives is unchanged (checked).
+- `x__receipt_target__mutmut_94`: equivalent: SQL reads its words and names in any case (the donation part's AccessUser join; edge kept by the other parts).
+- `x__receipt_target__mutmut_95`: equivalent: SQL reads names in any case (the same join, uppercased).
+
+As in batches 1 to 4, the equivalents could take `# pragma: no mutate`; that's a mark, so queued. In-process check (each change's module compiled beside the real one, `ordered` compared, every view made on an empty schema in `ordered`'s order and with ReceiptTarget first of all, ReceiptTarget and ReceiptAccess read, ReceiptTarget's columns listed): all 34 make and read, `ordered`'s order is unchanged for all 34, and only 16, 17 and 20 change a column's name.
+
+Scratch-copy trial (`test_leaks.py` whole against each change, the copy imported by absolute PYTHONPATH; the unchanged copy passed and a copy raising on import failed): 16, 17 and 20 killed, the 31 queued survived.
+
+Proof: `_receipt_target` runs whenever the views are made (it is in `BASES`), so every test reaches its changes (notes 28): the three killed are "killed (local)" and go under proof pending: memory; the 31 queued need no proof (notes 20). No CI run.
+
+Proof pending: memory: batch 1's ten (unchanged) and batch 5's three: `x__receipt_target__mutmut_16`, `x__receipt_target__mutmut_17`, `x__receipt_target__mutmut_20`. Nothing left unrun to carry into batch 6.
+
+Doubts for the coordinator:
+1. The three kills rest on batch 1's doubt 1 (a view's column names are its schema, though every reader in `src/` matches them in any case). If that ruling goes the other way, they move to `equivalent:` with the four of batch 1, and the test goes back to the three Access views.
+2. Batch 5 changed a test, so per your instruction I stopped here; batches 6 and 7 are untouched.
