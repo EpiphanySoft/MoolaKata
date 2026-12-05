@@ -573,3 +573,72 @@ Doubts for the coordinator:
    basis share with a merger stored and unread.
 
 Coordinator: the bug belongs to the R3.11 sweep, MojoKata/MoolaKata#755; its xfail reason now cites `#755`.
+
+## Batch 12
+
+Files: `web/server/tests/test_corporate_actions.py` (one test), `web/server/tests/test_duration.py`
+(two), `web/server/tests/test_errors_problem_document.py` (new, two: errors.py has no file of
+its own and `test_core.py` is shared, note 15), `web/server/tests/test_events_delivery.py` (new,
+five: the broker's tests are in the shared `test_core.py`). Note 25: the four modules are the
+same on MojoKata main (242f5840) as at 849031dd. One stand-in: the loop in
+`test_an_event_published_as_the_loop_closes_goes_nowhere_and_raises_nothing` (asyncio's loop,
+open when checked and closed when handed the event, a moment no real loop can be stopped at).
+The undo test's two rows pointing at the leg are made by hand (note 22; no save makes them)
+and rolled back.
+
+Counts (39): killed 28, standing 0, queued 11, bug 0, still left 0.
+
+Queued:
+- `moolakata.duration.x_parse__mutmut_14` (`last` starts at -2): equivalent: every unit's place
+  is 0 to 3, so neither `at == last` nor `at < last` holds for the first part at -1 or -2.
+- `moolakata.duration.x_parse__mutmut_33` (`ORDER.rindex`): equivalent: each unit is in `"wdhm"`
+  once, so its first place is its last.
+- `moolakata.duration.x_parse__mutmut_36` (`at <= last`): equivalent: `at == last` is refused
+  just above (given twice), so only `at < last` reaches it.
+- `moolakata.duration.x_format__mutmut_3` (`/ 60` for `// 60`, then `int`): equivalent: for a
+  duration of a minute or more both floor alike; under one (or below 0) both give no part and
+  `0m`. Every caller passes whole minutes.
+- `moolakata.errors.x_new_error_id__mutmut_4`, `_5` (`token_hex(None)`, `token_hex(7)`): mark: the
+  error id's size (12 hex digits) is chosen in code; no requirement names it (S13.7.8 asks only
+  that it be in the log), note 14.
+- `moolakata.errors.x_problem_body__mutmut_13`, `_14`, `_15`, `_16` (the problem's log level:
+  WARNING never, always, or from 501): equivalent: unread text: an argument of a log call; the
+  server logs at INFO, so the line is written either way (S13.7.8 holds), only its level name
+  differs. `mutation.toml`'s `unread_text` lists `log.info` and the like but not `log.log`.
+- `moolakata.events.xǁBrokerǁpublish__mutmut_15` (`running = ""` with no loop running):
+  equivalent: `""` is no loop, so `running is loop` is false as with None.
+
+Also noted (counted killed):
+- `x_format__mutmut_32`, `_33` (`0m`): killed by a direct test (`test_less_than_a_minute_shows_as_0m`,
+  as the browser's helper shows it); shape: no caller formats under a minute (every
+  `settings._minutes` range starts at 1 minute or more, and `parse` refuses under one).
+- `x__txn__mutmut_6`, `_14` (a leg's payee): killed by batch 11's
+  `test_an_actions_transactions_are_named_for_it_and_by_who_recorded_it`; no new test.
+- `x_undo__mutmut_8`, `_9`: second guards (note 22), killed with hand-made rows.
+
+Tests: `test_undoing_an_action_deletes_its_live_leg_and_no_other_row_pointing_at_it` (S2.4; who
+and when, note 13a), `test_a_refusal_is_worded_whole_for_its_field` (S12.13, R3.7),
+`test_less_than_a_minute_shows_as_0m`,
+`test_a_problem_document_carries_its_type_title_status_detail_code_id_and_errors` (S13, RFC
+9457), `test_a_status_without_a_title_of_its_own_is_titled_error` (410, 423, 428, 502: each is
+answered somewhere), `test_an_events_data_is_written_in_key_order`,
+`test_on_the_loop_an_event_reaches_every_stream_of_the_users_and_session_it_names` (20 streams a
+side, so a stop at the first skipped one is seen whatever the set's order),
+`test_off_the_loop_an_event_for_a_session_reaches_only_its_streams`,
+`test_off_the_loop_a_users_end_spares_the_session_kept` (S13.7.1), and
+`test_an_event_published_as_the_loop_closes_goes_nowhere_and_raises_nothing` (S13.6).
+
+Each change was first tried on a scratch copy of the module tree (notes 1, 30; the unchanged
+copy passed, a broken one failed): the 28 killed, the 11 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:47475798085` (success): killed 28, survived 11 (the queued).
+Every counted kill shows killed. Its errors.py and events.py jobs took about 2.5 hours (every
+refusal reaches `problem_body`, every save `publish`), but none stopped on memory.
+
+Doubts for the coordinator:
+1. `problem_body`'s level: if the owner wants 5xx problems to stand out in the log as warnings
+   (a rule), the four changes are killed by a caplog test at 499/500; otherwise `log.log` might
+   join `unread_text`'s calls so such changes aren't made.
+2. S13.7.8, which `errors.py` and `middleware.py` cite for the error id in the log, is the
+   eighth item of S13's seventh (*Errors* ... "Each error carries an id that is also in the
+   log"); I read it so, not as a missing section.
