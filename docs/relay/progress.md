@@ -399,3 +399,63 @@ Proof: nothing of batch 8 is counted killed, so it needs none (notes 20); no CI 
 
 Doubts for the coordinator:
 1. `x__alert__mutmut_55` is the sixth change that changes `ordered`'s order without SQLite caring (after `x__person__mutmut_43`, `x__gift__mutmut_85`, `x__donation__mutmut_71`/`72` and batch 6's `x__receipt__mutmut_66`); same doubt about `ordered` itself.
+
+## Batch 9
+
+Files: `web/server/tests/test_leaks.py` (one test, `test_a_removed_share_shows_to_who_it_reached_directly_or_through_an_active_group`, and two helpers: `undone`, a write in the shared `household` rolled back once read, and `view_rows`; no stubs: the entries are made by `activity.record`, as the Share dialog makes them).
+
+Counts (40): killed 2 (killed (local), proof pending: memory), standing 0, queued 38, bug 0, still left 0.
+
+Killed (2): `x__activity__mutmut_65` (`'$.granteeid'`) and `x__activity__mutmut_66` (`'$.GRANTEEID'`): a JSON path is read in its exact case, so the change finds no grantee in a removed group share's detail and the group's members lose the entry (S10.8). The test records three `share.removed` entries on jane's unshared account (to erin directly, to the active Helpers, to the inactive Former helpers) and pins every reader: erin and dave (a Helpers member) besides jane, no one for the inactive group.
+
+Queued (38):
+- `x__activity__mutmut_23`: equivalent: SQL reads names in any case (`E.ID`; its AS "targetId" stays).
+- `x__activity__mutmut_25`: equivalent: SQL reads names in any case (`u."userid"`; its AS "userId" stays).
+- `x__activity__mutmut_26`: equivalent: SQL reads names in any case (`U."USERID"`; its AS stays).
+- `x__activity__mutmut_33`: equivalent: SQL reads its words and names in any case (the own part's AccessUser join, actor and owner).
+- `x__activity__mutmut_34`: equivalent: SQL reads names in any case (the same, uppercased).
+- `x__activity__mutmut_42`: equivalent: SQL reads names in any case (the subjects parts' `E.ID`; a UNION part names no column, and the view is `_collapse`d).
+- `x__activity__mutmut_44`: equivalent: SQL reads names in any case (the subjects parts' `a."userid"`).
+- `x__activity__mutmut_45`: equivalent: SQL reads names in any case (`A."USERID"`).
+- `x__activity__mutmut_54`: equivalent: SQL reads names in any case (the removed part's `E.ID`).
+- `x__activity__mutmut_57`: equivalent: SQL reads names in any case (the removed part's `U."USERID"`).
+- `x__activity__mutmut_59`: equivalent: SQL reads its words and names in any case (the removed part's AccessUser join).
+- `x__activity__mutmut_60`: equivalent: SQL reads names in any case (the same, uppercased; the `u.` after it is the same alias).
+- `x__activity__mutmut_68`: equivalent: SQL reads its words and names in any case (the group members' subquery); `ordered`'s case-sensitive pattern loses ActivityAccess's only AccessMember edge, order unchanged (checked).
+- `x__activity__mutmut_69`: equivalent: SQL reads names in any case (the same, uppercased; same edge, order unchanged).
+- `x__activity__mutmut_71`: equivalent: SQL reads its words in any case (`where`; the `'share.removed'` literal is unchanged).
+- `x__activity__mutmut_80`: equivalent: SQL reads names in any case (the admins part's `E.ID`).
+- `x__activity__mutmut_82`: equivalent: SQL reads names in any case (the admins part's `m."userid"`).
+- `x__activity__mutmut_86`: equivalent: SQL reads names in any case (`CROSS JOIN "ACCESSADMIN" AS M`); `ordered` loses ActivityAccess's only AccessAdmin edge, order unchanged (checked).
+- `x__activity__mutmut_88`: equivalent: SQL reads its words and names in any case (the admins part's WHERE).
+- `x__activity__mutmut_89`: equivalent: SQL reads names in any case (the same, uppercased).
+- `x__activity__mutmut_91`: equivalent: SQL reads its words and names in any case (`or e."subjectkind" in (…)`; the literals were lowercase already).
+- `x__user__mutmut_15`: equivalent: SQL reads names in any case (`X."USERID"`; its AS "targetId" stays).
+- `x__user__mutmut_17`: equivalent: SQL reads names in any case (`u."userid"`; its AS "userId" stays).
+- `x__user__mutmut_20`: equivalent: SQL reads its words and names in any case (the local part's FROM and join).
+- `x__user__mutmut_21`: equivalent: SQL reads names in any case (the same, uppercased).
+- `x__user__mutmut_29`: equivalent: SQL reads names in any case (the remote part's `x."userid"`).
+- `x__user__mutmut_35`: equivalent: SQL reads its words and names in any case (the remote part's FROM and join).
+- `x__user__mutmut_36`: equivalent: SQL reads names in any case (the same, uppercased).
+- `x__user__mutmut_55`: equivalent: SQL reads names in any case (the admins part's `m."userid"`).
+- `x__user__mutmut_56`: equivalent: SQL reads names in any case (`M."USERID"`).
+- `x__user__mutmut_63`: equivalent: SQL reads its words and names in any case (`from "usereffective" as x cross join "accessadmin" as m`); `ordered` loses UserAccess's only AccessAdmin edge and the order does change (UserAccess 3rd; 23rd unmutated, checked), but SQLite makes a view before what it reads exists: every view made in the changed order, and with UserAccess first of all, both succeed and the view reads (notes 18).
+- `x__user__mutmut_64`: equivalent: as `x__user__mutmut_63` (uppercased; same order change, same check).
+- `x__user__mutmut_66`: equivalent: SQL reads its words and names in any case (the admins part's WHERE).
+- `x__user__mutmut_84`: equivalent: SQL reads names in any case (the own part's `u."userid"` as "targetId").
+- `x__user__mutmut_85`: equivalent: SQL reads names in any case (`U."USERID"`).
+- `x__user__mutmut_87`: equivalent: SQL reads names in any case (`u."userid"` as "userId").
+- `x__user__mutmut_90`: equivalent: SQL reads names in any case (`U.LOCAL` as "writable").
+- `x__user__mutmut_96`: equivalent: SQL reads its words and names in any case (the own part's FROM).
+
+As in batches 1 to 8, the equivalents could take `# pragma: no mutate` (as `_activity`'s categories lines already do); that's a mark, so queued. Both functions run whenever the views are made, so every test reaches them (notes 28).
+
+In-process check (as batch 6's): all 40 make and read, no column name changes, rows equal on the `household` (ActivityAccess 56 rows, UserAccess 49); the household holds no group share's removal, so 65 and 66 differ only on the test's rows. Scratch-copy trial (the batch-9 to 11 tests against each change, the copy imported by absolute PYTHONPATH; the unchanged copy passed, a copy raising on import failed): 65 and 66 killed, the 38 queued survived.
+
+Proof: `_activity` runs whenever the views are made, so every test reaches its changes (notes 28): the two killed are "killed (local)" under proof pending: memory, and the 38 queued need no proof (notes 20). No CI run.
+
+Proof pending: memory: batch 1's ten, batch 5's three, and batch 9's two: `x__activity__mutmut_65`, `x__activity__mutmut_66`. Nothing left unrun to carry into batch 10.
+
+Doubts for the coordinator:
+1. `undone` writes inside the module's shared `household` and rolls back (an exception of its own through `db.tx`), so the world the other tests read never changes; a function-scoped world would cost a seed per test.
+2. `x__user__mutmut_63`/`64` are the seventh and eighth changes that change `ordered`'s order without SQLite caring (batch 11 weighs `ordered` itself).
