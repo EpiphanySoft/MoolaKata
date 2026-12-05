@@ -56,3 +56,34 @@ Doubts for the coordinator:
 - `reencrypt_with` on a before-restore folder: a restore moves the data directory's `keyring.next` (a pending re-encryption's) into that folder (`maintenance.RESTORED`), and the copy's re-encryption writes its own new keyring aside under the same name, `keyring.next`, overwriting it, then renames it to `keyring`. Not tested or queued (no survivor names it); worth a look whether that folder's pending `keyring.next` should be kept.
 - A migration's export stopped part-way leaves `pre-upgrade/moolakata-before-*.db.part`, under the data key, which `copies` doesn't list (its glob is `*.db`) and nothing removes, so Settings can't remove it and a re-encryption doesn't rewrite it (S15.7: every copy is listed so it can be removed). Backups' `.part` folders are cleared; this file isn't. Possibly a gap for an issue.
 - `remove` 4, 5, 9, 10 queued `remove:` rather than killed by a "removing a gone copy is no error" test, since folders don't follow that rule; say if you'd rather pin it for the two file kinds.
+
+## Batch 14
+
+Files: `web/server/tests/test_store_edges.py` (four tests in a new section, *the connection*), `web/server/tests/test_data_version.py` (one test).
+
+Counts (28): killed 7, standing 0, queued 21, bug 0, still left 0.
+
+Tests (each on its own `tmp_path` or the store fixture's copy, nothing read from the working directory):
+- `test_a_connection_waits_ten_seconds_for_a_lock_from_its_first_statement`: S14.1.4's 10-second busy timeout, read from SQLite (`PRAGMA busy_timeout`) the moment the driver opens the file, before the key is tested, and after `connect` (`connect` 6, 10, 11). It wraps `sqlcipher3.connect` (the driver, an outside boundary) only to read that pragma on the real connection it returns.
+- `test_a_statement_typed_in_the_shell_is_kept_as_it_runs`: the maintenance shell's `CREATE TABLE` and `INSERT` are in the database once the shell has ended (`connect` 8: without `isolation_level=None` the driver opens a transaction the shell never commits, and its close drops the row).
+- `test_the_pool_lends_every_worker_thread_a_connection_at_once`: as many connections checked out at once as anyio's thread limit for sync routes (40), the rule `make_engine`'s comment states (`make_engine` 14: a pool of 5 plus 32 lends 37, and the 38th waits for the pool's timeout).
+- `test_a_read_keeps_each_kind_of_what_it_read_apart`: `read_once`'s stores by kind, and None in a write (`read_once` 5).
+- `test_only_the_generated_triggers_are_dropped`: a trigger named `dataVersionX…` is left by `drop_all_sql` (`drop_all_sql` 14: the unescaped `_` matches any character).
+
+Queued:
+- `moolakata.store.copy.x_verify__mutmut_8`, `_9`, `_13`, `_14`; `moolakata.store.data_version.x_drop_all_sql__mutmut_7`; `moolakata.store.db.x_connect__mutmut_17`, `_18`, `_27`, `_28`, `_31`, `_32`: equivalent: SQL keywords, pragma names and pragma values (`delete`, `wal`, `normal`) in another case; SQLite reads them alike.
+- `moolakata.store.data_version.x_trigger_name__mutmut_1`: equivalent: the operation's case in a trigger's name (`_INSERT` for `_insert`); SQLite compares names without case, every reader takes the name from `trigger_name` or matches the prefix with a case-blind `LIKE`, and no requirement names it.
+- `moolakata.store.db.xǁHeldKeyǁ__init____mutmut_3`: equivalent: `released` None for False; its one reader, `text`, tests its truth.
+- `moolakata.store.db.xǁHeldKeyǁtext__mutmut_1`, `_2`, `_3`: equivalent: unread text: the message of the WrongKey a locked copy's engine raises when a connection is asked of it; nothing catches it by message or shows it (links' code catches no WrongKey).
+- `moolakata.store.db.xǁHeldKeyǁrelease__mutmut_3`: equivalent: the key's bytes overwritten with 1 for 0; either overwrites it (S11.9.4 names no value), and `text` refuses once released, so nothing reads them.
+- `moolakata.store.db.x_make_engine__mutmut_27` (pool 17), `_8` (pool timeout None), `_29` (pool timeout 31): mark: the pool's size and wait, tuning values no requirement names (notes 14); 17 still lends more than the thread limit.
+- `moolakata.store.db.x_make_engine__mutmut_16`: equivalent: `pool_timeout` left out is SQLAlchemy's default, 30, the same value.
+
+Every killed one was tried first on a scratch copy of the module (notes 1, 30: absolute PYTHONPATH; the unchanged copy passed and a broken one failed): all 7 killed; the queued `drop_all_sql` 7, `trigger_name` 1 and `make_engine` 27 tried against the new tests survived.
+
+Proof: `pguerrant/MoolaKata:47470540357` (all 28 names), killed 7, survived 9, not run 12: every one counted killed shows killed. The run ends in failure only because job `store.n-3` stopped on memory (notes 28): `make_engine` 8, 16, 27 and 29 each passed 3 GB (every test reaches the engine), then the job passed its 12 GB limit, leaving `connect` 17–32, `trigger_name` 1 and `drop_all_sql` 7 unrun. All 12 not run are queued, so the records' survival stands for them and they need no further proof (notes 20); nothing carries to batch 15's names.
+
+Doubts for the coordinator:
+- `make_engine` 14 is killed by a capacity test (the pool lends as many as the server's worker threads) rather than queued `mark:` under notes 14: it pins no value, only the rule the code's comment states, which 5 + 32 = 37 breaks. Say if you'd rather it be queued and the test dropped.
+- `connect` runs `SELECT count(*) FROM sqlite_master` to test the key and turns any `sqlcipher3.DatabaseError` into WrongKey ("does not open with this key"); `OperationalError` ("database is locked", after the busy timeout) is a `DatabaseError`, so a database held locked past 10 s at open would be reported as a wrong key (to `key_test`'s Test, the shell, a reencrypt's check). Not tested or queued (no survivor names it); possibly worth an issue.
+- The proof names included changes every test reaches (`make_engine`), against notes 28; next batches leave such ones out.
