@@ -195,3 +195,20 @@ Proof: `EpiphanySoft/MoolaKata:47478515068`, success: killed 19, survived 17 (th
 
 Doubts:
 1. The field test pins the words as the request model gives them (read from the model itself, not pydantic's English typed out), so a pydantic update changing its wording changes no test. If the rule is fixed MoolaKata words per refusal kind, that is a change to `_fields`, not a test.
+
+## Batch 13
+
+Files: `web/server/tests/test_save.py` (three tests added; the refusals' words, ids and status pinned in `test_one_change_per_record_and_known_kinds_only` and `test_a_change_names_its_record_by_its_id_and_version`). The file's own stand-in kinds saved through the API, one of them on the TaxFigure table (its create makes a real TaxFigure row) to reach the admin-only rule as a signed-in non-admin and as the admin; `may_create` called directly (note 2) with the ReceiptLink table's rule, and `_apply` called directly in a user's own session with a plain caller. Nothing stubbed. `ui/save.py` is the same at 849031dd and MojoKata main (note 25): nothing stale.
+
+Counts: killed 13, standing 0, queued 5, bug 0, still left 0 (18).
+
+- killed: a second change to one record ("id", "id-repeated", "One change per record.") and a kind no dialog saves ("entity", "entity-unknown", "Not a kind of record a dialog saves.") are refused at their field, named by their record, 422 (`_Outcome.refuse` 4, 5, 8, 9, 11); a change sent without its version is refused 428 "version-required", "Send the record's version.", named by its record (`_apply` 46, 53-55); a record only admins make (a tax-table figure's correction, S16.11) is refused to anyone else, 403 "admins-only", "Only admins can do this.", and made by an admin (`_may` 104); a receipt link's kind of none of its tables is let by for the record's own checks, not failed (`_may` 21: the change's bare `next` raises StopIteration); an op's model refusals are named by its record, create and update, called directly (`_apply` 24, 92).
+- For the owner (note 3, counted killed): `_apply` 24 and 92 differ only through the direct test: `_Outcome.attempt` names every refusal `e.id or record_id`, the same record. remove: `_fields`' `record_id` (as batch 12's `_fields` 36, 40), or keep it as `_fields`' docstring's rule.
+- x__may__mutmut_32, _34, _37: remove: the `.get("prefix", "")` default is never reached: every table a creates rule asks about (each Via's foreign-key table, each ByKind's tables) declares a prefix; only the twelve pure relation tables have none, and no rule names one.
+- x__may__mutmut_84, _90: equivalent: `access.need`'s `what` defaults to the entity's class name lowered, and every table a rule asks about has an entity named as the table (only relation tables' classes differ, singular), so `parent.name.lower()` and None (or no argument) word the refusal the same. remove: the argument, or keep it.
+
+Proof: `EpiphanySoft/MoolaKata:47484043283`, success: killed 13, survived 2 (84, 90), not run 3 (32, 34, 37), all five queued.
+
+Doubts:
+1. The proof reports 32, 34 and 37 "not run" though line 249 runs in every create of a child record; they are queued either way (as batch 5's 29, 58, 132).
+2. The admin-only test's stand-in on TaxFigure stands for the real kind (`ui/projections.py` registers one); its admin path makes a bare figure row (year 2026, value "1") only to show the admin passes the rule.
