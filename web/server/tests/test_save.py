@@ -9,6 +9,7 @@ import uuid
 from typing import Literal
 
 import pytest
+from pydantic import ValidationError
 
 from moolakata import clock, ids
 from moolakata.errors import Problem, refuse
@@ -283,20 +284,55 @@ def test_questions_are_asked_together_and_confirmed_by_name(admin_client):
 
 
 def test_ids_made_in_the_browser_are_checked(admin_client):
-    def code_of(r):
-        return [(e["field"], e["code"]) for e in r.json()["errors"]]
+    """S13.8.11.2: each refusal of a browser-made id at the id, with the words it shows."""
 
+    def code_of(r):
+        return [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]]
+
+    invalid = [("id", "id-invalid", "Not an id of Orgzn.")]
     r = post(admin_client, [create("Orgzn", new("Dnatn"), name="Wrong table")])
-    assert code_of(r) == [("id", "id-invalid")]
+    assert code_of(r) == invalid
     r = post(admin_client, [create("Orgzn", "Orgzn_not-an-id", name="Bad form")])
-    assert code_of(r) == [("id", "id-invalid")]
+    assert code_of(r) == invalid
     off = made_at("Orgzn", clock.now() - dt.timedelta(days=2))
     r = post(admin_client, [create("Orgzn", off, name="Old clock")])
-    assert code_of(r) == [("id", "id-clock")]
+    assert code_of(r) == [("id", "id-clock", "This computer's clock is off by more than a day.")]
     org = new("Orgzn")
     assert post(admin_client, [create("Orgzn", org, name="First")]).is_success
     r = post(admin_client, [create("Orgzn", org, name="Again")])
-    assert r.status_code == 409 and code_of(r) == [("id", "id-taken")]
+    assert r.status_code == 409
+    assert code_of(r) == [("id", "id-taken", "This id is already taken.")]
+
+
+def _model_words(model, values) -> dict[str, str]:
+    """Each refusal's words as the request model itself words them, by its field's path."""
+    with pytest.raises(ValidationError) as e:
+        model.model_validate(values)
+    return {".".join(str(x) for x in err["loc"]): err["msg"] for err in e.value.errors()}
+
+
+def test_a_field_not_accepted_is_refused_at_its_path_in_the_models_words(admin_client):
+    """R3.7: a value the request model refuses is refused at its field, a list's item at the
+    item (`causes.1`), coded by the refusal's kind and in the model's own words."""
+    org = new("Orgzn")
+    values = {"name": 5, "causes": ["a", 7]}
+    words = _model_words(OrgIn, values)
+    r = post(admin_client, [create("Orgzn", org, **values)])
+    assert r.status_code == 422, r.text
+    got = [(e["id"], e["field"], e["code"], e["message"]) for e in r.json()["errors"]]
+    assert got == [
+        (org, "name", "invalid-string-type", words["name"]),
+        (org, "causes.1", "invalid-string-type", words["causes.1"]),
+    ]
+
+
+def test_a_models_refusals_are_each_named_by_their_record():
+    """S13.8.11.4: every refusal of a save is named by the record it is about."""
+    with pytest.raises(Problem) as e:
+        save._fields(ORG, {"name": None}, "Orgzn_rec")
+    assert [(x.field, x.code, x.id) for x in e.value.errors] == [
+        ("name", "invalid-string-type", "Orgzn_rec")
+    ]
 
 
 def test_a_reference_is_checked_for_its_table_and_at_the_commit(admin_client, server):
