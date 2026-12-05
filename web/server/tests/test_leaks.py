@@ -2,12 +2,13 @@
 household with partial access, is read for ids, and each id of a table with an access view must be
 in that user's view."""
 
+import dataclasses
 import re
 from contextlib import contextmanager
 
 import pytest
 from conftest import sign_in
-from sqlalchemy import Text, select, text
+from sqlalchemy import MetaData, Table, Text, select, text
 from test_access import household  # noqa: F401
 
 from moolakata import activity, contract
@@ -242,15 +243,16 @@ def test_a_per_user_record_is_its_users_to_change_and_delete_alone(household):  
 def test_a_per_user_view_declared_configurable_gives_its_user_configurable(household):  # noqa: F811
     """schema.md §7.1 (per-user): one declared configurable gives its user `configurable`, one
     not, not. No table declares it so today: Connection's owner part is written by hand
-    (`_per_user_body`), so both are read here, on Tag's rows."""
+    (`_per_user_body`), so both are read here, on Tag's rows declared each way."""
     srv, _ = household
     tag = metadata.tables["Tag"]
-    key = access_views.seen(tag).key
     with srv.db.read(unscoped="test") as s:
         for configurable, want in ((True, 1), (False, 0)):
+            how = dataclasses.replace(access_views.seen(tag), configurable=configurable)
+            declared = Table(tag.name, MetaData(), info={**tag.info, "seen": how})
             for sql in (
-                access_views._per_user(tag, key, configurable),
-                access_views._per_user_body(tag.name, key, configurable),
+                access_views.select_sql(declared),
+                access_views._per_user_body(tag.name, how.key, configurable),
             ):
                 got = {int(r[0]) for r in s.execute(text(f"SELECT configurable FROM ({sql})"))}
                 assert got == {want}, (configurable, sql)
