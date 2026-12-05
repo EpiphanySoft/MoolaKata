@@ -325,3 +325,65 @@ Doubts for the coordinator:
 3. The time zone test sets the process's `TZ` to UTC for its run (restored after, as
    `test_price_sources.py`'s `chicago`): a change reading the day in the host's zone rather
    than the user's shows only when the two differ.
+
+## Batch 8
+
+Files: `web/server/tests/test_server_wiring.py` (four tests), which is batch 7's
+`test_app_wiring.py` renamed: `mutation.toml`'s `slow` leaves out every `test_app*` file (the
+browser's), so no mutation run ran it (the first proof showed it). No stand-ins: real users, gift
+plans, gifts, sign-up requests, sessions and Settings through the `server`, `admin_client` and
+sign-in fixtures (the sign-up requests by `test_auth_edges._waiting`), the clock fixed as the
+gift tests fix it.
+
+Counts (31): killed 20, standing 0, queued 11, bug 0, still left 0.
+
+Queued:
+- `moolakata.app.xǁServerǁimport_cap__mutmut_2`, `xǁServerǁupload_cap__mutmut_2`,
+  `xǁServerǁnetwork_ranges__mutmut_2`, `xǁServerǁsession_max_age__mutmut_7`
+  (`db.read(unscoped=None)`): equivalent: unread text: their one read, `settings.get` (or
+  `settings.span` through it), marks its own statement unscoped, so a session naming no
+  reason reads the same.
+- `moolakata.app.xǁServerǁsession_user__mutmut_2` (`db.read(unscoped=None)`): equivalent:
+  unread text: `sessions.find` reads Session, which has no access view, and the idle span by
+  `settings.span`; a session naming neither user nor reason reads both alike (tried: survives
+  the test of `session_user`).
+- `moolakata.app.xǁServerǁimport_cap__mutmut_15`, `_16`, `_17`, `xǁServerǁupload_cap__mutmut_27`,
+  `_28`, `_29` (`+ 2` for `+ 1`, `1025` for `1024`): mark: the room above a file of the limit
+  left for the form around it is a tuning value no requirement names (notes, item 14); each
+  only makes the cap larger. The test pins that a file of the limit fits (killing `upload_cap_26`,
+  `mb - 1`), not how much room the form gets.
+
+Tests: `test_the_navigation_counts_unbought_occasions_in_lead_and_sign_ups_for_admins` (S12.1,
+S7.7.3, S10.1.4.2: Jane's occasions at 9, 12 and 14 days with an idea and a plan, a plan only,
+or nothing count; one with a bought gift, one given and one at 15 days don't: `gifts: 3`; the
+admin's own plan counts for the admin alone; two sign-ups waiting are the admin's
+`users and groups: 2` and never Jane's),
+`test_a_request_may_carry_a_file_of_the_largest_size_settings_allow` (S13.7.6, S16.8, S16.10:
+the larger of the import and receipt limits, either way round),
+`test_an_uploads_session_is_its_users_while_it_lasts` (a live session's user; none for a
+token that isn't one, nor once idle),
+`test_the_apps_allowed_ranges_keep_every_other_address_from_ui_and_mcp` (S16.14: `/ui` and
+`/mcp` 404 to an address outside, `/healthz` answers).
+
+Each change was first tried on a scratch copy of the module tree (item 1): the 20 killed, the
+11 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:47429841301` (success) ran without the tests (the file was
+still `test_app_wiring.py`, left out as slow): 21 survived, 6 no tests, and 4 stopped on
+memory (`network_ranges_2`, `_5`, `_6`, `session_max_age_7`: every request reaches them).
+After the rename, `EpiphanySoft/MoolaKata:47451633820` (success), on the 18 kills it could
+run (`badges` 17, `upload_cap_26`): killed 18. The 11 queued showed surviving in the first.
+`network_ranges_5` and `_6` count killed (local), from the scratch-copy trial (notes, item 23).
+
+Proof pending: memory (killed on a scratch copy, not yet in CI):
+`moolakata.app.xǁServerǁnetwork_ranges__mutmut_5`, `_6`.
+
+Doubts for the coordinator:
+1. Batch 7's 12 `app.Server.__post_init__` changes (proof pending: memory) are killed by
+   tests that were in `test_app_wiring.py`, which no mutation run ran (`slow` matches
+   `^test_app`); they are in `test_server_wiring.py` now, so the low-worker proof can reach
+   them. Any other lane's new `test_app_*.py` file would be skipped the same way.
+2. The six `mark:` items: the room left for the form around a file of the limit (+1 MB) is
+   read as a tuning value (item 14); if the owner reads it as part of S13.7.6's limit, a test
+   of a body one byte past the cap (413) would kill all six.
+3. The badges test borrows `test_auth_edges._waiting` (lane-neutral: imported, not changed).
