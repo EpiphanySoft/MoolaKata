@@ -166,3 +166,16 @@ Proof: `pguerrant/MoolaKata:47468997659`, success: killed 64, survived 1 (the 1 
 Doubts:
 1. 84 (the pairing's own `deleted == false()`) repeats the access view's filter, which leaves deleted rows out of every scoped read: the brief's "standing: filter" kind. I killed it as a second guard (note 22) with a direct call in an unscoped session; if the access view's filter is the rule you want counted, 84 is `standing: filter` instead and `test_a_pairing_unpaired_counts_for_nothing_read_unscoped` goes.
 2. A split's parts came back in an order not the one sent (ids made in one millisecond): the new split test keys the parts by their mark rather than by position. No rule broken (the earlier tests read parts by position only where their marks differ the same way), but worth knowing for anyone reading `bill["splits"][0]`.
+
+## Batch 11
+
+Files: `web/server/tests/test_reimbursements.py` (two tests added, and the message pinned in `test_a_pairing_names_live_spending_its_own_part_and_a_live_deposit`). Real users, an account shared for writing or reading, transactions and a pairing made through the API; the pairing and the activity entries read in an unscoped session. Nothing stubbed. `ui/reimbursements.py` and `ui/save.py` are the same at 849031dd and MojoKata main (note 25): nothing stale.
+
+Counts: killed 18, standing 0, queued 1, bug 0, still left 0 (19).
+
+- killed: unpairing a pairing already gone is refused 404 "not-found", "No such pairing." (`_pair_editable` 10, 17-19); a reader of the spending's account may not unpair, refused "share-read-only", "You can read this account but not change it.", and the pairing stays (23, 27: through the API, not a second guard: nothing else refuses it); an unpairing names its saver (who-columns, note 13a: `_unpair` 10) and is recorded as one "reimbursement.unpaired" entry by its saver, about the spending's account, owned by that account's owner (John unpairs Jane's: 13-16, 20-26).
+- xǁAskedǁ__init____mutmut_1: equivalent: unread text: the exception's own message (`str(Asked)`) is never read: every op and every verify runs inside `_Outcome.attempt`, which catches `Asked` and reads its `.message` attribute (note 4).
+
+Proof: `pguerrant/MoolaKata:47472897620`, success: killed 18, survived 1 (the 1 queued).
+
+Doubts: none.
