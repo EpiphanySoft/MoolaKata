@@ -151,3 +151,18 @@ Counts: killed 4, standing 0, queued 0, bug 0, still left 0 (4).
 Proof: `pguerrant/MoolaKata:47461382026`, success: killed 4.
 
 Doubts: none.
+
+## Batch 10
+
+Files: `web/server/tests/test_reimbursements.py` (seven tests added). Real users, accounts, transactions (a split one, a $0.00 one, a card payment matched as a transfer in), shares and pairings made through the API; the pairing and its activity entry read in an unscoped session. `_pair` is also called directly (note 2) twice: in a reader's own session, and in an unscoped session (each a second guard, note 22). Nothing stubbed.
+
+Counts: killed 64, standing 0, queued 1, bug 0, still left 0 (65).
+
+- killed: each refusal at its field with its code and words: spending not marked ("spendingId", "not-reimbursable"), a payback that is money out, $0.00 or a transfer in ("paybackId", "not-a-deposit"), an amount of 0.00 or -1.00 ("amount", "amount-invalid"), a part of no transaction ("splitId", "not-found"), a spending or deposit id of no transaction at all (404 "not-found") (8, 18, 19, 42, 61, 63, 67-69, 72-74, 96, 106, 107, 122, 124, 126, 128, 132-134, 137-139, 151, 152, 158, 159, 165-169); what spending awaits is its mark less its own live pairings, other spending's not counted, an unpaired one given back, each part of a split on its own, and a deposit's left is its amount less all its pairings, each bound met exactly (81-83, 85-88, 141, 142, 155); 1.00 paid from a deposit of 1.00 is kept (125, 153); a pairing names its maker (who-columns, note 13a: 176, 182) and is recorded as "reimbursement.paired" by its maker, about the spending's account, owned by that account's owner (John pairs Jane's spending: 186-189, 193-199); `_pair` asks to change each side's account itself, a reader refused "share-read-only" called directly (a second guard behind the save's create rule, note 22: 28, 32, 115, 119); an unpaired pairing counts for nothing where nothing scopes the read, called directly unscoped (the access view leaves deleted rows out of a scoped read: a second guard, note 22: 84).
+- x__pair__mutmut_79: equivalent: the sum's start `reimbursements.ZERO` dropped starts it at int 0; `paid` is read only in `mark - paid`, a Decimal either way, so no comparison differs.
+
+Proof: `pguerrant/MoolaKata:47468997659`, success: killed 64, survived 1 (the 1 queued).
+
+Doubts:
+1. 84 (the pairing's own `deleted == false()`) repeats the access view's filter, which leaves deleted rows out of every scoped read: the brief's "standing: filter" kind. I killed it as a second guard (note 22) with a direct call in an unscoped session; if the access view's filter is the rule you want counted, 84 is `standing: filter` instead and `test_a_pairing_unpaired_counts_for_nothing_read_unscoped` goes.
+2. A split's parts came back in an order not the one sent (ids made in one millisecond): the new split test keys the parts by their mark rather than by position. No rule broken (the earlier tests read parts by position only where their marks differ the same way), but worth knowing for anyone reading `bill["splits"][0]`.
