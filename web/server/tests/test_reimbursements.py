@@ -104,6 +104,15 @@ def test_a_split_part_paid_back_and_the_rest_counted_again(server, frozen):
         c, "Rmbrs", spendingId=bill["id"], splitId=half["id"], paybackId=venmo["id"], amount="50.00"
     )
     assert r.status_code == 200, r.text
+    # The pairing as saved names the part it pays back, beside its spending and deposit.
+    assert r.json() == {
+        "id": r.json()["id"],
+        "spendingId": bill["id"],
+        "splitId": half["id"],
+        "paybackId": venmo["id"],
+        "amount": "50.00",
+        "version": 1,
+    }
     (item,) = awaiting(c, b)
     assert item["awaited"] == "37.50" and item["splitId"] == half["id"]
     # Sam won't pay the rest: lowered to what was paid back, the rest counts again.

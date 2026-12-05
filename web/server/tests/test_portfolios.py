@@ -102,6 +102,27 @@ def test_a_portfolio_holds_only_its_own_accounts(server):
         assert (row["accountIds"], row["value"]) == ([account["id"]], value)
 
 
+def test_a_portfolios_figures_read_its_own_accounts_against_its_own_benchmark(server):
+    # S5.1, S5.2: a portfolio's series, returns and holdings are of its own accounts alone,
+    # measured against the benchmark it was given; All my accounts' against VT.
+    make_user(server, "jane")
+    jane = sign_in(server, "jane")
+    one = new_account(jane, name="One", openingBalance="100.00", openingDate="2026-01-01")
+    two = new_account(jane, name="Two", mask="1111", openingBalance="50.00",
+                      openingDate="2026-01-01")  # fmt: skip
+    p = made(make(jane, "Portf", name="Spy", benchmark="SPY", accountIds=[one["id"]]))
+    url = f"/ui/api/portfolios/{p['id']}"
+    series = jane.get(f"{url}/series").json()
+    assert (series["benchmark"], series["end"]) == ("SPY", "100.00")
+    assert [r["id"] for r in jane.get(f"{url}/returns").json()["items"]] == [one["id"], p["id"]]
+    assert jane.get(f"{url}/holdings").json()["total"] == "100.00"
+    everything = jane.get("/ui/api/portfolios/all/series").json()
+    assert (everything["benchmark"], everything["end"]) == ("VT", "150.00")
+    assert two["id"] in [
+        r["id"] for r in jane.get("/ui/api/portfolios/all/returns").json()["items"]
+    ]
+
+
 def test_a_portfolio_deleted_is_gone_and_recorded(server):
     make_user(server, "jane")
     jane = sign_in(server, "jane")
