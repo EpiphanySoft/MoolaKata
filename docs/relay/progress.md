@@ -265,3 +265,20 @@ Proof: `EpiphanySoft/MoolaKata:47447135685`, killed 91 of 91: batch 29's 88 and 
 Doubts:
 1. `parser_2` and `_4` (`prog=None` or left out): every real start is the `moolakata` console script (pyproject's `[project.scripts]`, the image's `CMD`), whose name argparse takes when `prog` is None, so they differ only when started otherwise (`python -m moolakata.main`, which the module's `__main__` block allows, or under pytest). I counted them killed, the program calling itself `moolakata` however started being the rule; if that's judged stricter than the real judge (notes, item 18), they move to `equivalent:`.
 2. The help strings and metavars (most of the 88) are pinned as what the host's operator reads, following lane 8's `keys` help test, merged in #790. If help text is ruled unread, the two help tests go and those become `equivalent:` ("unread text").
+
+## Batch 30
+
+Files: `web/server/tests/test_mcp.py`, `web/server/tests/test_main_commands.py`, and in `web/server/src/moolakata/mcp.py` a `# pragma: no mutate start`/`end` around `tool` with its reason above (the import-time kind; checked with mutmut 3.8's own `PragmaVisitor`: it covers lines 60 to 67, `tool` whole).
+
+Counts (40): killed 25, standing 15, queued 0, bug 0, still left 0.
+
+Killed by: `test_moolakata_with_no_command_runs_the_server` (main_7, 10: `serve` is the default its help names; `runtime.start` stood in for, notes item 6); `test_with_v_the_commands_log_takes_debug_lines` (main_3: S13.7.9, `-v` reaches the log of the command it starts); `test_a_refused_server_says_it_refuses_to_start_and_a_refused_command_that_it_refused` (main_18, 19: no command, `serve` and `dev` print "refusing to start: …", `keys fingerprint` "refused: …", each exit 78, nothing started); `test_an_account_outside_a_chosen_items_token_is_refused_saying_so` (_account_ok_8, 15, 16, 17: S10.9.5, the tool's error text for another account's holdings or transactions); `test_an_item_outside_a_chosen_items_token_is_not_found_as_the_screens_answer_one` (_account_ok_6, 7, 12, 13, 14 and _portfolio_ok_6, 7, 12, 13, 14: a direct test, notes items 2 and 3, that the refusal is 404 `not-found`, as the screens answer an account or portfolio the user doesn't read, which the test reads from the real routes); `test_a_chosen_items_tokens_positions_are_its_accounts_open_and_closed_rows` (_accounts_of_3, 5, 8, 9, 10, 11: a position's row has no `id`, only `accountId`, so without the fallback a chosen-items token's positions, open and closed, came out empty). Each change was tried first on a scratch copy of the module (notes, item 1) against the two touched files: all 40 failed, the unchanged copy passed.
+
+Standing (import-time: `tool` runs only as the module is imported, building `TOOLS`; its result is pinned by `test_the_tools_are_s10_9_5s_with_their_arguments_and_the_whole_households_marked`: the twelve tools of S10.9.5 in order, each under its own name, the six whole-household ones marked and only they, two tools whole as `Tool`s and as `tools/list` answers them; it fails on every one of the 15 in a scratch copy, where the change is in force at import):
+- `moolakata.mcp.x_tool__mutmut_1`, `_2`, `_3`, `_4`, `_5`, `_6`, `_7`, `_8`, `_10`, `_11`, `_12`, `_13`, `_14`, `_15`, `_16` — standing: import-time, marked.
+
+Proof: `EpiphanySoft/MoolaKata:47453207865`, killed 25 of 25 (the 25 above; the 15 standing left out of the names, since the mark means mutmut no longer makes them), about 58 minutes.
+
+Doubts:
+1. _account_ok and _portfolio_ok's status and code (the ten in the direct test): `_call` answers a tool's Problem with its detail alone, so no MCP caller sees the 404 or `not-found` (notes item 3). Killed as the rule that the item isn't found to the token, as on the screens; also `remove:` if judged otherwise: the status and code could be any, or the refusal a plain message.
+2. The proof ran on a names file of the 25 killed (`lanes/l15-b30-proof.names`) rather than `batch-30.names`, the 15 `tool` changes no longer being generated.
