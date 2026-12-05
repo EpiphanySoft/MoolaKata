@@ -882,3 +882,220 @@ def test_an_upload_without_a_session_cookie_is_no_ones_whatever_the_lookup_says(
     mw = middleware.BodyLimit(_reading_app(), upload_limit=lambda: 10_000, session_user=anyone)
     status, code, _, _ = _refusal(*_asgi(mw, headers=(UPLOAD, ("content-length", "10"))))
     assert (status, code, asked) == (401, "not-signed-in", [])
+
+
+def test_a_body_exactly_at_its_limit_is_taken_declared_or_counted():
+    """S13.7.6: a body may be as large as its limit, whether it declares its length or is
+    counted as it arrives; one byte past it is refused for its size."""
+    from moolakata import middleware
+
+    mw = middleware.BodyLimit(_reading_app(), lambda: 10_000, session_user=lambda t: "u1")
+    signed_in = ("cookie", "mk_session=s")
+    for size, expected in ((10_000, 200), (10_001, 413)):
+        parts = [b"x" * 5_000, b"x" * (size - 5_000)]
+        declared = [UPLOAD, signed_in, ("content-length", str(size))]
+        chunked = [UPLOAD, signed_in, ("transfer-encoding", "chunked")]
+        for headers in (declared, chunked):
+            starts, _ = _asgi(mw, headers=headers, body=parts)
+            assert [s["status"] for s in starts] == [expected], (size, headers[-1])
+    assert mw.in_flight == {}
+
+
+def test_a_body_past_64_kb_to_the_api_needs_a_session_and_one_of_64_kb_doesnt():
+    """S13.7.6: any body past 64 KB to the app's API has its session checked on its headers,
+    and so does one whose length isn't a number; one of 64 KB exactly doesn't."""
+    from moolakata import middleware
+
+    mw = middleware.BodyLimit(_reading_app(), lambda: 10_000, session_user=lambda t: None)
+    json = ("content-type", "application/json")
+    starts, _ = _asgi(mw, "/ui/api/x", [json, ("content-length", str(64 * 1024))])
+    assert [s["status"] for s in starts] == [200]
+    for length in (str(64 * 1024 + 1), "12x"):
+        status, code, _, _ = _refusal(*_asgi(mw, "/ui/api/x", [json, ("content-length", length)]))
+        assert (status, code) == (401, "not-signed-in"), length
+
+
+def test_an_upload_holds_its_declared_length_at_once_unless_it_is_counted_as_it_arrives():
+    """S13.7.6: a user's or an address's upload holds the length it declares before the app
+    runs; the connector's and a linked server's key's, and a body of no declared length, hold
+    nothing until their bytes arrive. Either way it holds what it carried once read."""
+    from moolakata import middleware
+
+    held = []
+
+    async def app(scope, receive, send):
+        held.append(dict(mw.in_flight))
+        while (await receive()).get("more_body"):
+            pass
+        held.append(dict(mw.in_flight))
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    mw = middleware.BodyLimit(app, lambda: 10_000, session_user=lambda t: "u1")
+    signed_in = ("cookie", "mk_session=s")
+    sealed = ("content-type", "application/octet-stream")
+    six = [b"x" * 300, b"x" * 300]
+    cases = [
+        ("/ui/api/receipts", [UPLOAD, signed_in, ("content-length", "600")], "user:u1", 600),
+        ("/ui/api/receipts", [UPLOAD, signed_in, ("transfer-encoding", "chunked")], "user:u1", 0),
+        ("/connector/v1/accounts/x/files", [UPLOAD, ("content-length", "600")], "connector", 0),
+        ("/link/v1/receipts", [sealed, ("content-length", "600"), ("mk-link-key", "k1")],
+         "key:k1", 0),
+        ("/link/v1/receipts", [sealed, ("content-length", "600")], "address:10.0.0.5", 600),
+    ]  # fmt: skip
+    for path, headers, who, before in cases:
+        held.clear()
+        starts, _ = _asgi(mw, path, headers, six)
+        assert [s["status"] for s in starts] == [200], who
+        assert held == [{who: before}, {who: 600}], who
+    assert mw.in_flight == {}
+
+
+def test_a_body_longer_than_its_declared_length_holds_what_it_carried():
+    """S13.7.6: an upload counts what has arrived: a body that carries more than it declared
+    holds all it carried, no more."""
+    from moolakata import middleware
+
+    held = []
+
+    async def app(scope, receive, send):
+        while (await receive()).get("more_body"):
+            pass
+        held.append(dict(mw.in_flight))
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    mw = middleware.BodyLimit(app, lambda: 10_000, session_user=lambda t: "u1")
+    headers = [UPLOAD, ("cookie", "mk_session=s"), ("content-length", "500")]
+    _asgi(mw, headers=headers, body=[b"x" * 800])
+    assert held == [{"user:u1": 800}]
+    assert mw.in_flight == {}
+
+
+def test_uploads_exactly_at_a_ceiling_are_taken_and_one_byte_past_refused(monkeypatch):
+    """S13.7.6: a user's uploads in flight may reach their 100 MB and every caller's the
+    server's 256 MB (here smaller), declared or counted as they arrive; one byte past is 429
+    for the user's, 503 for everyone's."""
+    from moolakata import middleware
+
+    monkeypatch.setattr(middleware, "IN_FLIGHT", 1000)
+    monkeypatch.setattr(middleware, "IN_FLIGHT_ALL", 1500)
+    mw = middleware.BodyLimit(_reading_app(), lambda: 10_000, session_user=lambda t: "u1")
+    signed_in = ("cookie", "mk_session=s")
+    for others, past in (({"user:u2": 900}, 503), ({"user:u1": 400}, 429)):
+        for size, expected in ((600, 200), (601, past)):
+            parts = [b"x" * 300, b"x" * (size - 300)]
+            declared = [UPLOAD, signed_in, ("content-length", str(size))]
+            chunked = [UPLOAD, signed_in, ("transfer-encoding", "chunked")]
+            for headers in (declared, chunked):
+                mw.in_flight = dict(others)
+                starts, _ = _asgi(mw, headers=headers, body=parts)
+                assert [s["status"] for s in starts] == [expected], (others, size, headers[-1])
+                assert mw.in_flight == others
+
+
+def test_an_upload_past_its_users_share_as_it_arrives_is_told_to_wait():
+    """S13.7.6: a body counted as it arrives that takes its user past their uploads in flight
+    is refused before the app answers, as one declared past them is: 429, its code and words,
+    and when to try again."""
+    from moolakata import middleware
+
+    mw = middleware.BodyLimit(_reading_app(), lambda: 10_000, session_user=lambda t: "u1")
+    mw.in_flight = {"user:u1": middleware.IN_FLIGHT - 500}
+    headers = [UPLOAD, ("cookie", "mk_session=s"), ("transfer-encoding", "chunked")]
+    status, code, detail, sent = _refusal(*_asgi(mw, headers=headers, body=[b"x" * 501]))
+    assert (status, code) == (429, "uploads-in-flight")
+    assert detail == "More than 100 MB of uploads are arriving at once. Wait for them to finish."
+    assert {k.lower(): v for k, v in sent.items()}[b"retry-after"] == b"10"
+    assert mw.in_flight == {"user:u1": middleware.IN_FLIGHT - 500}
+
+
+def test_an_upload_within_its_declared_length_is_never_refused_for_what_arrives_after_it(
+    monkeypatch,
+):
+    """S13.7.6: what an upload declares is held for it before the app runs; while it reads no
+    more than that, others' uploads arriving meanwhile never refuse it."""
+    from moolakata import middleware
+
+    monkeypatch.setattr(middleware, "IN_FLIGHT", 1000)
+    monkeypatch.setattr(middleware, "IN_FLIGHT_ALL", 1500)
+
+    async def app(scope, receive, send):
+        mw.in_flight["user:u2"] = 1000  # another user's upload, counted as it arrives
+        while (await receive()).get("more_body"):
+            pass
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    mw = middleware.BodyLimit(app, lambda: 10_000, session_user=lambda t: "u1")
+    headers = [UPLOAD, ("cookie", "mk_session=s"), ("content-length", "600")]
+    starts, _ = _asgi(mw, headers=headers, body=[b"x" * 300, b"x" * 300])
+    assert [s["status"] for s in starts] == [200]
+    assert mw.in_flight == {"user:u2": 1000}
+
+
+def test_two_uploads_of_one_user_at_once_each_let_go_only_what_it_held():
+    """S13.7.6: one user's uploads in flight are counted together, and each that ends lets go
+    of what it held alone, whichever ends first: the other's share stays held until it ends,
+    and nothing is left once both have."""
+    import asyncio
+
+    from moolakata import middleware
+
+    def scope(headers):
+        encoded = [(k.encode(), v.encode()) for k, v in headers]
+        return {"type": "http", "method": "POST", "path": "/ui/api/receipts",
+                "client": ("10.0.0.5", 1), "headers": encoded}  # fmt: skip
+
+    def body(parts):
+        parts = list(parts)
+
+        async def receive():
+            part = parts.pop(0) if parts else b""
+            return {"type": "http.request", "body": part, "more_body": bool(parts)}
+
+        return receive
+
+    statuses = []
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            statuses.append(message["status"])
+
+    signed_in = ("cookie", "mk_session=s")
+    chunked = [UPLOAD, signed_in, ("transfer-encoding", "chunked")]
+    held = []
+
+    def outer_app(inner_headers, inner_body):
+        inner = []
+
+        async def app(scope_, receive, send_):
+            if not inner:
+                # The other upload runs whole while this one is in flight, its body unread.
+                inner.append(True)
+                await mw(scope(inner_headers), body(inner_body), send)
+                held.append(dict(mw.in_flight))
+            while (await receive()).get("more_body"):
+                pass
+            await send_({"type": "http.response.start", "status": 200, "headers": []})
+            await send_({"type": "http.response.body", "body": b""})
+
+        return app
+
+    cases = [
+        # Neither held anything before its bytes arrived: the first to end lets go of all.
+        (chunked, [b"x" * 300], chunked, [b"x" * 300], {}),
+        (chunked, [b""], chunked, [b"x" * 300], {}),
+        # The outer one's declared byte stays held after the inner one ends.
+        ([UPLOAD, signed_in, ("content-length", "1")], [b"x"],
+         [UPLOAD, signed_in, ("content-length", "600")], [b"x" * 600], {"user:u1": 1}),
+    ]  # fmt: skip
+    for outer, outer_body, inner, inner_body, between in cases:
+        mw = middleware.BodyLimit(
+            outer_app(inner, inner_body), lambda: 10_000, session_user=lambda t: "u1"
+        )
+        statuses.clear()
+        held.clear()
+        asyncio.run(mw(scope(outer), body(outer_body), send))
+        assert statuses == [200, 200] and held == [between], (outer_body, inner_body)
+        assert mw.in_flight == {}, (outer_body, inner_body)
