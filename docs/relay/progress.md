@@ -640,3 +640,82 @@ Doubts for the coordinator:
 5. `x_upgrade__mutmut_18`: the test appends a step to `copydb.REVISIONS` (monkeypatched) to
    stand in for a later release's revision; the module's own list, not a boundary, but the only
    way to state that a copy runs only the revisions after its last.
+
+## Batch 15
+
+Checked first (notes 25): `gate.py` is the same at 849031dd and MojoKata main 242f5840, so
+nothing is stale.
+
+Files: `web/server/tests/test_gate.py` (`gate.py`'s file). Changed:
+`test_an_address_past_its_limit_is_refused_unsigned_and_a_key_past_its_own_signed` (each
+`limit` carries `Retry-After`, on windows with a clock that stands),
+`test_a_body_past_a_routes_cap_is_refused_by_its_length_or_as_it_is_read` (refused on its
+length before a byte is read; the streamed case now goes through `httpx.ASGITransport` so its
+two pieces reach the gate as two messages: the test client joins a streamed body into one, so
+the old test never had pieces counted together),
+`test_a_length_that_isnt_a_number_is_read_as_none_and_the_body_held_to_its_hash` (also on the
+join, a capped route). New: `test_a_body_of_exactly_a_routes_cap_is_taken_by_its_length_or_as_it_is_read`,
+`test_a_call_that_fails_its_checks_or_is_a_strangers_counts_against_its_address` (one call from
+no address, through `ASGITransport(client=None)`),
+`test_a_connectors_calls_record_the_protocol_they_spoke`,
+`test_a_delivery_not_sent_as_sealed_bytes_is_read_as_a_change_never_kept_as_a_file`,
+`test_a_receipts_sealed_bytes_are_held_in_its_file_and_none_in_the_calls_body` (calls
+`gate.admit` on a hand-made Starlette `Request` with the real link and finder, notes 2).
+Nothing stubbed.
+
+Counts: killed 18, standing 0, queued 20, bug 0, still left 0 (38).
+
+Queued:
+
+- `xǁGateǁadmit__mutmut_29`: equivalent: a missing `Body-SHA256` read as `"XXXX"` in place of
+  `""` fails the 64-character check the same way, the same `unsigned` refusal (the refusal's
+  signature reads the header itself, in `asked`).
+- `xǁGateǁadmit__mutmut_34`: equivalent: `strip("XX0123456789abcdef")` differs only for a digest
+  holding the placeholder's letter `X` (notes 13b). Doubt 1.
+- `xǁGateǁadmit__mutmut_37`, `_42`, `_43`, `_44`, `_45`, `xǁGateǁadmit__mutmut_181`, `_186`,
+  `_187`, `_188`: equivalent: unread text: the `unsigned` and `bad-signature` refusals' messages
+  (or `null` in their place) are for the caller's log (link-protocol.md §7); this server's
+  client words a refusal by its code and logs the message only (`str(out.get("message"))`), and
+  the connector acts by code (connector-protocol.md §7) (notes 4; as batch 14's `_protocol`).
+- `xǁGateǁadmit__mutmut_55`, `xǁGateǁadmit__mutmut_68`: equivalent: the body passed to
+  `verify_request` (`None`, `b"XXXX"` for `b""`) is never read: it signs `digest or
+  body_hash(body)`, and `digest` here is always the call's 64-character hex (as batch 14's
+  `signed_headers__mutmut_4`, `_15`).
+- `xǁGateǁadmit__mutmut_102`, `xǁGateǁadmit__mutmut_147`: equivalent: `"CONTENT-LENGTH"`,
+  `"CONTENT-TYPE"`: Starlette's `Headers.get` lower-cases the name it is asked for (RFC 9110
+  §5.1), so the same header is read.
+- `xǁGateǁadmit__mutmut_103`, `xǁGateǁadmit__mutmut_105`: equivalent: a missing or
+  non-number length read as 1 in place of 0 differs only against a cap under 1 byte; the caps
+  are 16 KB (join), 64 KB (pair) or none.
+- `xǁGateǁadmit__mutmut_148`: equivalent: a missing `Content-Type` read as `"XXXX"` doesn't start
+  `application/octet-stream` either, the same as `""` (notes 13b).
+- `xǁGateǁadmit__mutmut_178`, `xǁGateǁadmit__mutmut_179`: remove: the `missing_ok=True` on the
+  unlink of a receipt whose bytes don't match their hash is never needed: `_to_file` has just
+  written and closed that file under a random name nothing else knows, and nothing sweeps
+  `links-in/`, so it is always there; `unlink()` alone does the same.
+
+Proof: `EpiphanySoft/MoolaKata:47463319511`: killed 18, survived 20 (the 20 queued above).
+
+Tried first against all 38 in a scratch copy (notes 1): the same outcome.
+
+Doubts for the coordinator:
+
+1. `xǁGateǁadmit__mutmut_34`: a test with a 64-character digest holding an `X` (63 hex digits
+   and one `X`) kills it: refused `unsigned` today, `bad-signature` after the change, counted
+   against the link rather than the address. Queued under notes 13b (data holding the
+   placeholder's text); if 13b is only for data *equal to* the placeholder, it is a one-line
+   test.
+2. `xǁGateǁadmit__mutmut_129` is killed by the `Connector` row's `protocol` (1 after pairing
+   and after a report): nothing reads that column (no route, UI or task; Settings › Connector
+   shows the version, not the protocol). A `remove:` of the column and of `call.protocol`'s
+   passing to `connector/manage.py`, or showing it, is the owner's.
+3. `xǁGateǁadmit__mutmut_128`, `_138` (a receipt call's body `None` or `b"XXXX"`) are killed by
+   a direct test of `admit` (notes 3): `deliver`, the one `files=True` route, never reads the
+   body of a call whose bytes went to a file. The test pins the gate's step 4 (the bytes in the
+   file, none in memory); nothing to remove, as `Call` needs a body.
+4. The old streamed test of the join's cap went through the test client, which joins a
+   streamed body into one ASGI message (starlette `testclient`, `request.read()`), so it never
+   showed pieces counted together (`xǁGateǁadmit__mutmut_160` survived). `test_gate.py`'s
+   `test_a_body_that_takes_longer_than_the_clocks_allow_is_taken` streams the same way; it still
+   holds (the clock moves while `request.read()` consumes the generator, after the headers are
+   checked), so I left it.
