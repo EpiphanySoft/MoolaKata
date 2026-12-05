@@ -28,6 +28,7 @@ def test_changes_need_the_apps_own_origin(bare_client):
         r = bare_client.post("/ui/api/anything", json={}, headers=headers)
         assert r.status_code == 403, headers
         assert r.json()["code"] == "origin-refused"
+        assert r.json()["detail"] == "This request did not come from MoolaKata's own page."
     r = bare_client.post("/ui/api/anything", json={}, headers={"Origin": "http://mk.test"})
     assert r.status_code == 404
 
@@ -768,3 +769,95 @@ def test_a_201_answered_in_parts_names_its_location_once_whole():
     asyncio.run(Created(app)(scope, None, send))
     assert out[0]["headers"] == [(b"location", b"/ui/api/persons/Prsn_1")]
     assert out[1] == {"type": "http.response.body", "body": b'{"id": "Prsn_1"}'}
+
+
+def test_a_response_started_without_headers_still_carries_the_security_headers():
+    """S13.7.7 on every response: an ASGI response start may leave out its headers (the ASGI
+    spec's default is none), and it gets the same headers as one that lists them."""
+    import asyncio
+
+    from moolakata.middleware import APP_CSP, COMMON_HEADERS, SecurityHeaders
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200})
+        await send({"type": "http.response.body", "body": b""})
+
+    out = []
+
+    async def send(message):
+        out.append(message)
+
+    asyncio.run(SecurityHeaders(app, tls=False)({"type": "http"}, None, send))
+    headers = {k.lower(): v for k, v in out[0]["headers"]}
+    assert headers == {b"content-security-policy": APP_CSP.encode(), **dict(COMMON_HEADERS)}
+
+
+def test_a_websocket_from_outside_the_ranges_never_reaches_the_app():
+    """S16.14 holds for every connection to a path it guards, a websocket's as an HTTP
+    request's: from outside the ranges it never reaches the app; from inside it does."""
+    import asyncio
+
+    from moolakata.middleware import AddressRanges
+
+    reached = []
+
+    async def app(scope, receive, send):
+        reached.append(scope["client"][0])
+
+    async def send(message):
+        pass
+
+    mw = AddressRanges(app, lambda: {"app": ["10.0.0.0/8"]})
+    for addr in ("192.0.2.1", "10.0.0.5"):
+        scope = {"type": "websocket", "path": "/ui/api/events", "client": (addr, 1)}
+        asyncio.run(mw(scope, None, send))
+    assert reached == ["10.0.0.5"]
+
+
+def test_a_change_whose_scope_names_no_scheme_is_checked_against_http():
+    """S13.7.4: the app's own origin is the request's scheme and Host, and an ASGI scope that
+    leaves out its scheme is http (the ASGI spec's default)."""
+    import asyncio
+
+    from moolakata.middleware import OriginCheck
+
+    reached = []
+
+    async def app(scope, receive, send):
+        reached.append(True)
+
+    async def send(message):
+        pass
+
+    for origin in ("http://mk.test", "https://mk.test"):
+        headers = [(b"host", b"mk.test"), (b"origin", origin.encode())]
+        scope = {"type": "http", "method": "POST", "path": "/ui/api/x", "headers": headers}
+        asyncio.run(OriginCheck(app)(scope, None, send))
+        assert reached == [True], origin
+
+
+def test_a_statement_sent_by_the_connector_is_held_to_the_imports_size_and_others_to_uploads():
+    """S13.7.6, S16.8: a multipart body to /connector is a statement, held to Settings ›
+    Imports' size; one anywhere else is an upload, held to the upload size."""
+    from moolakata.middleware import BodyLimit
+
+    mw = BodyLimit(None, upload_limit=lambda: 10_000, import_limit=lambda: 30_000)
+    multipart = "multipart/form-data; boundary=x"
+    assert mw.limit_for("/connector/v1/accounts/x/files", multipart) == (30_000, True)
+    assert mw.limit_for("/ui/api/receipts", multipart) == (10_000, True)
+
+
+def test_an_upload_without_a_session_cookie_is_no_ones_whatever_the_lookup_says():
+    """S13.7.6: an upload to /ui/api counts against its signed-in user, and one carrying no
+    session cookie has none: it is refused on its headers, the session lookup never asked."""
+    from moolakata import middleware
+
+    asked = []
+
+    def anyone(token):
+        asked.append(token)
+        return "u1"
+
+    mw = middleware.BodyLimit(_reading_app(), upload_limit=lambda: 10_000, session_user=anyone)
+    status, code, _, _ = _refusal(*_asgi(mw, headers=(UPLOAD, ("content-length", "10"))))
+    assert (status, code, asked) == (401, "not-signed-in", [])
