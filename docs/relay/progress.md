@@ -459,3 +459,62 @@ Proof pending: memory: batch 1's ten, batch 5's three, and batch 9's two: `x__ac
 Doubts for the coordinator:
 1. `undone` writes inside the module's shared `household` and rolls back (an exception of its own through `db.tx`), so the world the other tests read never changes; a function-scoped world would cost a seed per test.
 2. `x__user__mutmut_63`/`64` are the seventh and eighth changes that change `ordered`'s order without SQLite caring (batch 11 weighs `ordered` itself).
+
+## Batch 10
+
+Files: `web/server/tests/test_leaks.py` (one new test, `test_a_connection_is_its_owners_to_configure_and_its_state_the_admins_to_read`, on the household's three connections; batch 1's `test_a_per_user_view_declared_configurable_gives_its_user_configurable` now also reads `_per_user_body` on Tag's rows, declared each way; no stubs).
+
+Counts (38): killed 3 (killed (local), proof pending: memory), standing 0, queued 35, bug 0, still left 0.
+
+Killed (3): `x__per_user_body__mutmut_2` (`and False`: a Connection's owner loses `configurable`, its credentials; schema.md §7.1 names it), by the Connection test (each connection: its owner (1,1,0,1,1), every other admin (0,0,0,0,0)) and the declared-configurable test; `x__per_user_body__mutmut_3` (`or True`) and `x__per_user_body__mutmut_5` (`"XX0XX"`, no such column) by the declared-configurable test's undeclared case.
+
+Also queued beside a kill (notes 3), not counted again:
+- `x__per_user_body__mutmut_3/5`: shape: `_per_user_body`'s one caller (`_connection`) always passes True, and it repeats `_per_user` (but for `_src`); Connection's owner part could be `_per_user` with the configurable its declaration gives (`Seen.configurable`'s comment already names Connection).
+
+Queued (35):
+- `x__group__mutmut_17`: equivalent: SQL reads names in any case (`G.ID`; its AS "targetId" stays).
+- `x__group__mutmut_19`: equivalent: SQL reads names in any case (`u."userid"`; its AS "userId" stays).
+- `x__group__mutmut_27`: equivalent: SQL reads its words and names in any case (the readers' FROM and join); `ordered` loses GroupAccess's only AccessUser edge, order unchanged (checked).
+- `x__group__mutmut_28`: equivalent: SQL reads names in any case (the same, uppercased; same edge, order unchanged).
+- `x__group__mutmut_30`: equivalent: SQL reads its words and names in any case (the readers' WHERE).
+- `x__group__mutmut_31`: equivalent: SQL reads names in any case (the same, uppercased).
+- `x__group__mutmut_50`: equivalent: SQL reads names in any case (the admins part's `m."userid"`; a UNION part names no column).
+- `x__group__mutmut_58`: equivalent: SQL reads its words and names in any case (the admins part's FROM and AccessAdmin join); `ordered` loses GroupAccess's only AccessAdmin edge and the order does change (GroupAccess 5th; 26th unmutated, checked), but SQLite makes a view before what it reads exists: every view made in the changed order, and with GroupAccess first of all, both succeed and the view reads (notes 18).
+- `x__group__mutmut_59`: equivalent: as `x__group__mutmut_58` (uppercased; same order change, same check).
+- `x__group__mutmut_61`: equivalent: SQL reads its words and names in any case (the admins part's WHERE).
+- `x__group__mutmut_62`: equivalent: SQL reads names in any case (the same, uppercased).
+- `x__share__mutmut_7`: equivalent: SQL reads names in any case (`_src(table, "S")`: `AS S` and `NOT S."effectiveDeleted"` beside the select's `s.`, the same alias; eight share views compared).
+- `x__share__mutmut_24`: equivalent: SQL reads names in any case (`S.ID`; its AS stays).
+- `x__share__mutmut_26`: equivalent: SQL reads names in any case (`a."userid"`; its AS stays).
+- `x__share__mutmut_27`: equivalent: SQL reads names in any case (`A."USERID"`; its AS stays).
+- `x__share__mutmut_33`: equivalent: SQL reads names in any case (`A.MINE`; its AS stays).
+- `x__share__mutmut_53`: equivalent: SQL reads names in any case (the direct part's `u."userid"`).
+- `x__share__mutmut_78`: equivalent: SQL reads names in any case (the grouped part's `m."userid"`).
+- `x__share__mutmut_79`: equivalent: SQL reads names in any case (`M."USERID"`).
+- `x__admins_and_readers__mutmut_28`: equivalent: SQL reads its words and names in any case (the readers' WHERE).
+- `x__admins_and_readers__mutmut_29`: equivalent: SQL reads names in any case (the same, uppercased).
+- `x__admins_and_readers__mutmut_46`: equivalent: SQL reads names in any case (the admins part's `T.ID`; a UNION part names no column).
+- `x__admins_and_readers__mutmut_48`: equivalent: SQL reads names in any case (`m."userid"`).
+- `x__admins_and_readers__mutmut_49`: equivalent: SQL reads names in any case (`M."USERID"`).
+- `x__admins_and_readers__mutmut_57`: equivalent: SQL reads its words and names in any case (the admins part's WHERE).
+- `x__connector__mutmut_3`: equivalent: SQL reads names in any case (`_admins_and_readers("connector")` names `"connectorEffective"`, the same view; the view's own name comes from the table).
+- `x__connector__mutmut_4`: equivalent: as above (`"CONNECTOREffective"`).
+- `x__connection__mutmut_12`: equivalent: SQL reads names in any case (`_per_user_body`'s key `"ownerid"`: `t."ownerid"`, its AS "userId" stays).
+- `x__connection__mutmut_34`: equivalent: SQL reads names in any case (the admins part's `M."USERID"`).
+- `x__connection__mutmut_41`: equivalent: SQL reads its words and names in any case (`from "connectioneffective" as t cross join "accessadmin" as m`); `ordered` loses ConnectionAccess's only AccessAdmin edge and the order does change (ConnectionAccess 8th; 32nd unmutated, checked), but SQLite makes the view regardless (checked as above; notes 18).
+- `x__connection__mutmut_44`: equivalent: SQL reads its words and names in any case (the admins part's WHERE).
+- `x__connection__mutmut_45`: equivalent: SQL reads names in any case (the same, uppercased).
+- `x__per_user_body__mutmut_21`: equivalent: SQL reads names in any case (`T.ID`; its AS stays).
+- `x__per_user_body__mutmut_28`: equivalent: SQL reads its words and names in any case (the WHERE).
+- `x__per_user_body__mutmut_29`: equivalent: SQL reads names in any case (the same, uppercased).
+
+As in batches 1 to 9, the equivalents could take `# pragma: no mutate`; that's a mark, so queued. All six functions run whenever the views are made, so every test reaches them (notes 28).
+
+In-process check (as batch 6's): all 38 make and read, no column name changes; rows equal on the `household` (GroupAccess 17 rows, the eight share views 33, ConnectorAccess and LinkAccess 5 each, ConnectionAccess 7) except `x__per_user_body__mutmut_2`'s ConnectionAccess; 3 and 5 change no view (no caller passes False). Scratch-copy trial (as batch 9's): 2, 3 and 5 killed, the 35 queued survived.
+
+Proof: every function here runs whenever the views are made (notes 28): the three killed are "killed (local)" under proof pending: memory, the 35 queued need no proof (notes 20). No CI run.
+
+Proof pending: memory: batch 1's ten, batch 5's three, batch 9's two, and batch 10's three: `x__per_user_body__mutmut_2`, `x__per_user_body__mutmut_3`, `x__per_user_body__mutmut_5`. Nothing left unrun to carry into batch 11.
+
+Doubts for the coordinator:
+1. `x__group__mutmut_58`/`59` and `x__connection__mutmut_41` are three more changes of `ordered`'s order without SQLite caring (eleven in all); batch 11 weighs `ordered` itself.
