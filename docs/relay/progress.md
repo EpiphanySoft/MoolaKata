@@ -253,3 +253,15 @@ Doubts:
 Ruling (coordinator, after batch 28): the health check's timeout staying below the Dockerfile's `HEALTHCHECK --timeout` is a rule, so the check says why it failed before Docker stops it; the 4 s itself stays a tuning value. Pinned by `test_the_check_gives_up_before_the_images_health_check_stops_it` (in `test_main_health.py`): it reads `--timeout` from `web/install/Dockerfile` and checks every part of the request's effective timeout (httpx's default where none is given) is positive and under it. Tried on a scratch copy (notes, item 1): it fails on cmd_health_16 (`None`), 19 (httpx's default, 5 s) and 21 (5 s), and passes on the code as it is, so all three move from queued `mark:` to killed. They are added to `batch-29.names`, so batch 29's proof covers them. The failure message's words on stderr stay pinned as they are (doubt 1 settled).
 
 Counts after the ruling (21): killed 20, standing 0, queued 1 (cmd_health_7, `equivalent:`), bug 0, still left 0.
+
+## Batch 29
+
+Files: `web/server/tests/test_main_commands.py` (new: the `moolakata` command line, `main.parser()`; named per notes item 15, no file of this lane's fitting). Three tests: each command (`serve`, `dev`, `health`, `openapi`) runs its own function; `moolakata --help` names the program and lists each command and option with what it says; `moolakata dev --help` names what each option takes (its metavar) and says what it does. Help text is compared whitespace-normalized (however argparse wraps it) and with `NO_COLOR` set, as `test_keys_help_says_what_each_command_and_switch_does` (merged in #790) does for `keys`. Some changes are also caught by this lane's earlier tests in `test_main_dev.py` and `test_main_logging.py` (`--stubs`/`--peer` switches, `--port`'s int, `--listen`'s 127.0.0.1 default, `--hostname` repeatable, `-v`).
+
+Counts (88): killed 88, standing 0, queued 0, bug 0, still left 0. Every change was tried first on a scratch copy of the module (notes, item 1) against `test_main_commands.py`, `test_main_dev.py` and `test_main_logging.py`: all 88 failed them, the unchanged copy passed.
+
+Proof: `EpiphanySoft/MoolaKata:47447135685`, killed 91 of 91: batch 29's 88 and batch 28's `cmd_health_16`, `_19`, `_21` (the ruling above, added to `batch-29.names`), about 34 minutes.
+
+Doubts:
+1. `parser_2` and `_4` (`prog=None` or left out): every real start is the `moolakata` console script (pyproject's `[project.scripts]`, the image's `CMD`), whose name argparse takes when `prog` is None, so they differ only when started otherwise (`python -m moolakata.main`, which the module's `__main__` block allows, or under pytest). I counted them killed, the program calling itself `moolakata` however started being the rule; if that's judged stricter than the real judge (notes, item 18), they move to `equivalent:`.
+2. The help strings and metavars (most of the 88) are pinned as what the host's operator reads, following lane 8's `keys` help test, merged in #790. If help text is ruled unread, the two help tests go and those become `equivalent:` ("unread text").
