@@ -349,3 +349,53 @@ In-process check (as batch 6's: each change's module beside the real one, `order
 Proof: nothing of batch 7 is counted killed, so it needs none (notes 20); no CI run. Proof pending: memory unchanged (batch 1's ten, batch 5's three; nothing new). Nothing left unrun to carry into batch 8.
 
 Doubts for the coordinator: none new.
+
+## Batch 8
+
+Files: none (no test added: every change in `_alert`, `_learned`, `_import_mapping`, `_statement_layout`, `_tax_book_filer` and `_child_body` is a case-only change to SQL text or to a table or column name the SQL is built from; no view's column names change).
+
+Counts (33): killed 0, standing 0, queued 33, bug 0, still left 0.
+
+Queued (33):
+- `x__alert__mutmut_20`: equivalent: SQL reads names in any case (`A."USERID"`; its AS "userId" stays).
+- `x__alert__mutmut_47`: equivalent: SQL reads names in any case (the admins part's `m."userid"`; a UNION part names no column).
+- `x__alert__mutmut_48`: equivalent: SQL reads names in any case (`M."USERID"`, as above).
+- `x__alert__mutmut_55`: equivalent: SQL reads its words and names in any case (`from "alert" as a cross join "accessadmin" as m`); `ordered`'s case-sensitive pattern loses AlertAccess's only AccessAdmin edge and the order does change (AlertAccess 4th, before AccessAdmin 14th; 24th unmutated, checked), but SQLite makes a view before what it reads exists: every view made in the changed order, and with AlertAccess first of all, both succeed and the view reads (notes 18).
+- `x__alert__mutmut_58`: equivalent: SQL reads its words and names in any case (the admins part's WHERE).
+- `x__alert__mutmut_59`: equivalent: SQL reads names in any case (`A."USERID" IS NULL`).
+- `x__alert__mutmut_61`: equivalent: SQL reads its words and names in any case (the held-as-owner subquery's FROM and WHERE).
+- `x__alert__mutmut_62`: equivalent: SQL reads names in any case (the same, uppercased).
+- `x__alert__mutmut_64`: equivalent: SQL reads its words and names in any case (the `causeKey` clause; the `':'` literal is unchanged).
+- `x__alert__mutmut_65`: equivalent: SQL reads names in any case (the same, uppercased; `':'` unchanged).
+- `x__alert__mutmut_67`: equivalent: SQL reads its words and names in any case (`openedat is not null and x."resolvedat" is a."resolvedat"`).
+- `x__alert__mutmut_68`: equivalent: SQL reads names in any case (the same, uppercased).
+- `x__learned__mutmut_19`: equivalent: SQL reads names in any case (`m."ownerid"`; its AS "userId" stays).
+- `x__learned__mutmut_20`: equivalent: SQL reads names in any case (`M."OWNERID"`; its AS stays).
+- `x__learned__mutmut_48`: equivalent: SQL reads names in any case (the writers part's `M.ID`; its AS stays).
+- `x__learned__mutmut_50`: equivalent: SQL reads names in any case (`a."userid"`; its AS stays).
+- `x__learned__mutmut_59`: equivalent: SQL reads names in any case (the AccountEffective join, uppercased).
+- `x__learned__mutmut_67`: equivalent: SQL reads its words and names in any case (the writers part's WHERE).
+- `x__learned__mutmut_68`: equivalent: SQL reads names in any case (`M."EFFECTIVEDELETED"`).
+- `x__import_mapping__mutmut_3`: equivalent: SQL reads names in any case (`_learned("importmapping")` names `"importmappingEffective"`, the same view; the view's own name comes from the table, not from this argument).
+- `x__statement_layout__mutmut_3`: equivalent: SQL reads names in any case (`"statementlayoutEffective"`, as above).
+- `x__statement_layout__mutmut_4`: equivalent: SQL reads names in any case (`"STATEMENTLAYOUTEffective"`, as above).
+- `x__tax_book_filer__mutmut_10`: equivalent: SQL reads names in any case (`_child_body("TAXBOOKFILER", …)` names `"TAXBOOKFILEREffective"`, the same view; the parent's `"TaxBookAccess"` is unchanged).
+- `x__tax_book_filer__mutmut_15`: equivalent: SQL reads names in any case (`c."bookid"`).
+- `x__tax_book_filer__mutmut_16`: equivalent: SQL reads names in any case (`c."BOOKID"`).
+- `x__tax_book_filer__mutmut_35`: equivalent: SQL reads names in any case (the invited part's `f."userid"`; a UNION part names no column, and the view is `_collapse`d).
+- `x__tax_book_filer__mutmut_43`: equivalent: SQL reads its words and names in any case (the invited part's FROM).
+- `x__tax_book_filer__mutmut_46`: equivalent: SQL reads its words and names in any case (the invited part's AccessUser join); `ordered` loses TaxBookFilerAccess's only AccessUser edge, order unchanged (checked).
+- `x__tax_book_filer__mutmut_47`: equivalent: SQL reads names in any case (the same join, uppercased; same edge, order unchanged).
+- `x__tax_book_filer__mutmut_49`: equivalent: SQL reads its words and names in any case (the invited part's WHERE).
+- `x__child_body__mutmut_7`: equivalent: SQL reads names in any case (`C.ID`; `_child_body` is TaxBookFiler's alone, `_collapse`d, so no column name changes).
+- `x__child_body__mutmut_10`: equivalent: SQL reads names in any case (`P."USERID"`, as above).
+- `x__child_body__mutmut_14`: equivalent: SQL reads its words and names in any case (the WHERE).
+
+As in batches 1 to 7, the equivalents could take `# pragma: no mutate`; that's a mark, so queued. All six functions run whenever the views are made, so every test reaches them (notes 28).
+
+In-process check (as batch 6's): all 33 make and read, no column name changes, rows equal (AlertAccess 2 rows, TaxBookFilerAccess 14). The `household` world holds no import mapping or statement layout, so for `_learned`'s seven and the three of its callers the row comparison is of empty views; their changes are case-only all the same.
+
+Proof: nothing of batch 8 is counted killed, so it needs none (notes 20); no CI run. Proof pending: memory unchanged (batch 1's ten, batch 5's three; nothing new). Nothing left unrun to carry into batch 9.
+
+Doubts for the coordinator:
+1. `x__alert__mutmut_55` is the sixth change that changes `ordered`'s order without SQLite caring (after `x__person__mutmut_43`, `x__gift__mutmut_85`, `x__donation__mutmut_71`/`72` and batch 6's `x__receipt__mutmut_66`); same doubt about `ordered` itself.
