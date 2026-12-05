@@ -6,12 +6,13 @@ import re
 
 import pytest
 from conftest import sign_in
-from sqlalchemy import text
+from sqlalchemy import Text, select, text
 from test_access import household  # noqa: F401
 
 from moolakata import contract
 from moolakata.dev.seed import PASSWORD
 from moolakata.store import access_views
+from moolakata.store.entities.sharing import SHARE_ENTITIES
 from moolakata.store.tables import metadata
 
 ID = re.compile(r"\b([A-Z][A-Za-z]{0,4})_[0-9a-z]{26}\b")
@@ -175,3 +176,119 @@ def test_raw_sql_outside_the_store_reads_no_table_with_a_view():
                 if table in viewed:
                     found.append(f"{rel}:{node.lineno} {table}")
     assert found == []
+
+
+# ---- What the views hold, beside the sweep ----
+
+
+def test_a_share_shows_to_who_may_share_its_item_and_to_its_grantees_alone(household):  # noqa: F811
+    """schema.md §7.1 (share), S10.4: jane, who may share her account, reads every share of it;
+    john reads only the one that reaches him, through the Household group, never another
+    user's."""
+    srv, n = household
+    shares = SHARE_ENTITIES["account"]
+
+    def grantees(user: str) -> set[tuple[str | None, str | None]]:
+        with srv.db.read(user=n[user]) as s:
+            q = select(shares).where(shares.targetId == n["shared"])
+            return {(r.userId, r.groupId) for r in s.scalars(q)}
+
+    janes = grantees("jane")
+    assert {(n[u], None) for u in ("bart", "jeremy", "ann")} < janes
+    household_group = {g for _, g in janes if g is not None}
+    assert len(household_group) == 1
+    assert grantees("john") == {(None, *household_group)}
+
+
+def test_admin_data_is_read_by_admins_alone(household):  # noqa: F811
+    """schema.md §7.1 (admin): every admin holds it all; no one else reads any of it."""
+    srv, n = household
+    tables = [t for t in metadata.sorted_tables if access_views.seen(t).how == "admin"]
+
+    def counts(**session) -> dict[str, int]:
+        with srv.db.read(**session) as s:
+            return {t.name: len(s.execute(select(t.c.id)).all()) for t in tables}
+
+    every = counts(unscoped="test: every record")
+    assert every["Setting"] > 0
+    assert counts(user=n["admin"]) == every
+    assert counts(user=n["john"]) == dict.fromkeys(every, 0)
+
+
+def test_a_per_user_record_is_its_users_to_change_and_delete_alone(household):  # noqa: F811
+    """schema.md §7.1 (per-user): one row, its user's, writable and deletable, never shareable
+    or configurable, and theirs."""
+    srv, _ = household
+    seen = 0
+    with srv.db.read(unscoped="test") as s:
+        for t in metadata.sorted_tables:
+            how = access_views.seen(t)
+            if how.how != "per-user":
+                continue
+            records = dict(s.execute(text(f'SELECT id, "{how.key}" FROM "{t.name}"')).all())
+            name = access_views.access_name(t.name)
+            cols = ", ".join(access_views.COLUMNS)
+            got = {
+                (r[0], r[1]): tuple(int(x) for x in r[2:])
+                for r in s.execute(text(f'SELECT "targetId", "userId", {cols} FROM "{name}"'))
+            }
+            assert got == {(i, u): (1, 1, 0, 0, 1) for i, u in records.items()}, t.name
+            seen += len(got)
+    assert seen > 0
+
+
+def test_a_per_user_view_declared_configurable_gives_its_user_configurable(household):  # noqa: F811
+    """schema.md §7.1 (per-user): one declared configurable gives its user `configurable`, one
+    not, not. No table declares it so today (Connection's view is written by hand)."""
+    srv, _ = household
+    tag = metadata.tables["Tag"]
+    with srv.db.read(unscoped="test") as s:
+        for configurable, want in ((True, 1), (False, 0)):
+            sql = access_views._per_user(tag, access_views.seen(tag).key, configurable)
+            got = {int(r[0]) for r in s.execute(text(f"SELECT configurable FROM ({sql})"))}
+            assert got == {want}, configurable
+
+
+def test_an_access_selectable_is_keyed_by_record_and_user_with_boolean_permissions(household):  # noqa: F811
+    """The view as Core and the ORM join it: one row per record and user (schema.md §7.2), its
+    keys text and every column a boolean, read back as True or False."""
+    srv, n = household
+    v = access_views.access_table(metadata.tables["Account"])
+    assert [c.name for c in v.primary_key] == ["targetId", "userId"]
+    assert all(isinstance(v.c[k].type, Text) for k in ("targetId", "userId"))
+    with srv.db.read(unscoped="test") as s:
+        row = s.execute(
+            select(*(v.c[p] for p in access_views.COLUMNS)).where(
+                v.c.targetId == n["unshared"], v.c.userId == n["jane"]
+            )
+        ).one()
+    assert [type(x) for x in row] == [bool] * len(access_views.COLUMNS)
+    assert all(row)
+
+
+def test_a_views_row_takes_a_value_for_each_column_no_more_no_fewer():
+    """Every view's SELECT gives its seven columns (schema.md §7.2) in order: a value missing or
+    left over is refused while the view is made, never dropped."""
+    assert access_views._cols("t.id", "u.id", "1", "1", "1", "1", "0") == (
+        't.id AS "targetId", u.id AS "userId", 1 AS "writable", 1 AS "deletable", '
+        '1 AS "shareable", 1 AS "configurable", 0 AS "mine"'
+    )
+    for values in (("t.id",) * 6, ("t.id",) * 8):
+        with pytest.raises(ValueError):
+            access_views._cols(*values)
+
+
+def test_the_base_views_name_their_columns_as_every_rule_reads_them(household):  # noqa: F811
+    """AccessUser, AccessMember and AccessAdmin, which every view reads (schema.md §7.3): their
+    columns as named, read by name by whatever reads them raw."""
+    srv, _ = household
+    with srv.db.read(unscoped="test") as s:
+        cols = {
+            name: [r[1] for r in s.execute(text(f'PRAGMA table_info("{name}")'))]
+            for name in ("AccessUser", "AccessMember", "AccessAdmin")
+        }
+    assert cols == {
+        "AccessUser": ["userId", "local", "linkId", "personId"],
+        "AccessMember": ["userId", "groupId", "builtIn"],
+        "AccessAdmin": ["userId"],
+    }
