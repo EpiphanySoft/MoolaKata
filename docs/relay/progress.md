@@ -296,3 +296,56 @@ Proof: nothing of batch 6 is counted killed, so it needs none (notes 20); no CI 
 
 Doubts for the coordinator:
 1. `x__receipt__mutmut_66` is the fifth change (after `x__person__mutmut_43`, `x__gift__mutmut_85`, `x__donation__mutmut_71`/`72`) that changes `ordered`'s graph and order without SQLite caring; same doubt as batches 3 and 4 about `ordered` itself.
+
+## Batch 7
+
+Files: none (no test added: every change in `_reimbursement`, `_transfer_match`, `_relationship` and `_wash_sale` is a case-only change to SQL text; each view's column names are `_cols`' AS names in its first SELECT, which no change touches).
+
+Counts (37): killed 0, standing 0, queued 37, bug 0, still left 0.
+
+Queued (37):
+- `x__reimbursement__mutmut_3`: equivalent: SQL reads its words and names in any case (the first side's select list: `as "userid"` is read by the outer `"userId"` and `GROUP BY` in any case; the view's names are the outer `_cols`').
+- `x__reimbursement__mutmut_4`: equivalent: SQL reads its words and names in any case (the same, uppercased: `AS RID`, `AS "USERID"`).
+- `x__reimbursement__mutmut_10`: equivalent: SQL reads names in any case (the spending side's TransactionAccess join; `"TransactionAccess"` is still named on the payback side, so `ordered` keeps the edge).
+- `x__reimbursement__mutmut_12`: equivalent: SQL reads its words and names in any case (the spending side's WHERE).
+- `x__reimbursement__mutmut_13`: equivalent: SQL reads names in any case (`R."EFFECTIVEDELETED"`).
+- `x__reimbursement__mutmut_18`: equivalent: SQL reads names in any case (the payback side's select list and FROM).
+- `x__reimbursement__mutmut_20`: equivalent: SQL reads its words and names in any case (the payback side's TransactionAccess join; edge kept by the spending side).
+- `x__reimbursement__mutmut_23`: equivalent: SQL reads its words and names in any case (the payback side's WHERE).
+- `x__reimbursement__mutmut_24`: equivalent: SQL reads names in any case (`R."EFFECTIVEDELETED"`).
+- `x__reimbursement__mutmut_27`: equivalent: SQL reads its words and names in any case (`both`'s CASE, lowercased).
+- `x__reimbursement__mutmut_28`: equivalent: SQL reads its words and names in any case (`COUNT(*)`, `MIN(WRITABLE)`).
+- `x__reimbursement__mutmut_31`: equivalent: SQL reads its words and names in any case (`mine`'s CASE, lowercased).
+- `x__reimbursement__mutmut_32`: equivalent: SQL reads its words and names in any case (`MIN(MINE)`).
+- `x__reimbursement__mutmut_48`: equivalent: SQL reads names in any case (the outer `RID`; its AS "targetId" stays).
+- `x__reimbursement__mutmut_51`: equivalent: SQL reads names in any case (the outer `"USERID"`; its AS "userId" stays).
+- `x__transfer_match__mutmut_3`: equivalent: SQL reads its words in any case (`o.writable and i.writable`).
+- `x__transfer_match__mutmut_20`: equivalent: SQL reads names in any case (`M.ID`; its AS "targetId" stays).
+- `x__transfer_match__mutmut_29`: equivalent: SQL reads names in any case (the FROM, alias `M`).
+- `x__transfer_match__mutmut_31`: equivalent: SQL reads its words and names in any case (the out side's join; `"TransactionAccess"` is still named in the in side's, so `ordered` keeps the edge).
+- `x__transfer_match__mutmut_32`: equivalent: SQL reads names in any case (the same join, uppercased).
+- `x__transfer_match__mutmut_34`: equivalent: SQL reads its words and names in any case (the in side's join; edge kept by the out side's).
+- `x__transfer_match__mutmut_35`: equivalent: SQL reads names in any case (the same join, uppercased).
+- `x__transfer_match__mutmut_37`: equivalent: SQL reads its words and names in any case (the WHERE).
+- `x__transfer_match__mutmut_38`: equivalent: SQL reads names in any case (`M."EFFECTIVEDELETED"`).
+- `x__relationship__mutmut_6`: equivalent: SQL reads its words and names in any case (`or u."userid" in (select "userid" from "accessadmin")`); `ordered` loses RelationshipAccess's only AccessAdmin edge, order unchanged (checked).
+- `x__relationship__mutmut_10`: equivalent: SQL reads its words and names in any case (`own`: `u."personid" in (r."person1id", r."person2id")`).
+- `x__relationship__mutmut_34`: equivalent: SQL reads its words and names in any case (the FROM).
+- `x__relationship__mutmut_35`: equivalent: SQL reads names in any case (the FROM, alias `R`).
+- `x__relationship__mutmut_38`: equivalent: SQL reads names in any case (the first PersonAccess join; `"PersonAccess"` is still named in the second, so `ordered` keeps the edge).
+- `x__relationship__mutmut_40`: equivalent: SQL reads its words and names in any case (the second PersonAccess join; edge kept by the first).
+- `x__relationship__mutmut_41`: equivalent: SQL reads names in any case (the same join, uppercased).
+- `x__relationship__mutmut_44`: equivalent: SQL reads names in any case (`JOIN "ACCESSUSER" AS U`; the `u.` in `mine` and `own` is the same alias); `ordered` loses RelationshipAccess's only AccessUser edge, order unchanged (checked).
+- `x__relationship__mutmut_46`: equivalent: SQL reads its words and names in any case (the WHERE).
+- `x__relationship__mutmut_47`: equivalent: SQL reads names in any case (`R."EFFECTIVEDELETED"`).
+- `x__wash_sale__mutmut_16`: equivalent: SQL reads names in any case (`W.ID`; its AS "targetId" stays).
+- `x__wash_sale__mutmut_18`: equivalent: SQL reads names in any case (`t."userid"`; its AS "userId" stays).
+- `x__wash_sale__mutmut_19`: equivalent: SQL reads names in any case (`T."USERID"`; its AS stays).
+
+As in batches 1 to 6, the equivalents could take `# pragma: no mutate`; that's a mark, so queued. All four functions run whenever the views are made, so every test reaches them (notes 28).
+
+In-process check (as batch 6's: each change's module beside the real one, `ordered` compared, every view made on an empty schema in the changed order and with the changed view first, columns compared in exact case, the changed view's SELECT run on the `household` world beside the real one's): all 37 make and read, no column name changes, rows equal (ReimbursementAccess 4 rows, TransferMatchAccess 1, RelationshipAccess 42, WashSaleAccess 1), `ordered`'s order unchanged for all 37.
+
+Proof: nothing of batch 7 is counted killed, so it needs none (notes 20); no CI run. Proof pending: memory unchanged (batch 1's ten, batch 5's three; nothing new). Nothing left unrun to carry into batch 8.
+
+Doubts for the coordinator: none new.
