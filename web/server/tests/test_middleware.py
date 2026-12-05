@@ -590,6 +590,119 @@ def test_the_forwarded_host_and_a_proxy_with_no_chain_are_taken_as_s13_3_says():
     assert [v for k, v in seen["headers"] if k == b"host"] == [b"mk.example"]
 
 
+def _forwarded(mode, kind="http", peer="10.0.0.1", scheme="http", **forwarded):
+    """What the app sees of one connection through ClientAddress, 10.0.0.1 being the one
+    trusted proxy: its client, scheme and Host. `x_forwarded_for=` and the like are headers."""
+    import asyncio
+    import ipaddress
+
+    from moolakata.middleware import ClientAddress
+
+    seen = {}
+
+    async def app(scope, receive, send):
+        host = [v.decode() for k, v in scope["headers"] if k == b"host"]
+        seen.update(client=scope["client"][0], scheme=scope["scheme"], host=host)
+
+    mw = ClientAddress(app, mode, (ipaddress.ip_address("10.0.0.1"),))
+    headers = {"host": "proxy.lan", **{k.replace("_", "-"): v for k, v in forwarded.items()}}
+    scope = {"type": kind, "client": (peer, 1), "scheme": scheme,
+             "headers": [(k.encode(), v.encode()) for k, v in headers.items()]}  # fmt: skip
+    asyncio.run(mw(scope, None, None))
+    return seen
+
+
+FORWARDED = {
+    "x_forwarded_for": "203.0.113.9",
+    "x_forwarded_proto": "https",
+    "x_forwarded_host": "mk.example",
+}
+
+
+def test_tls_mode_believes_no_forwarded_header_even_from_a_listed_proxy():
+    """S13.3: the forwarded headers are believed only in proxy mode; in tls mode the listener
+    is the edge, so a proxy's list in the configuration changes nothing."""
+    own = {"client": "10.0.0.1", "scheme": "http", "host": ["proxy.lan"]}
+    assert _forwarded("tls", **FORWARDED) == own
+    assert _forwarded("proxy", **FORWARDED) == {
+        "client": "203.0.113.9",
+        "scheme": "https",
+        "host": ["mk.example"],
+    }
+
+
+def test_a_websockets_client_is_the_forwarded_one_as_a_requests_is():
+    """S13.3 holds for every connection a proxy forwards, a websocket's as an HTTP request's."""
+    assert _forwarded("proxy", "websocket", x_forwarded_for="203.0.113.9")["client"] == (
+        "203.0.113.9"
+    )
+
+
+def test_the_first_forwarded_proto_and_host_are_taken_and_none_leaves_the_requests_own():
+    """S13.3: of a list in X-Forwarded-Proto or -Host the first entry is taken; http is taken
+    as https is; and a proxy that sends neither leaves the request's own scheme and Host."""
+    several = _forwarded(
+        "proxy", x_forwarded_proto="https, http", x_forwarded_host="mk.example, proxy2.lan"
+    )
+    assert (several["scheme"], several["host"]) == ("https", ["mk.example"])
+    assert _forwarded("proxy", scheme="https", x_forwarded_proto="http")["scheme"] == "http"
+    assert _forwarded("proxy", x_forwarded_for="203.0.113.9") == {
+        "client": "203.0.113.9",
+        "scheme": "http",
+        "host": ["proxy.lan"],
+    }
+
+
+def test_a_hop_or_peer_that_isnt_an_address_is_never_a_trusted_proxy():
+    """S13.3: the client is the right-most hop that isn't a trusted proxy, and only an address
+    can be one: a hop the proxy couldn't name is the client, since anything left of it came
+    from that client and could be forged; and a peer that isn't an address is believed in
+    nothing it forwards."""
+    assert _forwarded("proxy", x_forwarded_for="198.51.100.7, unknown")["client"] == "unknown"
+    assert _forwarded("proxy", peer="testclient", **FORWARDED) == {
+        "client": "testclient",
+        "scheme": "http",
+        "host": ["proxy.lan"],
+    }
+
+
+def test_a_refusal_before_the_app_carries_its_bodys_length():
+    """A refusal answered before the app (S13.8.3) is framed as a route's is: its type and its
+    body's length. Field names are read in any case, as every HTTP reader does (RFC 9110
+    §5.1)."""
+    from moolakata import middleware
+
+    starts, content = _asgi(middleware.Locked(_reading_app(), lambda: "locked"), "/ui/api/x")
+    [start] = starts
+    headers = {k.lower(): v for k, v in start["headers"]}
+    assert headers[b"content-type"] == middleware.PROBLEM.encode()
+    assert headers[b"content-length"] == str(len(content)).encode()
+
+
+def test_a_requests_confirmations_are_the_codes_its_header_lists():
+    """S2.8.2: the header lists the questions a request confirms, comma-separated, blanks
+    and spaces aside; a request without it confirms nothing."""
+    import asyncio
+
+    from moolakata.middleware import Confirmations
+    from moolakata.store import commit_checks
+
+    seen = []
+
+    async def app(scope, receive, send):
+        seen.append(commit_checks.confirmed.get())
+
+    def confirmed(*headers):
+        scope = {"type": "http", "headers": [(k.encode(), v.encode()) for k, v in headers]}
+        asyncio.run(Confirmations(app)(scope, None, None))
+        return seen[-1]
+
+    listed = (commit_checks.HEADER, "closed-year, other-check,, ")
+    assert confirmed(listed) == frozenset({"closed-year", "other-check"})
+    assert confirmed(("x-other", "closed-year")) == frozenset()
+    assert confirmed() == frozenset()
+
+
 def test_an_address_that_isnt_one_is_outside_every_range():
     """S16.14: a client named by no address (a test client's) reaches only what is open to
     any address."""

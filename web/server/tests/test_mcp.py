@@ -186,18 +186,25 @@ def test_tool_names_and_arguments_are_snake_case():
 
 
 @pytest.mark.parametrize(
-    "method, params",
+    "method, params, said",
     [
-        ("initialize", [1]),
-        ("tools/call", [1]),
-        ("tools/call", "list_accounts"),
-        ("tools/call", {"name": ["list_accounts"]}),
-        ("tools/call", {"name": "list_accounts", "arguments": [{"a": 1}]}),
-        ("tools/call", {"name": "list_accounts", "arguments": "x"}),
+        ("initialize", [1], "params is an object."),
+        ("tools/call", [1], "params is an object."),
+        ("tools/call", "list_accounts", "params is an object."),
+        ("tools/call", {"name": ["list_accounts"]}, "No tool ['list_accounts']."),
+        (
+            "tools/call",
+            {"name": "list_accounts", "arguments": [{"a": 1}]},
+            "arguments is an object.",
+        ),
+        ("tools/call", {"name": "list_accounts", "arguments": "x"}, "arguments is an object."),
     ],
 )
-def test_params_name_or_arguments_of_the_wrong_type_are_invalid_params(jane, agent, method, params):
-    """JSON-RPC's -32602 for params, a tool's name or its arguments not of their type (S10.9.6)."""
+def test_params_name_or_arguments_of_the_wrong_type_are_invalid_params(
+    jane, agent, method, params, said
+):
+    """JSON-RPC's -32602 for params, a tool's name or its arguments not of their type, saying
+    which (S10.9.6)."""
     secret = token(jane)
     r = agent.post(
         "/mcp",
@@ -205,7 +212,7 @@ def test_params_name_or_arguments_of_the_wrong_type_are_invalid_params(jane, age
         headers={"Authorization": f"Bearer {secret}"},
     )
     assert r.status_code == 200, r.text
-    assert r.json()["error"]["code"] == -32602
+    assert r.json()["error"] == {"code": -32602, "message": said}
 
 
 def _made(r) -> dict:
@@ -294,6 +301,23 @@ def test_a_tools_arguments_are_checked_against_its_schema(jane, agent, name, arg
     its schema are refused as the tool's error, saying which and why."""
     out = call(agent, token(jane), name, **args)
     assert out == {"content": [{"type": "text", "text": said}], "isError": True}
+
+
+def test_an_argument_exactly_at_its_bound_is_taken(jane, agent):
+    """S10.9.5: at most 500 transactions, and a string of at most 200 characters; the bounds
+    themselves are taken, as the schema's minimum and maximum say."""
+    secret = token(jane)
+    for args in ({"limit": 1}, {"limit": 500}, {"payee": "x" * 200}):
+        out = call(agent, secret, "list_transactions", **args)
+        assert out["isError"] is False, (args, out)
+
+
+def test_a_call_from_the_servers_own_origin_is_answered_and_from_another_refused(jane, agent):
+    """S10.9.6: only an Origin naming another site is refused; the server's own (its scheme
+    and host) is answered, and the same host under another scheme is another site."""
+    secret = token(jane)
+    assert rpc(agent, secret, "ping", Origin="https://mk.test").json()["result"] == {}
+    assert rpc(agent, secret, "ping", Origin="http://mk.test").status_code == 403
 
 
 def test_a_date_not_of_its_form_is_refused_where_a_tool_reads_it():
