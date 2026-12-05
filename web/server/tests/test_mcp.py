@@ -324,3 +324,151 @@ def test_a_body_not_json_or_not_one_request_is_a_parse_or_request_error(jane, ag
         }
     r = agent.post("/mcp", json={"jsonrpc": "2.0", "method": "ping"}, headers=headers)
     assert r.status_code == 202 and r.content == b""
+
+
+def test_the_tools_are_s10_9_5s_with_their_arguments_and_the_whole_households_marked(jane, agent):
+    """S10.9.5: the twelve tools, each listed under its own name with its arguments; those about
+    the whole household (budgets, gifts, giving, taxes) are marked, and only they, so a
+    chosen-items token is refused them. The table is built at import (`tool`)."""
+    from moolakata.mcp import TOOLS, Tool
+
+    assert list(TOOLS) == [
+        "list_accounts",
+        "get_account_holdings",
+        "list_transactions",
+        "list_positions",
+        "list_portfolios",
+        "get_portfolio",
+        "list_budgets",
+        "get_budget_month",
+        "list_upcoming_gifts",
+        "get_giving",
+        "list_tax_books",
+        "get_tax_panels",
+    ]
+    assert [name for name, t in TOOLS.items() if t.name != name] == []
+    assert {name for name, t in TOOLS.items() if t.whole} == {
+        "list_budgets",
+        "get_budget_month",
+        "list_upcoming_gifts",
+        "get_giving",
+        "list_tax_books",
+        "get_tax_panels",
+    }
+    for t in TOOLS.values():
+        assert isinstance(t.description, str) and t.description, t.name
+        assert isinstance(t.params, dict) and isinstance(t.required, list), t.name
+        assert set(t.required) <= set(t.params) and callable(t.run), t.name
+    # A tool without arguments takes none; one with them, each of its own type.
+    assert TOOLS["list_accounts"] == Tool(
+        "list_accounts",
+        "Every account the token reads: its type, balance and 30-day change.",
+        {},
+        [],
+        mcp._list_accounts,
+        False,
+    )
+    assert TOOLS["get_account_holdings"] == Tool(
+        "get_account_holdings",
+        "What an investing account holds: each instrument's quantity, value, cost and gain.",
+        {"account_id": {"type": "string"}},
+        ["account_id"],
+        mcp._holdings,
+        False,
+    )
+    tools = rpc(agent, token(jane), "tools/list").json()["result"]["tools"]
+    assert tools[:2] == [
+        {
+            "name": "list_accounts",
+            "description": "Every account the token reads: its type, balance and 30-day change.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "openWorldHint": False},
+        },
+        {
+            "name": "get_account_holdings",
+            "description": (
+                "What an investing account holds: each instrument's quantity, value, cost and gain."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {"account_id": {"type": "string"}},
+                "required": ["account_id"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "openWorldHint": False},
+        },
+    ]
+
+
+def test_an_account_outside_a_chosen_items_token_is_refused_saying_so(server, jane, agent):
+    """S10.9.5: a chosen-items token reads only its accounts; asked for another's holdings or
+    transactions, the tool says why."""
+    a = new_account(jane, name="Chosen", type="brokerage")
+    b = new_account(jane, name="Other", type="brokerage")
+    secret = token(jane, scope="chosen", items=[{"kind": "account", "id": a["id"]}])
+    said = {"content": [{"type": "text", "text": "This token doesn't read that account."}]}
+    for name, args in (
+        ("get_account_holdings", {"account_id": b["id"]}),
+        ("list_transactions", {"account_id": b["id"]}),
+    ):
+        assert call(agent, secret, name, **args) == {**said, "isError": True}, name
+    assert not call(agent, secret, "get_account_holdings", account_id=a["id"])["isError"]
+
+
+def test_an_item_outside_a_chosen_items_token_is_not_found_as_the_screens_answer_one(server, jane):
+    """An account or portfolio a chosen-items token doesn't read is not found to it, as the
+    screens answer one the user doesn't read (404, `not-found`): it isn't told the item is
+    there. Everything else it reads, and a token for everything reads all."""
+    from moolakata.errors import Problem
+
+    make_user(server, "john")
+    john = sign_in(server, "john")
+    acct = new_account(john, name="John's own", type="brokerage")
+    port = _made(make(john, "Portf", name="His", accountIds=[acct["id"]], benchmark="60-40"))
+    screens = [
+        jane.get(f"/ui/api/accounts/{acct['id']}/holdings"),
+        jane.get(f"/ui/api/portfolios/{port['id']}"),
+    ]
+    assert [(r.status_code, r.json()["code"]) for r in screens] == [(404, "not-found")] * 2
+
+    w = mcp.Who(token=None, caller=None, chosen={"account": {"Acct_a"}, "portfolio": {"Portf_a"}})
+    with pytest.raises(Problem) as account:
+        mcp._account_ok(w, "Acct_b")
+    with pytest.raises(Problem) as portfolio:
+        mcp._portfolio_ok(w, "Portf_b")
+    assert [(e.value.status, e.value.code, e.value.detail) for e in (account, portfolio)] == [
+        (404, "not-found", "This token doesn't read that account."),
+        (404, "not-found", "This token doesn't read that portfolio."),
+    ]
+    mcp._account_ok(w, "Acct_a")
+    mcp._portfolio_ok(w, "Portf_a")
+    everything = mcp.Who(token=None, caller=None, chosen=None)
+    mcp._account_ok(everything, "Acct_b")
+    mcp._portfolio_ok(everything, "Portf_b")
+
+
+def test_a_chosen_items_tokens_positions_are_its_accounts_open_and_closed_rows(jane, agent):
+    """S10.9.5: a chosen-items token's positions, open and closed, are those of its accounts,
+    as the Positions screen shows them; a position's row names its account (`accountId`)."""
+    from test_positions import trade
+
+    a = new_account(jane, name="Chosen", type="brokerage")
+    b = new_account(jane, name="Other", type="brokerage")
+    for acct in (a, b):
+        trade(jane, acct["id"], "2026-01-05", "buy", "10", "100")
+        trade(jane, acct["id"], "2026-02-05", "sell", "4", "110")
+    screen = jane.get("/ui/api/positions").json()
+    assert sorted(r["accountId"] for r in screen["open"]) == sorted([a["id"], b["id"]])
+    secret = token(jane, scope="chosen", items=[{"kind": "account", "id": a["id"]}])
+    out = call(agent, secret, "list_positions")["structuredContent"]["result"]
+    for rows in ("open", "closed"):
+        mine = [r for r in screen[rows] if r["accountId"] == a["id"]]
+        assert len(mine) == 1, rows
+        assert [(r["accountId"], r["symbol"]) for r in out[rows]] == [
+            (r["accountId"], r["symbol"]) for r in mine
+        ], rows
