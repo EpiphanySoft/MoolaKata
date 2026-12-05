@@ -758,3 +758,41 @@ Doubts for the coordinator:
 1. `xǁGateǁroute__mutmut_50`: a direct test of a route that moves its file away to keep it
    (answered as usual, no fault) kills it (notes 3). No route does that today, so I queued it
    `remove:` as batch 15's like case; it is one short test if the owner keeps it as a rule.
+
+## Batch 17
+
+Checked first (notes 25): `gate.py` is the same at 849031dd and MojoKata main 242f5840, so
+nothing is stale.
+
+Files: none (no test added; every change is queued).
+
+Counts: killed 0, standing 0, queued 6, bug 0, still left 0 (6).
+
+Queued:
+
+- `x__to_file__mutmut_9`, `x__to_file__mutmut_10`: mark: the 12 random bytes of a received
+  file's temporary name (`token_hex(None)` is 32, or 13): nothing names its length, so it is a
+  tuning value (notes 14; as batch 12's `new_name__mutmut_1`, `_2`).
+- `x__to_file__mutmut_11`, `x__to_file__mutmut_12`: equivalent: the `.tmp` suffix (`XX.tmpXX`,
+  `.TMP`) of a file in `links-in/`: nothing reads a name there (no sweep, glob or suffix check;
+  the route is handed the path, opens it and the gate unlinks it by that path), so no output
+  differs. Doubt 1.
+- `x__to_file__mutmut_28`, `x__to_file__mutmut_29`: remove: `missing_ok=True` on the unlink
+  when the stream fails is never needed: `open_private` has just made the file under a random
+  name nothing else knows, before the `try`, and nothing sweeps `links-in/`, so it is always
+  there; `unlink()` alone does the same (as batch 15's `admit__mutmut_178`, batch 16's
+  `route__mutmut_50`).
+
+Proof: none run (notes 20): nothing counted killed, and the round's records already show all 6
+surviving.
+
+Lane totals, batches 1 to 17: killed 439, standing 0, queued 146, bug 5, still left 0 (590).
+
+Doubts for the coordinator:
+
+1. `links-in/` is never swept: a server stopped while a receipt streams in (between
+   `open_private` and the gate's unlink) leaves its `.tmp` file there for good, where
+   `receipts/` sweeps such files (S14.10.5, `retention.SWEPT`). If the owner wants `links-in/`
+   cleared at start or swept like `receipts/`, the suffix becomes a rule and
+   `x__to_file__mutmut_11`, `_12` are one short test each; today it is a gap, not a wrong answer
+   these changes show.
