@@ -1,0 +1,190 @@
+"""Corporate actions as recorded (requirements S2.4): what each is refused for, field by field
+(R3.7, R3.11), and the transactions it makes, named for it and by who recorded it."""
+
+import datetime as dt
+
+import pytest
+from conftest import make_user, sign_in
+from edits import create, saved
+from test_accounts import add, new_account
+
+from moolakata import clock
+
+T0 = dt.datetime(2026, 10, 13, 12, tzinfo=dt.UTC)
+
+
+@pytest.fixture
+def jane(server):
+    clock.fix(T0)
+    make_user(server, "jane")
+    yield sign_in(server, "jane")
+    clock.fix(None)
+
+
+def _holding(c, symbol="FB", qty="10", **account):
+    """An account holding `qty` shares of `symbol`, bought on Jan 2, 2025 at $100: the
+    account and the shares' instrument."""
+    a = new_account(c, name="Brokerage", type="brokerage", **account)["id"]
+    t = add(c, a, f"-{int(qty) * 100}.00", "2025-01-02", kind="buy", symbol=symbol,
+            quantity=qty, price="100")  # fmt: skip
+    return a, t["instrumentId"]
+
+
+def _action(c, a, inst, kind, day="2026-06-09", **fields):
+    return create(c, "CorpA", accountId=a, instrumentId=inst, kind=kind, date=day, **fields)
+
+
+def _refused(r) -> list[tuple]:
+    assert r.status_code == 422, r.text
+    return [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]]
+
+
+def test_an_action_on_a_day_nothing_was_held_is_refused_at_its_instrument(jane):
+    """S2.4.1: an action reaches what was held on its day; the day before the shares were
+    bought, nothing was. The refusal as a whole is its first one's code and words (R3.7)."""
+    a, fb = _holding(jane)
+    r = _action(jane, a, fb, "symbol-change", day="2025-01-01", newSymbol="META")
+    assert _refused(r) == [("instrumentId", "nothing-held", "Nothing of it is held here.")]
+
+
+def test_a_refused_action_is_its_first_refusals_code_and_words(server, jane):
+    """A refusal of several fields answers, as a whole, with the first one's code and words,
+    each at its field beside it (R3.7), as every refusal does; the save wraps it in its own,
+    so the action's checks are asked directly."""
+    from moolakata import corporate
+    from moolakata.errors import Problem
+    from moolakata.store.entities.accounts import Account, Instrument
+
+    a, fb = _holding(jane)
+    with server.db.read(unscoped="test") as s:
+        acct, inst = s.get(Account, a), s.get(Instrument, fb)
+        with pytest.raises(Problem) as refused:
+            corporate.record(s, "User_x", acct, inst, "spin-off", dt.date(2025, 1, 1), None, None)
+    p = refused.value
+    assert (p.status, p.code, p.detail) == (422, "nothing-held", "Nothing of it is held here.")
+    assert [e.code for e in p.errors] == [
+        "nothing-held", "ratio-invalid", "symbol-missing", "share-invalid"
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("kind", "fields"),
+    [
+        ("spin-off", {"newSymbol": "GEHC", "basisShare": "13.65"}),
+        ("merger", {"newSymbol": "MSFT", "cashPerShare": "0"}),
+    ],
+)
+def test_a_spin_off_or_a_merger_into_shares_is_refused_without_its_ratio(jane, kind, fields):
+    """S2.4, R3.11: the new shares for each one held are asked of a spin-off and of a merger
+    paid in shares, never read as one for one."""
+    a, fb = _holding(jane)
+    assert _refused(_action(jane, a, fb, kind, **fields)) == [
+        ("ratio", "ratio-invalid", "New shares for each one held: 2, 0.5.")
+    ]
+
+
+def test_a_new_symbol_of_12_letters_is_taken(jane):
+    """S2.4: a new symbol is of at most 12 letters; one of exactly 12 is taken."""
+    a, fb = _holding(jane)
+    act = saved(_action(jane, a, fb, "symbol-change", newSymbol="ABCDEFGHIJKL"))
+    assert act["newSymbol"] == "ABCDEFGHIJKL"
+    assert [t["symbol"] for t in act["transactions"]] == ["FB", "ABCDEFGHIJKL"]
+
+
+@pytest.mark.parametrize(("share", "taken"), [("0", False), ("0.5", True), ("99.99", True),
+                                              ("100", False)])  # fmt: skip
+def test_a_spin_offs_basis_share_is_more_than_0_and_less_than_100_percent(jane, share, taken):
+    """S2.4: the share of the basis that moves to the new shares is some, never none or all;
+    half a percent is taken."""
+    a, fb = _holding(jane)
+    r = _action(jane, a, fb, "spin-off", newSymbol="GEHC", ratio="0.5", basisShare=share)
+    if taken:
+        assert saved(r)["basisShare"] == share
+    else:
+        assert _refused(r) == [
+            ("basisShare", "share-invalid", "The basis that moves, in percent: 13.65.")
+        ]
+
+
+@pytest.mark.parametrize(("price", "taken"), [("0", False), ("0.01", True)])
+def test_a_merger_paid_in_cash_and_shares_asks_a_new_shares_price_above_0(jane, price, taken):
+    """S2.4, IRC §356: the cash is a gain only as far as the gain goes, which takes the new
+    shares' value that day; a price of nothing is refused, a cent taken."""
+    a, fb = _holding(jane)
+    r = _action(jane, a, fb, "merger", newSymbol="MSFT", ratio="0.2", cashPerShare="10.00",
+                newPrice=price)  # fmt: skip
+    if taken:
+        assert saved(r)["newPrice"] == price
+    else:
+        assert _refused(r) == [
+            ("newPrice", "price-missing", "A new share's price that day, for the gain.")
+        ]
+
+
+def _made(server, act) -> list[tuple]:
+    """Each transaction an action made: its kind, symbol, payee and who recorded it."""
+    from moolakata.store.entities.accounts import Transaction
+
+    with server.db.read(unscoped="test") as s:
+        made = [s.get(Transaction, t["id"]) for t in act["transactions"]]
+        return [(t.kind, t.payee, t.createdById) for t in made]
+
+
+@pytest.mark.parametrize(
+    ("kind", "fields", "payees"),
+    [
+        ("split", {"ratio": "2"}, ["Split 2 for 1"]),
+        ("split", {"ratio": "0.5"}, ["Split 0.5 for 1"]),
+        ("symbol-change", {"newSymbol": "META"},
+         ["Symbol change: FB", "Symbol change: FB to META"]),
+        ("spin-off", {"newSymbol": "GEHC", "ratio": "0.5", "basisShare": "10"},
+         ["Spin-off: FB", "Spin-off: FB to GEHC"]),
+        ("merger", {"newSymbol": "MSFT", "ratio": "0.2", "cashPerShare": "0"},
+         ["Merger: FB", "Merger: FB to MSFT"]),
+        ("merger", {"cashPerShare": "54.20"}, ["Merger: FB"]),
+    ],
+)  # fmt: skip
+def test_an_actions_transactions_are_named_for_it_and_by_who_recorded_it(
+    server, jane, kind, fields, payees
+):
+    """S2.4: each transaction an action makes says what it was (a split its ratio, a move
+    the symbols it moved between), and is created by who recorded the action."""
+    from sqlalchemy import select
+
+    from moolakata.store.entities.users import User
+
+    a, fb = _holding(jane)
+    act = saved(_action(jane, a, fb, kind, **fields))
+    with server.db.read(unscoped="test") as s:
+        jane_id = s.scalars(select(User.id).where(User.username == "jane")).one()
+    assert _made(server, act) == [(kind, p, jane_id) for p in payees]
+
+
+def test_an_all_cash_merger_records_the_lot_method_in_force(server, jane):
+    """S2.3: the method in force at a sale is recorded on it, however the sale arrives; a
+    merger paid all in cash is a sale of every lot."""
+    from moolakata.store.entities.accounts import Transaction
+
+    a, fb = _holding(jane, lotMethod="hifo")
+    act = saved(_action(jane, a, fb, "merger", cashPerShare="54.20"))
+    [old] = act["transactions"]
+    with server.db.read(unscoped="test") as s:
+        assert s.get(Transaction, old["id"]).lotMethod == "hifo"
+
+
+@pytest.mark.xfail(strict=True, reason="mutation bug: cash sent with an action that pays none is "
+                   "taken and dropped, not refused (GH #755)")  # fmt: skip
+@pytest.mark.parametrize(
+    ("kind", "fields"),
+    [
+        ("split", {"ratio": "2"}),
+        ("symbol-change", {"newSymbol": "META"}),
+        ("spin-off", {"newSymbol": "GEHC", "ratio": "0.5", "basisShare": "10"}),
+    ],
+)
+def test_cash_sent_with_an_action_that_pays_none_is_refused_at_it(jane, kind, fields):
+    """R3.11 (GH #755): a save sending a field its kind doesn't have is refused at that field;
+    only a merger pays cash for each share (S2.4)."""
+    a, fb = _holding(jane)
+    r = _action(jane, a, fb, kind, cashPerShare="5.00", **fields)
+    assert [e[0] for e in _refused(r)] == ["cashPerShare"]
