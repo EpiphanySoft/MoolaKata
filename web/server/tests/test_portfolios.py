@@ -376,7 +376,7 @@ def test_a_portfolio_is_deleted_by_its_owner_alone_and_recorded_as_theirs(server
 @pytest.mark.xfail(
     strict=True,
     reason="mutation bug: under a fixed clock (S12.9), a save changing only a portfolio's "
-    "accounts at the instant of its last save leaves its version as it was",
+    "accounts at the instant of its last save leaves its version as it was (#819)",
 )
 def test_a_portfolios_version_moves_with_its_accounts_under_a_fixed_clock(server, monkeypatch):
     # S13.8.11: a save that changes only which accounts a portfolio holds moves its version,

@@ -135,3 +135,5 @@ Proof: `pguerrant/MoolaKata:47454259127`, success: killed 38 (37 and the bug's, 
 Doubts:
 1. 57 and 58 pin that a change keeps the notes as written (spaces kept), as the making does; no requirement says whether notes are trimmed. If they should be, it's a choice for both create and update, and 58 then is the rule's own test to rewrite.
 2. The bug (89) shows only under the fixed clock or two saves in one microsecond; a fix is the portfolio's version moved by hand (or a membership counter), not the stamp. If you rule a fixed clock outside what versions promise, 89 is `equivalent:` instead and the xfail test goes.
+
+Filed (the coordinator's, after the batch): the bug (89) is MojoKata/MoolaKata#819, named in the xfail test's reason.
