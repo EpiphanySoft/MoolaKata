@@ -324,3 +324,31 @@ Doubts:
 3. _call_50, 56, 60, 61 (`via`): pinned through the feed, which sends `via`; the Activity screen shows it only for an entry without a person (`host`), so if `via` on a person's entry is judged unread, they move to `equivalent:`.
 
 Filed (coordinator): the structuredContent bug is MojoKata/MoolaKata#823, now named in its xfail reason.
+
+## Batch 33
+
+Files: `web/server/tests/test_mcp.py`, `web/server/tests/test_middleware.py`.
+
+Counts (38): killed 27, standing 0, queued 11, bug 0, still left 0.
+
+Killed by: `test_params_name_or_arguments_of_the_wrong_type_are_invalid_params`, extended with its words (_params_wrong_2, 3, 15, 16: S10.9.6, the -32602's message, "params is an object." or "arguments is an object."); `test_an_argument_exactly_at_its_bound_is_taken` (_invalid_19, 22, 25: `limit` 1 and 500, a 200-character `payee`); `test_a_call_from_the_servers_own_origin_is_answered_and_from_another_refused` (_origin_ok_10, 12: S10.9.6, only another site's Origin is refused; the server's own is answered, the same host under http refused); `test_tls_mode_believes_no_forwarded_header_even_from_a_listed_proxy` (ClientAddress.__call___1, 2: S13.3); `test_a_websockets_client_is_the_forwarded_one_as_a_requests_is` (8, 9; see doubt 2); `test_the_first_forwarded_proto_and_host_are_taken_and_none_leaves_the_requests_own` (45, 47, 49, 53, 62, 63, 77, 78); `test_a_hop_or_peer_that_isnt_an_address_is_never_a_trusted_proxy` (_is_trusted_3: S13.3, the right-most hop not a trusted proxy is the client, "unknown" included); `test_a_refusal_before_the_app_carries_its_bodys_length` (_send_problem_20, 22: header names read in any case, RFC 9110 §5.1); `test_a_requests_confirmations_are_the_codes_its_header_lists` (Confirmations.__call___22, 25, 29: S2.8.2, a direct test of the middleware; see doubt 3). Each change was tried first on a scratch copy of the module (notes, item 1) against the touched file: exactly these 27 failed, the 11 below passed, the unchanged copy passed.
+
+Queued:
+- `moolakata.mcp.x__origin_ok__mutmut_4` — equivalent: `"ORIGIN"`: Starlette's request headers are looked up in any case (RFC 9110 §5.1), as batch 31's `_who_7`.
+- `moolakata.mcp.x__origin_ok__mutmut_13` — equivalent: `"HOST"`, the same.
+- `moolakata.mcp.x__origin_ok__mutmut_9` — equivalent: no Host read as None: differs only for a request without a Host header carrying the Origin `scheme://None`; every browser sends Host, and lower-cases an origin's host, so no web page (what S10.9.6 guards against) can send it; any other client can pass the check by sending a matching Host (see doubt 1).
+- `moolakata.mcp.x__origin_ok__mutmut_11` — equivalent: `get('host', )`, the same as 9.
+- `moolakata.mcp.x__origin_ok__mutmut_14` — equivalent: no Host read as `"XXXX"`: only for data equal to the placeholder (notes, item 13b), or the Origin `scheme://` with no Host, which no browser sends.
+- `moolakata.middleware.x__send_problem__mutmut_21` — equivalent: `b"CONTENT-LENGTH"`: h11 frames by the name read in any case and writes it as given; every HTTP reader reads field names in any case (RFC 9110 §5.1), and HTTP/2's h2 lower-cases it (notes, item 18).
+- `moolakata.middleware.xǁClientAddressǁ__call____mutmut_25` — equivalent: `"LATIN-1"`: Python's codec lookup ignores case, the same codec.
+- `moolakata.middleware.xǁClientAddressǁ__call____mutmut_96` — equivalent: `"LATIN-1"`, the same.
+- `moolakata.middleware.xǁConfirmationsǁ__call____mutmut_28` — equivalent: `"LATIN-1"`, the same.
+- `moolakata.middleware.xǁClientAddressǁ__call____mutmut_52` — equivalent: no X-Forwarded-Proto read as `"XXXX"` in place of `""`: neither is http or https, so the scheme is left alone either way.
+- `moolakata.middleware.xǁClientAddressǁ__call____mutmut_60` — equivalent: unread value: the forwarded client's port, 0 or 1; nothing reads a client's port (no `client.port` or `client[1]` in `src/`).
+
+Proof: `EpiphanySoft/MoolaKata:47469557914`, killed 27, survived 10, not run 1 (`Confirmations.__call___28`, queued `equivalent:` above, so nothing is left to prove: every API test reaches `Confirmations`, see notes item 28), about 70 minutes.
+
+Doubts:
+1. _origin_ok_9, 11 (and 14): queued `equivalent:` rather than killed with a direct test sending Origin `http://None` and no Host, which reads like naming data after the change (notes, item 13b). If a no-Host request is judged a case to pin ("a request naming no host matches no origin"), a direct test of `_origin_ok` kills 9 and 11.
+2. ClientAddress 8, 9 (`"websocket"`): the app has no websocket route, so a websocket from a proxy is refused either way; killed by the direct test as S13.3's rule for every connection, and also `remove:` if judged otherwise (the type check could be `http` alone). Likewise 62, 63 (`"http"` taken from X-Forwarded-Proto): in proxy mode the listener is plain, so the scope's scheme is already `http` and taking `http` changes nothing reached; killed by the direct test (a scope whose scheme is `https`, as the existing forwarded-host test uses), also `remove:` if judged otherwise.
+3. Confirmations_22 (`b"XXXX"` for a missing header): killed by asserting the whole confirmed set of a request without the header (empty), not by naming data `XXXX`; through the API it differs only for a check whose code is `XXXX` (notes, item 13b), so it moves to `equivalent:` if the set itself is judged unread.
