@@ -131,7 +131,8 @@ def test_a_chosen_items_token_reads_only_its_items(server, jane, agent):
     assert call(agent, secret, "list_transactions")["structuredContent"]["result"] == []
     assert call(agent, secret, "list_transactions", account_id=b["id"])["isError"]
     whole = call(agent, secret, "list_budgets")
-    assert whole["isError"] and "chosen" in whole["content"][0]["text"]
+    said = "This token reads only its chosen accounts and portfolios."
+    assert whole == {"content": [{"type": "text", "text": said}], "isError": True}
 
 
 def test_the_endpoint_refuses_without_a_live_token_or_from_a_web_page(server, jane, agent):
@@ -522,3 +523,87 @@ def test_a_tokens_caller_is_never_an_admin_even_on_an_admins_token(server, admin
     assert (w.caller.session, w.caller.admin) == (None, False)
     assert w.caller.admin is False  # a bool, as a session's caller has it
     assert w.chosen is None
+
+
+def test_a_tools_answer_is_its_result_as_exact_json_text_and_not_an_error(jane, agent):
+    """MCP's tools/call result: the answer as JSON text, for a client that reads only text,
+    its numbers exact (S13.8.2: a balance is `0.00`, never a float), beside the structured
+    content and `isError` false."""
+    from decimal import Decimal
+
+    from moolakata import exactjson
+
+    new_account(jane, name="Everyday checking", type="checking")
+    out = call(agent, token(jane), "list_accounts")
+    assert set(out) == {"content", "structuredContent", "isError"} and out["isError"] is False
+    (text,) = out["content"]
+    assert set(text) == {"type", "text"} and text["type"] == "text"
+    assert '"balance": 0.00' in text["text"]
+    (row,) = exactjson.loads(text["text"])
+    assert (row["name"], row["balance"]) == ("Everyday checking", Decimal("0.00"))
+    assert [r["id"] for r in out["structuredContent"]["result"]] == [row["id"]]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: structuredContent carries a Decimal as its internal mark, not a number",
+)
+def test_a_tools_structured_content_is_the_same_exact_json_as_its_text(jane, agent):
+    """S13.8.2: MCP's JSON goes through the exact encoder, so the structured content holds the
+    text's own value, a balance the number `0.00`, never the encoder's internal mark."""
+    from moolakata import exactjson
+
+    new_account(jane, name="Everyday checking", type="checking")
+    r = rpc(agent, token(jane), "tools/call", {"name": "list_accounts", "arguments": {}})
+    assert b"\\u0000" not in r.content
+    out = exactjson.loads(r.content)["result"]
+    assert out["structuredContent"]["result"] == exactjson.loads(out["content"][0]["text"])
+
+
+def test_a_call_without_arguments_takes_none(jane, agent):
+    """MCP: a tools/call's `arguments` may be left out; the tool then runs with none."""
+    secret = token(jane)
+    new_account(jane, name="Everyday checking", type="checking")
+    r = rpc(agent, secret, "tools/call", {"name": "list_accounts"})
+    assert r.status_code == 200, r.text
+    out = r.json()["result"]
+    assert not out["isError"], out
+    assert [x["name"] for x in out["structuredContent"]["result"]] == ["Everyday checking"]
+
+
+def test_a_call_missing_several_arguments_is_told_each_it_needs(jane, agent, monkeypatch):
+    """S10.9.5: the tool's error names every argument it needs that the call left out, in its
+    order, as it names those it takes. No tool needs two today, so one is added here."""
+    two = mcp.Tool("needs_two", "A tool needing two arguments.", {"a": {"type": "string"},
+                   "b": {"type": "string"}}, ["a", "b"], mcp._list_accounts)  # fmt: skip
+    monkeypatch.setitem(mcp.TOOLS, "needs_two", two)
+    out = call(agent, token(jane), "needs_two")
+    assert out == {"content": [{"type": "text", "text": "needs_two needs a, b."}], "isError": True}
+
+
+def test_each_call_is_recorded_in_activity_as_the_users_own_through_mcp(server, jane, agent):
+    """S10.9.4, S10.8: each call is recorded in Activity under the token's name, done by the
+    token's user and theirs (the entry's owner), through MCP rather than a screen."""
+    import json
+
+    from sqlalchemy import select
+
+    from moolakata.store.entities.core import Activity
+
+    me = jane.get("/ui/api/session").json()["user"]["id"]
+    call(agent, token(jane), "list_accounts")
+    (item,) = [e for e in jane.get("/ui/api/activity").json()["items"] if e["kind"] == "mcp.called"]
+    assert {k: item[k] for k in ("actorId", "actorName", "via", "text")} == {
+        "actorId": me,
+        "actorName": "Jane",
+        "via": "mcp",
+        "text": "Jane's access token Claude read list accounts",
+    }
+    with server.db.tx(unscoped="test") as s:
+        (a,) = s.scalars(select(Activity).where(Activity.kind == "mcp.called")).all()
+        assert (a.actorId, a.ownerId, a.via, json.loads(a.detail)) == (
+            me,
+            me,
+            "mcp",
+            {"name": "Claude", "tool": "list_accounts"},
+        )
