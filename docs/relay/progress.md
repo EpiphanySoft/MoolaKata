@@ -282,3 +282,26 @@ Proof: `EpiphanySoft/MoolaKata:47453207865`, killed 25 of 25 (the 25 above; the 
 Doubts:
 1. _account_ok and _portfolio_ok's status and code (the ten in the direct test): `_call` answers a tool's Problem with its detail alone, so no MCP caller sees the 404 or `not-found` (notes item 3). Killed as the rule that the item isn't found to the token, as on the screens; also `remove:` if judged otherwise: the status and code could be any, or the refusal a plain message.
 2. The proof ran on a names file of the 25 killed (`lanes/l15-b30-proof.names`) rather than `batch-30.names`, the 15 `tool` changes no longer being generated.
+
+## Batch 31
+
+Files: `web/server/tests/test_mcp.py`.
+
+Counts (27): killed 21, standing 0, queued 6, bug 0, still left 0.
+
+Killed by: `test_without_a_bearer_token_a_call_is_refused_saying_what_is_needed` (_who_11: S10.9.1, S10.9.6, a live token under another scheme of the same length, `Digest <secret>`, is refused; 31, 39, 40: the 401's code `token-refused`; 32, 41 to 43: its words, which say where a token comes from; 47: the challenge exactly `Bearer realm="MoolaKata MCP"`, RFC 6750's scheme, which the older test matched as a search); `test_calls_are_limited_to_60_a_minute_per_token`, extended (52, 55, 56: the 429's code and words, "Too many calls. Try again in a moment."); `test_every_answer_is_a_json_rpc_2_0_response_with_its_requests_id` (_result_1 to 5: S10.9.6, the whole response to a ping, with a number id and a string one); `test_a_tokens_caller_is_never_an_admin_even_on_an_admins_token` (_who_64, 68: S10.9.3, a direct test of `_who` (notes items 2, 3) with the first admin's token: the caller is the admin's user, no session, `admin` False and a bool); `test_a_date_not_of_its_form_is_refused_where_a_tool_reads_it`, extended (_date_3, 9: the refusal is 422, as every refused value is). Each change was tried first on a scratch copy of the module (notes, item 1) against `test_mcp.py`: exactly these 21 failed, the 6 below passed, the unchanged copy passed.
+
+Queued:
+- `moolakata.mcp.x__who__mutmut_7` — equivalent: `"AUTHORIZATION"`: Starlette's request headers are looked up in any case (RFC 9110 §5.1, field names are case-insensitive), the real judge (notes, item 18).
+- `moolakata.mcp.x__who__mutmut_8` — equivalent: a missing header read as `"XXXX"` in place of `""`: neither starts `bearer `, so both give no token (notes, item 13b).
+- `moolakata.mcp.x__who__mutmut_17` — equivalent: no bearer token read as `"XXXX"` in place of `""`: `tokens.find` refuses both (no `mkt_` prefix) without reading anything (notes, item 13b).
+- `moolakata.mcp.x__who__mutmut_23` — equivalent: `tokens.find` called with `""` too: it refuses it by its prefix check before reading anything, so the `if raw` gives the same None (see doubt 2).
+- `moolakata.mcp.x__who__mutmut_45` — equivalent: `"www-authenticate"`: Starlette writes every response header name in lower case, so the bytes on the wire are the same (checked: `JSONResponse(headers=…).raw_headers`).
+- `moolakata.mcp.x__who__mutmut_46` — equivalent: `"WWW-AUTHENTICATE"`, the same.
+
+Proof: `EpiphanySoft/MoolaKata:47461380935`, killed 21, survived 6 (the six queued), about 31 minutes.
+
+Doubts:
+1. _who_64, 68 (the caller's `admin`): no tool of S10.9.5 reads `caller.admin` today, so neither change differs through `/mcp`; killed by the direct test as S10.9.3's rule (a token never reaches Settings), the caller being an admin's. 64 (`None`) is killed by `admin is False`: `Caller.admin` is a bool, and a None would reach `categories`' `merge=c.admin and not fixed` as null. If a token caller's `admin` being falsy is judged enough, 64 moves to `equivalent:`.
+2. _who_23: queued `equivalent:` rather than `remove:`, since notes item 22 keeps a second guard; but this one can't be tested directly without standing in for `tokens.find` (notes item 6), whose own prefix check makes it unreachable. If it's judged a guard restating another, it is `remove:` (or kept per item 22, untestable).
+3. _date_3, 9: `_date`'s refusal is reached by no call (its tool's schema, `_invalid`, refuses a malformed date first, and `_call` reads only a Problem's words), so per notes item 3 also `remove:` if judged otherwise: the `try` could go, or its status be any.
