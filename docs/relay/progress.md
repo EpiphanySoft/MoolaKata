@@ -87,3 +87,59 @@ Doubts for the coordinator:
    app's listener always does (host commands come over the Unix socket, never `/ui`). Killed by
    the direct test (notes 3); `shape:` line if wanted: the `"-"` branch matters only to an ASGI
    server that omits the client.
+
+## Batch 51
+
+`keys/breakglass.py` `BreakGlass.__init__`; `keys/master.py` `hkdf`, `key_id`, `_unb64`,
+`Keyring.from_json`, `_aad`, `unwrap`, `read_keyring`, `DataKeys.derive`: 25 survivors.
+Touched: `web/server/tests/test_keys.py`, `web/server/tests/test_keys_edges.py`.
+
+Counts: killed 20 (18 by the proof, 2 killed (local), below), standing 0, queued 5, bug 0, still left 0.
+
+Tests: `test_a_keyring_made_before_opens_to_the_same_data_key_and_keys` (a known keyring, pinned
+as text, unwraps under its master key to its data key, which derives pinned database, receipts
+and secrets keys: S15.3, S14.6, a copy opens with the keys of its day in every later version;
+kills `hkdf`, `_aad` and every `derive` label), `test_a_master_key_id_is_the_first_16_hex_digits_of_its_labelled_hash`
+(S15.3.5), `test_a_keyring_the_start_cant_use_is_refused_in_these_words` (the missing-keyring and
+not-a-keyring refusals pinned whole, and a `nonce` or `wrapped` with a character outside base64
+refused, never read by skipping it), and `test_a_break_glass_takes_no_code_before_it_issues_one_by_either_of_its_guards`
+(S15.5.2: the no-code guard alone, with the monotonic clock below its zero, and the initial expiry
+alone, with a hash set by hand and no issue, at the clock's 0.0 and 1000.0; notes 22 style).
+`test_a_keyring_changed_on_disk_does_not_unwrap` now pins its refusal whole (a host command shows
+it, S15.7.2): `match=` found the words inside the `XX…XX` change. Stubbed: `time.monotonic` only
+(the clock). No other stubs.
+
+Queued (the writer, `Keyring.to_json`, always writes `previous` and `dataKeyId`, since the first
+keyring format (#7); no installs, so no keyring without them exists):
+- `moolakata.keys.master.xǁKeyringǁfrom_json__mutmut_55`: remove: `previous`'s default `[]` is read only for a keyring no version writes (None there fails to iterate).
+- `moolakata.keys.master.xǁKeyringǁfrom_json__mutmut_57`: remove: the same default, left out.
+- `moolakata.keys.master.xǁKeyringǁfrom_json__mutmut_61`: remove: `dataKeyId`'s default `""` is read only for a keyring no version writes (None there is as unknown as "": every caller tests truth or equality with a real id).
+- `moolakata.keys.master.xǁKeyringǁfrom_json__mutmut_63`: remove: the same default, left out.
+- `moolakata.keys.master.xǁKeyringǁfrom_json__mutmut_67`: remove: the same default, "XXXX".
+
+Proof: `EpiphanySoft/MoolaKata:47466104503`, failure by a memory stop (job `mutate keys.n-2`,
+"stopping: 12.0 GB past the 12 GB limit"): killed 18, not run 7 (the 5 queued above, and the two
+below). Every test that opens a store reads the keyring, so `read_keyring`'s changes reach them all
+(notes 23, 28).
+
+Proof pending: memory (killed (local): the scratch-copy trial showed each killed by
+`test_a_keyring_the_start_cant_use_is_refused_in_these_words`):
+- `moolakata.keys.master.x_read_keyring__mutmut_3`
+- `moolakata.keys.master.x_read_keyring__mutmut_4`
+
+No next batch on this lane, so no changes left unrun carry over.
+Every change was tried first on a scratch copy (notes 1), with the same outcome.
+
+Doubts for the coordinator:
+1. The five `from_json` defaults: with them gone, a keyring missing either field is refused at
+   the start like one missing `masterKeyId` ("cannot be read: 'previous'"), R3.11's spirit for a
+   file the server reads. If the owner keeps them instead, a direct test (notes 3) would pin
+   "a keyring without them reads as never rotated, its data key unnamed".
+2. `BreakGlass.__init___4` (`_until = 1.0`) is told apart only at a clock reading in [0, 1)
+   (the test's 0.0), and `_2` only below 0.0: Python leaves a monotonic clock's zero undefined,
+   so both are stated as rules, but on Linux the clock never reads there. If that reads as too
+   contrived, `_2` and `_4` move to `equivalent:` (the other guard refuses at every real reading)
+   and the test keeps only the hand-set hash at 1000.0 (`_3`).
+3. The known keyring and the derived keys are pinned as hex: no requirement names the database,
+   receipts or secrets labels or the keyring's associated data, but changing any of them makes
+   every existing copy unopenable, which S15.3 and S14.6 forbid.
