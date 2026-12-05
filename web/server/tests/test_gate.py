@@ -632,3 +632,127 @@ def test_a_receipts_sealed_bytes_are_held_in_its_file_and_none_in_the_calls_body
         assert call.body == b"" and call.json() == {}
     finally:
         call.file.unlink()
+
+
+def _made_now(srv, routes: dict):
+    """An app of its own whose routes are made through the link gate as the test runs: the
+    routers' own are made as they are imported, so these state what making one does."""
+    from fastapi import FastAPI
+    from starlette.testclient import TestClient
+
+    app = FastAPI()
+    app.state.server = srv
+    for path, run in routes.items():
+        app.add_api_route(path, run, methods=["POST"])
+    return TestClient(app, base_url=ORIGIN, client=LOOPBACK)
+
+
+def _asked(side: Side, h: dict, body: bytes) -> signing.Asked:
+    """The call an answer to these headers answers, as its caller checks it."""
+    public = keys.raw_public(side.key.public_key())
+    return signing.Asked(
+        h[side.scheme.h("Nonce")], signing.fingerprint(public), signing.body_hash(body)
+    )
+
+
+def test_a_route_through_the_gate_takes_its_paths_parameters_and_answers_its_work_signed(
+    link_side,
+):
+    # The gate's route is the function's own, as FastAPI reads it: the request, then the
+    # function's parameters other than its call, each by name; the function is given the call
+    # its finder found and its path's values, and what it gives is answered signed to the call
+    # (link-protocol.md §3.3).
+    import inspect
+
+    from moolakata.links.gate import Call
+
+    gate, seen = link_routes.gate, {}
+
+    def probe(call, thing: str):
+        """A probe's own words."""
+        seen["call"] = call
+        return {"thing": thing}
+
+    run = gate.route(link_routes.link_in("ping"))(probe)
+    assert run.gate is gate, "for the test that every signed route goes through one"
+    assert (run.__name__, run.__qualname__, run.__doc__) == (
+        probe.__name__,
+        probe.__qualname__,
+        probe.__doc__,
+    )
+    only = inspect.Parameter.KEYWORD_ONLY
+    assert inspect.signature(run) == inspect.Signature(
+        [
+            inspect.Parameter("request", only, annotation=Request),
+            inspect.Parameter("thing", only, annotation=str),
+        ]
+    )
+    srv, path, body = link_side.srv, "/probe/x", b'{"a":1}'
+    h = link_side.headers(path, body)
+    with _made_now(srv, {"/probe/{thing}": run}) as c:
+        r = c.post(path, content=body, headers=h)
+    assert r.status_code == 200 and r.json() == {"thing": "x"}, r.text
+    signing.verify_answer(
+        keys.own_public(srv)[0], 200, r.content, _asked(link_side, h, body), r.headers
+    )
+    call = seen["call"]
+    assert isinstance(call, Call) and call.srv is srv
+    assert call.found.id == link_side.counted and call.body == body and call.file is None
+
+
+def test_a_routes_sealed_bytes_go_to_a_file_only_where_it_takes_files_and_go_once_answered(
+    link_side,
+):
+    # The gate's step 4: sealed bytes (`application/octet-stream`) are written to a file as they
+    # come only on a route made to take files (a receipt's delivery); any other route reads
+    # them as its body. The file is the route's to read while it works, and gone once answered.
+    gate, seen = link_routes.gate, {}
+
+    def held(call):
+        kept = call.file.read_bytes() if call.file is not None else None
+        seen[call.request.url.path] = (call.file, kept, call.body)
+        return {}
+
+    find = link_routes.link_in("ping")
+    routes = {"/plain": gate.route(find)(held), "/files": gate.route(find, files=True)(held)}
+    body = b"s" * 1000
+    with _made_now(link_side.srv, routes) as c:
+        for path in routes:
+            h = link_side.headers(path, body, body_kind="file")
+            assert c.post(path, content=body, headers=h).status_code == 200, path
+    assert seen["/plain"] == (None, None, body)
+    file, kept, in_memory = seen["/files"]
+    assert kept == body and in_memory == b""
+    assert not file.exists()
+
+
+def test_a_route_through_the_gate_answers_its_refusals_and_its_faults_signed(link_side):
+    # link-protocol.md §7: a refusal the gate makes (here a body past the route's cap) or the
+    # route's work makes is answered with its code and status, and a fault in the route's
+    # work as `server-error`, 500; each signed to the call, as it carried a nonce.
+    gate, find = link_routes.gate, link_routes.link_in("ping")
+
+    def refuses(call):
+        raise signing.Refused("file-refused", "The file isn't named.")
+
+    def fails(call):
+        raise RuntimeError("a fault in the route's work")
+
+    def small(call):
+        return {}
+
+    routes = {
+        "/refuses": gate.route(find)(refuses),
+        "/fails": gate.route(find)(fails),
+        "/small": gate.route(find, max_body=4)(small),
+    }
+    expected = {"/refuses": (403, "file-refused"), "/fails": (500, "server-error")}
+    expected["/small"] = (413, "too-large")
+    srv, body = link_side.srv, b'{"a":1}'  # 7 bytes: past the small route's 4
+    with _made_now(srv, routes) as c:
+        for path, (status, code) in expected.items():
+            h = link_side.headers(path, body)
+            r = c.post(path, content=body, headers=h)
+            assert (r.status_code, r.json()["code"]) == (status, code), (path, r.text)
+            asked = _asked(link_side, h, body)
+            signing.verify_answer(keys.own_public(srv)[0], status, r.content, asked, r.headers)
