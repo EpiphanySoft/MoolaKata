@@ -1,7 +1,9 @@
 """The store's machinery at its edges (requirements S14, S15.6, S15.7): the copies on the host,
 backups, restores and re-encryption, in the cases the main tests (test_store.py) don't reach."""
 
+import dataclasses
 import datetime as dt
+import hashlib
 import json
 import os
 import shutil
@@ -176,6 +178,111 @@ def test_a_copy_rewritten_under_a_new_key_takes_its_receipts_and_keeps_its_manif
     assert list(manifest["files"]) == ["keyring"]
     assert manifest["mac"] == maintenance.manifest_mac(manifest, new)
     assert (bad / "manifest.json").read_text() == "{"
+
+
+def test_a_backup_rewritten_under_a_new_key_keeps_its_earlier_phrases_and_a_whole_manifest(
+    store, keyed_config, master_key
+):
+    """S15.7.2, S14.6: a backup's keyring, wrapped under this phrase, keeps the list of the
+    phrases it was under before (S15.7.1); its manifest names each of its files' size and hash
+    and the master key it is under, signed under the new data key, so it checks out whole. A
+    receipts folder found in it is no part of a backup, which is the database and its keyring
+    only, and is left as it is."""
+    old, new = store.keys.data_key, master.new_data_key()
+    old_keys = master.DataKeys.derive(old)
+    b = keyed_config.backup_dir / "moolakata-20261001-000000"
+    b.mkdir(parents=True)
+    earlier = master.Previous(master.key_id(os.urandom(16)), dt.datetime(2026, 9, 1, tzinfo=dt.UTC))
+    master.write_keyring(b / "keyring", dataclasses.replace(store.keys.ring, previous=(earlier,)))
+    _tiny(b / "moolakata.db", old_keys.sqlcipher_key)
+    (b / "receipts").mkdir()
+    files.write(b / "receipts" / "r.mkr", [b"ok"], old_keys.receipts.public_key(), "r")
+    receipt = (b / "receipts" / "r.mkr").read_bytes()
+    stale = {"bytes": 1, "sha256": "0" * 64}
+    made = "2026-10-01T00:00:00+00:00"
+    (b / "manifest.json").write_text(
+        json.dumps({"made": made, "files": {"keyring": stale}, "masterKey": "mk-stale"})
+    )
+    copies.reencrypt_with(copies.find(keyed_config, b.name), old, new, master_key)
+    ring = master.read_keyring(b / "keyring")
+    assert ring.previous == (earlier,) and master.unwrap(master_key, ring) == new
+
+    def entry(p) -> dict:
+        return {"bytes": p.stat().st_size, "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
+
+    manifest = json.loads((b / "manifest.json").read_text())
+    assert manifest == {
+        "made": made,
+        "files": {"keyring": entry(b / "keyring"), "moolakata.db": entry(b / "moolakata.db")},
+        "masterKey": master.fingerprint(master_key),
+        "mac": maintenance.manifest_mac(manifest, new),
+    }
+    maintenance.check_backup(b, master_key)
+    assert (b / "receipts" / "r.mkr").read_bytes() == receipt
+
+
+def test_a_copy_whose_database_a_stopped_run_rekeyed_only_takes_its_keyring(
+    store, keyed_config, master_key
+):
+    """S15.7.2: a run stopped between a copy's database and its keyring is carried on: the
+    database, already under the new data key, is left as it is and the copy takes its new
+    keyring, nothing left beside it."""
+    old, new = store.keys.data_key, master.new_data_key()
+    new_keys = master.DataKeys.derive(new)
+    older = keyed_config.data_dir / "pre-upgrade"
+    db = older / "moolakata-before-0009-20261001-000000.db"
+    _tiny(db, new_keys.sqlcipher_key)
+    master.write_keyring(db.with_suffix(".keyring"), store.keys.ring)
+    copies.reencrypt_with(copies.find(keyed_config, db.name), old, new, master_key)
+    copy.verify(db, new_keys.sqlcipher_key)
+    assert copies.find(keyed_config, db.name).ring.data_key_id == master.data_key_id(new)
+    assert sorted(p.name for p in older.iterdir()) == [db.name, db.with_suffix(".keyring").name]
+
+
+def test_a_copy_made_before_a_migration_without_its_keyring_is_removed(store, keyed_config):
+    """S15.7: Settings removes a pre-upgrade copy whose keyring beside it is gone, as it
+    lists it."""
+    c = _pre_upgrade(keyed_config, store, "0009", None)
+    copies.remove(c)
+    assert copies.copies(keyed_config) == []
+    assert list((keyed_config.data_dir / "pre-upgrade").iterdir()) == []
+
+
+def test_forgetting_a_previous_key_drops_only_it_from_the_keyring(keyed_config, master_key):
+    """S15.7.1.4: the keyring loses that one earlier phrase from its list and keeps everything
+    else, so the phrase still opens it."""
+    ring = master.read_keyring(keyed_config.keyring_path)
+    at = dt.datetime(2026, 9, 1, tzinfo=dt.UTC)
+    gone = master.Previous(master.key_id(os.urandom(16)), at)
+    kept = master.Previous(master.key_id(os.urandom(16)), at + dt.timedelta(days=1))
+    master.write_keyring(
+        keyed_config.keyring_path, dataclasses.replace(ring, previous=(gone, kept))
+    )
+    assert copies.forget_previous(keyed_config, master.fingerprint(gone.master_id))
+    after = master.read_keyring(keyed_config.keyring_path)
+    assert after == dataclasses.replace(ring, previous=(kept,))
+    assert master.unwrap(master_key, after) == master.unwrap(master_key, ring)
+
+
+def test_a_copy_is_written_into_a_private_folder_made_on_its_way(tmp_path):
+    """S14.1.3, S14.2: an export makes the folders up to its copy, the copy's own 0700 whatever
+    the process's umask (as `pre-upgrade/` is at the first migration's copy), and leaves the
+    copy alone in it, 0600, opening under its key."""
+    from moolakata.store.db import make_engine
+
+    _tiny(tmp_path / "live.db", "k")
+    engine = make_engine(tmp_path / "live.db", "k")
+    dest = tmp_path / "data" / "pre-upgrade" / "moolakata-before-0009-20261001-000000.db"
+    umask = os.umask(0o022)
+    try:
+        copy.export(engine, dest, "k")
+    finally:
+        os.umask(umask)
+        engine.dispose()
+    assert dest.parent.stat().st_mode & 0o777 == 0o700
+    assert dest.stat().st_mode & 0o777 == 0o600
+    assert list(dest.parent.iterdir()) == [dest]
+    copy.verify(dest, "k")
 
 
 def test_a_file_made_as_root_is_given_to_the_servers_account(tmp_path, monkeypatch):
