@@ -323,6 +323,63 @@ def test_a_database_that_fails_to_open_for_another_reason_refuses_the_start(
         maintenance.open_store(keyed_config, master_key)
 
 
+def test_the_data_directory_is_made_private_with_the_folders_above_it(tmp_path, keyed_config):
+    """S14.2: the data directory is 0700 whatever the umask, and taking its lock on a new
+    server makes it with any folder above it that's missing."""
+    config = dataclasses.replace(keyed_config, data_dir=tmp_path / "srv" / "moolakata" / "data")
+    umask = os.umask(0o022)
+    try:
+        held = maintenance.lock_data_dir(config, "a test holds it")
+    finally:
+        os.umask(umask)
+    held.close()
+    assert os.stat(config.data_dir).st_mode & 0o777 == 0o700
+    assert (config.data_dir / maintenance.LOCK_FILE).exists()
+
+
+def test_opening_the_store_sets_a_looser_database_file_back_to_private(
+    store, keyed_config, master_key
+):
+    """S14.2: the database is 0600 like the data directory's other files; one found looser (a
+    restore's copy, an image's) is set back when the store opens."""
+    store.db.dispose()
+    os.chmod(keyed_config.db_path, 0o644)
+    maintenance.open_store(keyed_config, master_key).db.dispose()
+    assert os.stat(keyed_config.db_path).st_mode & 0o777 == 0o600
+
+
+def test_a_backup_on_the_host_is_refused_while_a_reencryption_is_pending(keyed_config, master_key):
+    """S15.4.7: with the server stopped the store opens read only, running nothing pending, so
+    a re-encryption waiting refuses the backup and says how to finish it."""
+    _journal(keyed_config, {})
+    with pytest.raises(RefuseStart) as refused:
+        maintenance.open_store(keyed_config, master_key, read_only=True)
+    assert str(refused.value) == (
+        "a re-encryption is pending: start and unlock the server so it finishes first"
+    )
+
+
+def test_a_reencryption_on_the_host_is_the_hosts_and_refuses_another_phrase(
+    keyed_config, master_key
+):
+    """S15.7.2: words that aren't this server's phrase are refused as such, and a run started
+    on the host is the host's in its journal, which its report and Activity carry on (Settings
+    › Key Storage says why one ran). A database under neither key stops this one at the
+    re-keying, so the journal is read while it is still pending, with no backup to make."""
+    from moolakata.store import reencrypt as journaled
+    from moolakata.store.db import Database, make_engine
+
+    unlocked = master.unlock_keys(keyed_config, master_key)
+    _tiny(keyed_config.db_path, "x'" + "00" * 32 + "'")
+    store = maintenance.Store(Database(make_engine(keyed_config.db_path, None)), unlocked)
+    with pytest.raises(master.WrongPhrase) as refused:
+        maintenance.reencrypt(keyed_config, store, os.urandom(16))
+    assert str(refused.value) == "those words are not this server's key"
+    with pytest.raises(RefuseStart, match="opens under neither data key"):
+        maintenance.reencrypt(keyed_config, store, master_key)
+    assert journaled.journal(keyed_config)["why"] == "host"
+
+
 def test_a_reencryption_already_scheduled_runs_as_scheduled(store, keyed_config, master_key):
     """S15.7.2: on the host, a run already in the journal is carried out with its own choices;
     the ones given now don't replace them."""
@@ -679,6 +736,25 @@ def test_a_run_stopped_among_the_copies_redoes_none_already_done(
     done = journaled.run(keyed_config, master_key)
     assert calls == [second.name]
     assert done["copies"] == {first.name: "left", second.name: "left"}
+
+
+# ---------- the records (S10.3, S14.1.2) ----------
+
+
+def test_a_shareable_kind_has_its_own_share_record_equal_only_to_itself():
+    """S10.3, S14.1.2: each shareable kind's grants are records of a class of its own, named
+    for it and carrying its kind; like every record, one is equal only to itself, so two
+    grants alike are still two."""
+    from moolakata.store.entities.sharing import SHARE_ENTITIES, ItemShare, _share
+
+    for kind, cls in SHARE_ENTITIES.items():
+        assert issubclass(cls, ItemShare) and cls.kind == kind
+    assert SHARE_ENTITIES["gift-plan"].__name__ == "GiftPlanShare"
+    made = _share("NoteShare", "note")
+    assert issubclass(made, ItemShare)
+    assert (made.__name__, made.kind) == ("NoteShare", "note")
+    a, b = (made(id="NoteShr_1", targetId="Note_1", accessClassId="read") for _ in range(2))
+    assert a != b and len({a, b}) == 2
 
 
 # ---------- the column types (S14.9, R1.9) ----------
@@ -1077,6 +1153,38 @@ def test_a_migration_that_leaves_a_broken_reference_is_refused(tmp_path, monkeyp
     engine.dispose()
     (made,) = copies_dir.glob("moolakata-before-*.db")
     assert not made.with_suffix(".keyring").exists()
+
+
+def test_the_copy_a_failed_migration_names_is_under_the_data_key(
+    keyed_config, master_key, monkeypatch
+):
+    """S14.1, S14.1.3: the database's copy made before a migration, the way back from one that
+    fails, is encrypted under the database's own key: it opens with that key and not without
+    one."""
+    from moolakata.store import migrate
+    from moolakata.store.db import WrongKey, connect, make_engine
+
+    def broken(cfg, target):  # a revision that leaves a reference to nothing
+        conn = cfg.attributes["connection"]
+        conn.exec_driver_sql("CREATE TABLE p (id TEXT PRIMARY KEY)")
+        conn.exec_driver_sql("CREATE TABLE c (pid TEXT REFERENCES p (id))")
+        conn.exec_driver_sql("INSERT INTO c VALUES ('gone')")
+
+    key = master.unlock_keys(keyed_config, master_key).keys.sqlcipher_key
+    engine = make_engine(keyed_config.db_path, key)
+    with engine.begin() as conn:
+        conn.exec_driver_sql(f'CREATE TABLE "{migrate.VERSION_TABLE}" (version_num TEXT)')
+        conn.exec_driver_sql(
+            f"INSERT INTO \"{migrate.VERSION_TABLE}\" VALUES ('{sorted(migrate.known())[-2]}')"
+        )
+    engine.dispose()
+    monkeypatch.setattr(migrate.command, "upgrade", broken)
+    with pytest.raises(RefuseStart, match="restore the copy made before it"):
+        maintenance.open_store(keyed_config, master_key)
+    (made,) = (keyed_config.data_dir / "pre-upgrade").glob("moolakata-before-*.db")
+    copy.verify(made, key)
+    with pytest.raises(WrongKey):
+        connect(made, None)
 
 
 def test_a_revision_is_generated_with_the_next_number(monkeypatch):
