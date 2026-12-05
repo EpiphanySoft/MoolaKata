@@ -106,3 +106,17 @@ Proof: `pguerrant/MoolaKata:47440131180`, success: killed 39 (38 and batch 5's r
 Doubts:
 1. 6 and 9 (`price_ahead` asked for today, not the day) change no value, only how many times prices are asked (three asks for two accounts, not one); they are killed by counting `_tiers`' asks, the rule `price_ahead` states (a read over many accounts asks once per owner). If that is not a rule you want pinned, they are `equivalent:` (and `remove:` with the `day` parameter).
 2. Outside the batch: a save's portfolio row gets its `updatedAt` from the store's flush stamp (`mapping._touch`, its own clock reading; `_portfolio_update`'s `p.updatedAt = clock.now()` is another), so under a moving clock the row and its accounts' rows carry different instants. Store-wide, not pinned here; for note 24's owner if it matters.
+
+## Batch 7
+
+Files: `web/server/tests/test_portfolios.py` (two tests added). Real users, an account and portfolios made and shared through the API; the activity entry read as its row in an unscoped session. Nothing stubbed.
+
+Counts: killed 17, standing 0, queued 1, bug 0, still left 0 (18).
+
+- killed: a portfolio is made with the benchmark and notes chosen (`_portfolio_create` 13, 14, 18, 19); its making is recorded as "portfolio.created" by its maker, about it, owned by its maker (who-columns, note 13a: 31-34, 38-44); a reader of a shared portfolio is refused a delete, and a change with a stale version, as a reader ("share-read-only", "You can read this portfolio but not change it."), not as a non-owner or as stale (`_portfolio_editable` 4, 8).
+- x__portfolio_create__mutmut_24: equivalent: `_set_members`' `by` is read only when it takes an account out, and a new portfolio has no accounts to take out, so the saver passed on create is never read.
+
+Proof: `pguerrant/MoolaKata:47447052807`, success: killed 17, survived 1 (the 1 queued).
+
+Doubts:
+1. `_portfolio_editable` at "write" is a second guard beside `_portfolio_update`'s own "write" check and `_portfolio_delete`'s "deletable" check; it differs only in which refusal a reader gets first (a reader's 403 before a stale version's answer or an owner-only words). Killed as that rule (note 22 style); if the refusal's order is no rule, 4 and 8 are `equivalent:`.
