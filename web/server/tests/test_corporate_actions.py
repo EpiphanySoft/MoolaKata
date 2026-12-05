@@ -188,3 +188,35 @@ def test_cash_sent_with_an_action_that_pays_none_is_refused_at_it(jane, kind, fi
     a, fb = _holding(jane)
     r = _action(jane, a, fb, kind, cashPerShare="5.00", **fields)
     assert [e[0] for e in _refused(r)] == ["cashPerShare"]
+
+
+def test_undoing_an_action_deletes_its_live_leg_and_no_other_row_pointing_at_it(server, jane):
+    """S2.4: deleting either leg of an action deletes the other, by who deleted it. A row of
+    another kind pointing at the leg, or a leg deleted already (by someone else, earlier), is
+    left as it is: no save makes either, so both are made by hand."""
+    from moolakata import corporate, ids
+    from moolakata.store.entities.accounts import Transaction
+
+    bob = make_user(server, "bob").id
+    a, fb = _holding(jane)
+    act = saved(_action(jane, a, fb, "symbol-change", newSymbol="META"))
+    old_id, leg_id = [t["id"] for t in act["transactions"]]
+    earlier = T0 - dt.timedelta(days=1)
+    with server.db.tx(unscoped="test") as s:
+        old = s.get(Transaction, old_id)
+
+        def pointing(kind):
+            return Transaction(id=ids.new_id("Txn"), accountId=a, date=old.date, kind=kind,
+                               amount=old.amount, instrumentId=fb, createdById=old.createdById,
+                               transferId=old_id)  # fmt: skip
+
+        other, gone = pointing("buy"), pointing("symbol-change")
+        gone.mark_deleted(bob, earlier)
+        s.add_all([other, gone])
+        s.flush()
+        jane_id = old.createdById
+        corporate.undo(s, jane_id, old)
+        after = {t: (s.get(Transaction, t).deletedById, s.get(Transaction, t).deletedAt)
+                 for t in (leg_id, other.id, gone.id)}  # fmt: skip
+        s.rollback()  # the hand-made rows never kept
+    assert after == {leg_id: (jane_id, T0), other.id: (None, None), gone.id: (bob, earlier)}
