@@ -43,3 +43,47 @@ Doubts for the coordinator:
    always text, so through the pipe a None key can't arrive. Killed by a direct `from_json` test
    (notes 3); the `shape:` line: the reader's JSON decoding already makes a key text, so the check
    only matters to a direct caller.
+
+## Batch 50
+
+`auth/sessions.py` `create`, `find`; `auth/tokens.py` `new_token`; `ui/session.py` `info`,
+`_address`, `_signed_in`, `_note_address`: 37 survivors. Touched: `web/server/tests/test_auth_edges.py` only.
+
+Counts: killed 34, standing 0, queued 3, bug 0, still left 0.
+
+Tests: `test_a_sign_in_from_a_new_address_is_the_users_own_doing_recorded_and_emailed` (S10.1.9:
+each session records its sign-in address; the `signin` and `signin.new-address` entries' actor,
+subject kind and id, owner and `forAdmins` False; the notice's recipient, subject and whole body),
+`test_a_sign_in_from_a_new_address_by_a_user_without_an_email_sends_nothing`,
+`test_a_request_with_no_client_address_counts_as_a_dash` (direct, notes 2),
+`test_a_session_token_of_up_to_100_characters_is_looked_up_and_a_longer_one_never` (hand-made
+session rows whose hashes are a 100- and a 101-character token's, notes 22 style), and
+`test_a_token_is_256_random_bits_in_43_url_safe_characters_kept_as_its_sha_256`. `find`'s `_22`,
+`_24` (the lifetimes' `>=`) and `_29`, `_30` (the "expired" text) were already caught by #772's
+`test_the_prune_removes_the_sessions_sign_in_calls_expired_and_counts_them`, merged after the
+rest round's run. Sign-ins go through the API from a client with a chosen address. No stubs.
+
+Queued:
+- `moolakata.auth.tokens.x_new_token__mutmut_2`: equivalent: `secrets.token_urlsafe(None)` takes the default entropy, 32 bytes, the same as `token_urlsafe(32)`.
+- `moolakata.ui.session.x_info__mutmut_3`: equivalent: every read in the block is `settings.get`, an explicitly unscoped statement, so the session's user (or none) changes nothing read.
+- `moolakata.ui.session.x__signed_in__mutmut_26`: equivalent: `for_admins=None` is left out of the insert and stored as `forAdmins`'s server default 0, the same as False; the entry object nothing reads before then.
+
+Proof: `EpiphanySoft/MoolaKata:47458326543`, success: killed 34, not run 3 (the three queued
+above: no test is mapped to their lines; the round's records show them surviving). Every change
+was tried first on a scratch copy (notes 1), with the same outcome.
+
+Doubts for the coordinator:
+1. `find_3` (`len(token) > 100` to `>= 100`): pinned as a rule, like batch 46's length bounds,
+   but no requirement names 100 and, unlike S9.8.4.2's, it bounds a cookie, not a checked answer.
+   Real tokens are 43 characters, so no stored session has a 100-character token (`shape:` the
+   bound only matters to a hand-made row). If it reads as note 14's tuning value, it moves to
+   `mark:` and the test goes.
+2. `find_29`, `_30`: `Found.ended`'s text "expired" is read only for its truth (`app.py`,
+   `ui/deps.py`; the event stream's "expired" is its own literal), so by note 4 it is unread
+   text; but #772's prune test already pins it, so the proof counts it killed. If you'd rather
+   it be `equivalent:`, that test would assert truth instead (`ended` could also be a bool:
+   `shape:`).
+3. `_address_2`: `request.client` is None only when an ASGI server gives no client address; the
+   app's listener always does (host commands come over the Unix socket, never `/ui`). Killed by
+   the direct test (notes 3); `shape:` line if wanted: the `"-"` branch matters only to an ASGI
+   server that omits the client.
