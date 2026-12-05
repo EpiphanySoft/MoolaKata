@@ -110,3 +110,47 @@ Proof pending: memory (batch 1's, 10 now, each killed in batch 1's scratch-copy 
 Doubts for the coordinator:
 1. Every function of this file that builds view SQL runs whenever a test makes a database, so its changes all reach every test: a proof of any of them that the job doesn't stop on is unlikely, whichever batch it's in (`_per_user` fit only because it is called for few tables). Later batches here will mostly be queued, but whatever they kill will likely land under "proof pending: memory" too; say if you'd rather they be proven another way (fewer workers, or a single-change job).
 2. `x__person__mutmut_43` changes `ordered`'s graph (its pattern is case-sensitive) without changing the order; I counted it equivalent. `ordered`'s own order isn't needed by SQLite at all (a view may be made before what it reads), which may matter when `ordered`'s survivors come up.
+
+## Batch 3
+
+Files: none (no test added: every change in `_gift_plan` and `_gift` is a case-only change to SQL text, or the unread `share` argument).
+
+Counts (29): killed 0, standing 0, queued 29, bug 0, still left 0.
+
+Queued (29):
+- `x__gift_plan__mutmut_8`: remove: `_root_body`'s `share` is never read (as batch 1's `x__root__mutmut_3`), so `_gift_plan`'s `"gift-plan"` goes nowhere.
+- `x__gift_plan__mutmut_4`: equivalent: SQL reads its words in any case (`select a.* from (`).
+- `x__gift_plan__mutmut_13`: equivalent: SQL reads names in any case (`_root_body("GIFTPLAN", …)` names `"GIFTPLANEffective"` and `_grants`' `"GIFTPLANShareEffective"`, the same views; neither matches `ordered`'s pattern, and `"AccessUser"`/`"AccessMember"` stay).
+- `x__gift_plan__mutmut_20`: equivalent: SQL reads its words and names in any case (the person join).
+- `x__gift_plan__mutmut_21`: equivalent: SQL reads its words and names in any case (the person join, uppercased).
+- `x__gift_plan__mutmut_26`: equivalent: SQL reads its words and names in any case (the WHERE).
+- `x__gift_plan__mutmut_30`: equivalent: SQL reads names in any case (`U.LOCAL`).
+- `x__gift_plan__mutmut_32`: equivalent: SQL reads its words and names in any case (the linked-server EXISTS; `"AccessUser"` is still named in the outer join and the body, so the view order keeps its edge).
+- `x__gift_plan__mutmut_35`: equivalent: SQL reads its words and names in any case (`and x."personid" = g."personid"`).
+- `x__gift_plan__mutmut_36`: equivalent: SQL reads names in any case (`X."PERSONID" = G."PERSONID"`).
+- `x__gift__mutmut_17`: equivalent: SQL reads names in any case (`G.ID`; its AS "targetId" stays).
+- `x__gift__mutmut_20`: equivalent: SQL reads names in any case (`G."OWNERID"`; its AS "userId" stays).
+- `x__gift__mutmut_27`: equivalent: SQL reads its words and names in any case (the owner part's FROM).
+- `x__gift__mutmut_28`: equivalent: SQL reads names in any case (the owner part's FROM, alias `G`).
+- `x__gift__mutmut_31`: equivalent: SQL reads names in any case (the owner's join; `"AccessUser"` is still named in the others part, so the order keeps its edge).
+- `x__gift__mutmut_37`: equivalent: SQL reads names in any case (`_for_recipient("G", "u")` in the owner part).
+- `x__gift__mutmut_39`: equivalent: SQL reads names in any case (`_for_recipient("g", "U")` in the owner part).
+- `x__gift__mutmut_45`: equivalent: SQL reads its words and names in any case (`whole`'s count subquery).
+- `x__gift__mutmut_46`: equivalent: SQL reads its words and names in any case (`whole`'s count subquery and `MIN(A.WRITABLE)`).
+- `x__gift__mutmut_73`: equivalent: SQL reads its words and names in any case (the others part's FROM).
+- `x__gift__mutmut_74`: equivalent: SQL reads names in any case (the others part's FROM, alias `G`).
+- `x__gift__mutmut_77`: equivalent: SQL reads names in any case (the gift persons join).
+- `x__gift__mutmut_79`: equivalent: SQL reads its words and names in any case (the gift plan join).
+- `x__gift__mutmut_83`: equivalent: SQL reads names in any case (the gift plan join's second line).
+- `x__gift__mutmut_85`: equivalent: SQL reads its words and names in any case (`join "giftplanaccess"`); `ordered`'s case-sensitive pattern loses GiftAccess's only GiftPlanAccess edge, and the order does change (GiftAccess 13th, before GiftPlanAccess 20th; 54th and 19th unmutated, checked), but SQLite makes a view before what it reads exists: `views.sync` with the change, and with GiftAccess made first of all, both succeed and the view reads (checked in-process, nothing in `src/` touched). The judge ignores the order, so no test is stricter (notes 18).
+- `x__gift__mutmut_95`: equivalent: SQL reads names in any case (`_for_recipient("G", "u")` in the others part).
+- `x__gift__mutmut_97`: equivalent: SQL reads names in any case (`_for_recipient("g", "U")` in the others part).
+- `x__gift__mutmut_99`: equivalent: SQL reads its words and names in any case (`group by g.id, a."userid"`).
+- `x__gift__mutmut_100`: equivalent: SQL reads names in any case (`GROUP BY G.ID, A."USERID"`).
+
+As in batches 1 and 2, the equivalents could take `# pragma: no mutate`; that's a mark, so queued. Both functions run whenever the views are made, so every test reaches them (notes 28).
+
+Proof: nothing of batch 3 is counted killed, so it needs none (notes 20); no CI run. Proof pending: memory unchanged (batch 1's ten; nothing new).
+
+Doubts for the coordinator:
+1. `x__gift__mutmut_85` is the second change (after batch 2's `x__person__mutmut_43`) that changes `ordered`'s graph, and the first that changes the order it gives; both make no difference to SQLite. If `ordered`'s ordering is kept as a rule (each view after what it reads), these two are killable only by a test reading view names in any case, stricter than `ordered`'s own pattern; I counted them equivalent per notes 18. Worth a `remove:`/`shape:` line for `ordered` itself when its batch comes up.
