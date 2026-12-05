@@ -472,3 +472,46 @@ Doubts for the coordinator:
 3. `_probe_17` and `_41` (`timeout=None`) would let an unreachable own address hold an
    invitation or pairing code's request for good; queued `mark:` with the other timeouts as
    item 14 says, but the owner may want a bound stated.
+
+## Batch 10
+
+Files: `web/server/tests/test_config.py` (five tests, and five cases added to
+`test_a_section_name_or_path_of_the_wrong_kind_refuses_the_start`). Note 25: config.py is the
+same on MojoKata main as at 849031dd. No stand-ins: `parse` is given plain dicts, `load` a file
+written in `tmp_path`.
+
+Counts (36): killed 29, standing 0, queued 7, bug 0, still left 0.
+
+Queued:
+- `moolakata.config.x__proxy__mutmut_3` (`strict=None`): equivalent: `ipaddress.ip_network`
+  only tests `strict` for truth, so None reads as False.
+- `moolakata.config.x__proxy__mutmut_8` (`"XXXX"` for a non-text entry): equivalent: neither
+  `""` nor `"XXXX"` is an address, so both refuse as *not an address*.
+- `moolakata.config.x_load__mutmut_8`, `x_load__mutmut_10`, `x_load__mutmut_11`,
+  `x_parse__mutmut_192`, `x_parse__mutmut_204` (the file's path left out of `Config.path`):
+  remove: `Config.path` is read by nothing in `src/` or the tests; `load` hands it to `parse`
+  and `parse` stores it, and no requirement names it (`_10` also passes the path as `where`,
+  which formats to the same text).
+
+Tests: `test_a_refusal_says_where_and_what_the_operator_must_fix` (S13.6, S13.3, S15.4: the whole
+text of the [keys] refusal, a range written from one of its own addresses (`10.0.0.3/24`: a
+range, never *not an address*), a word and a number among the proxies, a blank and a number
+among the TLS names, the backups inside the data), the wrong-kind test's new cases (no [paths]
+section, a blank socket, each of the three paths relative),
+`test_a_refusal_of_a_files_content_names_the_file`,
+`test_a_port_from_1_to_65535_is_listened_on` (1, 8080, 65535 kept),
+`test_a_port_outside_1_to_65535_refuses_the_start` (0, 65536, `"8080"`),
+`test_what_the_file_leaves_out_takes_its_default` (S13.3: `moolakata`, proxy, every
+interface, 37373, no proxies, `/run/moolakata/sock`, no TLS).
+
+Each change was first tried on a scratch copy of the module tree (item 1): the 29 killed, the
+7 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:47468847115` (success): killed 29, survived 7 (all queued).
+Every counted kill shows killed.
+
+Doubts for the coordinator:
+1. The five `Config.path` changes are queued `remove:` rather than killed by a test that the
+   config remembers its file (note 3): no reader and no requirement makes that a rule. If the
+   coordinator reads it as one, `assert load(f).path == f` and `parse(raw, "x", p).path == p`
+   kill all five.
