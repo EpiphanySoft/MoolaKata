@@ -179,3 +179,19 @@ Counts: killed 18, standing 0, queued 1, bug 0, still left 0 (19).
 Proof: `pguerrant/MoolaKata:47472897620`, success: killed 18, survived 1 (the 1 queued).
 
 Doubts: none.
+
+## Batch 12
+
+Files: `web/server/tests/test_save.py` (two tests added, and the words pinned in `test_ids_made_in_the_browser_are_checked`). The file's own two stand-in kinds (an organisation and a donation, as its other tests use) saved through the API; `_fields` also called directly (note 2) with the organisation kind. Nothing stubbed. `ui/save.py` is the same at 849031dd and MojoKata main (note 25): nothing stale.
+
+Counts: killed 19, standing 0, queued 17, bug 0, still left 0 (36).
+
+- killed: a browser-made id is refused at the id in its own words: "Not an id of Orgzn.", "This computer's clock is off by more than a day.", "This id is already taken." (`_new_id` 8, 23, 31-33, 41, 51-53); a field the request model refuses is refused at its path, a list's item at the item (`causes.1`), coded by the refusal's kind, in the model's own words (`_fields` 5, 35, 39, 42, 43, 45, 47, 48); each refusal is named by its record, called directly (`_fields` 36, 40).
+- For the owner (note 3, counted killed): `_fields` 36 and 40 differ only through the direct test: `_Outcome.attempt` names every refusal `e.id or record_id`, the same record. remove: `record_id` from `_fields`' errors, or keep it as its docstring's rule.
+- x__fields__mutmut_8, _10 (`loc`), _23, _25, _28, _29 (`type`), _44, _46, _49, _50 (`msg`): remove: the `.get` defaults are never reached: pydantic's every error carries `loc`, `type` and `msg` (its `ErrorDetails` keys; an error made without a `loc` still reads `()`), so `err["loc"]` and the like say the same.
+- x__fields__mutmut_52, _53, _60, _61, _62, _63, _64: equivalent: unread text: the Problem's own code "invalid-request" and words "Some fields were not accepted." are never read: `_fields` runs only inside `_Outcome.attempt`, which, given errors, reads only those (note 4).
+
+Proof: `EpiphanySoft/MoolaKata:47478515068`, success: killed 19, survived 17 (the 17 queued).
+
+Doubts:
+1. The field test pins the words as the request model gives them (read from the model itself, not pydantic's English typed out), so a pydantic update changing its wording changes no test. If the rule is fixed MoolaKata words per refusal kind, that is a change to `_fields`, not a test.
