@@ -120,3 +120,18 @@ Proof: `pguerrant/MoolaKata:47447052807`, success: killed 17, survived 1 (the 1 
 
 Doubts:
 1. `_portfolio_editable` at "write" is a second guard beside `_portfolio_update`'s own "write" check and `_portfolio_delete`'s "deletable" check; it differs only in which refusal a reader gets first (a reader's 403 before a stale version's answer or an owner-only words). Killed as that rule (note 22 style); if the refusal's order is no rule, 4 and 8 are `equivalent:`.
+
+## Batch 8
+
+Files: `web/server/tests/test_portfolios.py` (five tests added). Real users, accounts and portfolios made and shared through the API; activity entries and the deleted row read in an unscoped session. `_portfolio_update` is also called directly (note 2) in a reader's own session with a plain context of the session and the caller's id. Nothing stubbed; one test fixes the clock through `clock._fixed` (the mockup's fixed clock, S12.9).
+
+Counts: killed 37, standing 0, queued 0, bug 1, still left 0 (38).
+
+- killed: a change trims the name and keeps the notes as written, cleared too (`_portfolio_update` 57, 58); each change is recorded as "portfolio.updated" by its saver, about the portfolio, owned by its owner, naming the fields it changed in the form's order, "accounts" last (62, 90-92, 95-99, 103-106, 109-112); a writer who can't see every account changes the rest, the unchanged accounts not judged (30-32); the change's own write check refuses a reader, called directly (a second guard behind `_portfolio_editable`, note 22: 6, 10); an account taken out names its saver (84, by batch 6's test); a writer may not delete it ("owner-only", "Only the portfolio's owner can do this.": `_portfolio_delete` 5, 9); the owner's delete names who deleted it and is recorded as theirs, about it (12, 15-18, 22-24, 27, 28).
+- x__portfolio_update__mutmut_89: bug: under a fixed clock (S12.9; also any two saves in the same microsecond), a save changing only a portfolio's accounts at the instant of its last save leaves its version as it was, so a copy read before it is not stale: `p.updatedAt = clock.now()` sets the same value, which the store's stamp (`mapping._touch`) counts as no change. With the change (`= None`) the version moves. Test `test_a_portfolios_version_moves_with_its_accounts_under_a_fixed_clock`, `xfail(strict=True)`; the change turns it XPASS, so the proof shows 89 killed.
+
+Proof: `pguerrant/MoolaKata:47454259127`, success: killed 38 (37 and the bug's, by its strict xfail).
+
+Doubts:
+1. 57 and 58 pin that a change keeps the notes as written (spaces kept), as the making does; no requirement says whether notes are trimmed. If they should be, it's a choice for both create and update, and 58 then is the rule's own test to rewrite.
+2. The bug (89) shows only under the fixed clock or two saves in one microsecond; a fix is the portfolio's version moved by hand (or a membership counter), not the stamp. If you rule a fixed clock outside what versions promise, 89 is `equivalent:` instead and the xfail test goes.
