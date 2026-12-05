@@ -518,3 +518,45 @@ Proof pending: memory: batch 1's ten, batch 5's three, batch 9's two, and batch 
 
 Doubts for the coordinator:
 1. `x__group__mutmut_58`/`59` and `x__connection__mutmut_41` are three more changes of `ordered`'s order without SQLite caring (eleven in all); batch 11 weighs `ordered` itself.
+
+## Batch 11
+
+Files: `web/server/tests/test_leaks.py` (batch 1's `test_a_per_user_view_declared_configurable_gives_its_user_configurable` now reads `select_sql` of Tag declared configurable and not, in place of calling `_per_user`; no stubs).
+
+Counts (14): killed 1 (killed (local), proof pending: memory), standing 0, queued 13, bug 0, still left 0.
+
+Killed (1): `x_select_sql__mutmut_37` (`_per_user(table, how.key, None)`: a per-user table declared configurable would give its user no `configurable`), by the declared-configurable test, which still kills batch 1's `_per_user` 9 and 10 (proven on batch 2's run with the test as it was; trial: both killed by it as it is now).
+
+Also queued beside a kill (notes 3), not counted again:
+- `x_select_sql__mutmut_37`: shape: no table is declared per-user and configurable (as batch 1's `x__per_user__mutmut_9`), so `how.configurable` is always False here.
+
+Queued (13):
+- `x__linked_item__mutmut_17`: equivalent: SQL reads names in any case (`I.ID`; its AS "targetId" stays).
+- `x__linked_item__mutmut_19`: equivalent: SQL reads names in any case (`u."userid"`; its AS "userId" stays).
+- `x__linked_item__mutmut_20`: equivalent: SQL reads names in any case (`U."USERID"`; its AS stays).
+- `x__linked_item__mutmut_30`: equivalent: SQL reads its words and names in any case (the viewers' AccessUser join, `json_each`'s `value`); `ordered` loses LinkedItemAccess's only AccessUser edge, order unchanged (checked).
+- `x__linked_item__mutmut_31`: equivalent: SQL reads names in any case (the same, uppercased: `V.VALUE`, `U.LOCAL`; same edge, order unchanged).
+- `x__linked_item__mutmut_48`: equivalent: SQL reads names in any case (the admins part's `I.ID`; a UNION part names no column).
+- `x__linked_item__mutmut_50`: equivalent: SQL reads names in any case (`m."userid"`).
+- `x__linked_item__mutmut_58`: equivalent: SQL reads its words and names in any case (`from "linkeditem" as i cross join "accessadmin" as m`); `ordered` loses LinkedItemAccess's only AccessAdmin edge and the order does change (LinkedItemAccess 9th; 35th unmutated, checked), but SQLite makes the view regardless: every view made in the changed order, and with LinkedItemAccess first, both succeed and the view reads (notes 18).
+- `x__linked_item__mutmut_59`: equivalent: as `x__linked_item__mutmut_58` (uppercased; same order change, same check).
+- `x_ordered__mutmut_5`: equivalent: `split(None, 1)` keeps the `"<name>" AS` header in what `_NAMES` reads, and `n != name` drops the view's own name again: the same graph and order (checked).
+- `x_ordered__mutmut_14`: equivalent: every name `_NAMES` finds in a view's body is a view (`n in sql` is always true) and no body names its own view, so `or` gives the same graph and order (checked); both guards hold for every view today.
+- `x_ordered__mutmut_15`: remove: `ordered`'s graph is not needed. The change drops every edge, so views are made in `all_sql`'s order (bases, then tables), and every view is still made and reads (checked: all 92 views made on an empty schema in that order and in its reverse, then each read); SQLite makes a view before what it reads exists, as the thirteen order changes of batches 2–11 showed (`x__person__mutmut_43`, `x__gift__mutmut_85`, `x__donation__mutmut_71`/`72`, `x__receipt__mutmut_66`, `x__alert__mutmut_55`, `x__user__mutmut_63`/`64`, `x__group__mutmut_58`/`59`, `x__connection__mutmut_41`, `x__linked_item__mutmut_58`/`59`). `create_all_sql` could return `all_sql`'s values; `ordered`, `_NAMES` and the `TopologicalSorter` import would go. (If the order is kept as a rule instead, its pattern should read names in any case, which would also make the thirteen killable.)
+- `x_drop_all_sql__mutmut_6`: equivalent: SQL reads its words in any case (`select name from sqlite_master where type = 'view'`; the `'view'` literal is unchanged).
+
+As in batches 1 to 10, the case-only equivalents could take `# pragma: no mutate`; that's a mark, so queued. Every function here runs whenever the views are made, or (`drop_all_sql`) whenever they are made again (notes 28).
+
+In-process check (as batch 6's): all 14 make and read, no column name changes, rows equal (LinkedItemAccess 11 rows); `select_sql` 37 and `ordered` 5, 14 change no view and no order; `ordered` 15 changes the order and every view is made in it. Scratch-copy trial (as batch 9's): `select_sql` 37 killed, the 13 queued survived.
+
+Proof: `select_sql` runs whenever the views are made (notes 28): its kill is "killed (local)" under proof pending: memory; the 13 queued need no proof (notes 20). No CI run.
+
+Proof pending: memory (the lane's whole list, 19, each killed in a scratch-copy trial):
+- batch 1 (10): `x_has_view__mutmut_9`, `x_has_view__mutmut_10`, `x_has_view__mutmut_14`, `x__cols__mutmut_12`, `x__cols__mutmut_15`, `x__cols__mutmut_16`, `x__access_user__mutmut_3`, `x__access_user__mutmut_5`, `x__access_user__mutmut_6`, `x__access_member__mutmut_3`;
+- batch 5 (3): `x__receipt_target__mutmut_16`, `x__receipt_target__mutmut_17`, `x__receipt_target__mutmut_20`;
+- batch 9 (2): `x__activity__mutmut_65`, `x__activity__mutmut_66`;
+- batch 10 (3): `x__per_user_body__mutmut_2`, `x__per_user_body__mutmut_3`, `x__per_user_body__mutmut_5`;
+- batch 11 (1): `x_select_sql__mutmut_37`.
+
+Doubts for the coordinator:
+1. `ordered` (`x_ordered__mutmut_15`) is queued `remove:` rather than killed by a test of its docstring's rule (each view after what it reads): SQLite, the judge, ignores the order (notes 18). `views.ordered` (the Effective views, lane 26's module) has the same shape and may want the same look.
