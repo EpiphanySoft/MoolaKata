@@ -563,3 +563,80 @@ Doubts for the coordinator:
 
 Filed as MojoKata/MoolaKata#818 (`Copies.sweep` locks only past `linkReleaseMinutes`); the xfail
 reason names it.
+
+## Batch 14
+
+Checked first (notes 25): `copydb.py` and `gate.py` are the same at 849031dd and MojoKata main
+242f5840, so nothing is stale.
+
+Files: `web/server/tests/test_gate.py` (`gate.py`'s file), `web/server/tests/test_copies.py`
+(`copydb.upgrade` is run as a copy opens, `copy.py`'s, tested there; no file is `copydb.py`'s).
+Tests: `test_a_body_that_isnt_a_json_object_reads_as_one_with_no_fields` (through the real
+`file` route), `test_a_call_naming_no_body_hash_is_refused_signed_as_one_with_an_empty_body`,
+`test_a_gate_signs_an_answer_streamed_later_in_its_own_protocols_words` (a `Gate` made for the
+connector's kind), `test_a_refusal_only_for_now_says_when_to_ask_again_in_whole_seconds`
+(`refusal` on a plain Starlette `Request`), `test_a_copy_records_each_schema_revision_it_ran_numbered_from_one`
+(an in-memory engine; a later release stood in by one more step appended to `REVISIONS`).
+Nothing stubbed but that list.
+
+Counts: killed 8, standing 0, queued 17, bug 0, still left 0 (25).
+
+Queued:
+
+- `x_upgrade__mutmut_10`, `x_upgrade__mutmut_11`: equivalent: `select max(n) from "revision"`
+  or `SELECT MAX(N) FROM "REVISION"`: SQLite reads keywords, function names and identifiers
+  (quoted ones too) regardless of case; checked: the same value before and after rows.
+- `x_upgrade__mutmut_21`: equivalent: `values(n=None)`: `n` is the table's single `INTEGER`
+  primary key, so SQLite's rowid, and a NULL there takes the largest plus one, the very `n`
+  `enumerate` gives (`have` is the largest); checked: rows 1, 2, 3 either way.
+- `xǁGateǁanswer__mutmut_4`, `xǁGateǁanswer__mutmut_6`: equivalent: JSON's default spacing in
+  an answer's body; the signature covers the bytes sent, whatever they are, and the caller's
+  JSON parser reads them alike (as batch 8's `x_call__mutmut_5`, `_7`).
+- `xǁGateǁanswer__mutmut_30`: equivalent: `APPLICATION/JSON`: a media type's case doesn't
+  matter (RFC 9110 §8.3.1).
+- `xǁGateǁanswer__mutmut_23`, `xǁGateǁanswer__mutmut_27`, `xǁGateǁanswer__mutmut_29`:
+  equivalent: no `Content-Type`, or `XXapplication/jsonXX`, on a signed answer: this server's
+  link client reads every answer with `r.json()` whatever its type, and neither protocol
+  document names the answer's type (doubt 1; as batch 8's `x_call__mutmut_29`, `_32`).
+- `xǁGateǁsigned_headers__mutmut_4`, `xǁGateǁsigned_headers__mutmut_15`: equivalent: the body
+  passed to `sign_answer` (`None`, `b"XXXX"` for `b""`) is never read: it signs `digest or
+  body_hash(body)`, and its one caller (`routes.file`) always passes the sealed bytes'
+  64-character digest (as batch 9's `x_iter_file__mutmut_92`, `_105`).
+- `xǁGateǁrefusal__mutmut_23`, `xǁGateǁrefusal__mutmut_24`: equivalent: `retry-after` or
+  `RETRY-AFTER`: header names are case-insensitive (RFC 9110 §5.1), and Starlette writes them
+  lower case anyway, so the bytes sent are the same.
+- `xǁGateǁ_protocol__mutmut_9`: equivalent: `scheme.lower("PROTOCOL")` lower-cases the whole
+  name, so it is the same header name (and Starlette's headers match names regardless of case).
+- `xǁGateǁ_protocol__mutmut_22`, `xǁGateǁ_protocol__mutmut_27`, `xǁGateǁ_protocol__mutmut_28`:
+  equivalent: unread text: the `protocol-unsupported` refusal's message is for the caller's log
+  (link-protocol.md §7); this server's client words the refusal from the code and the
+  `protocols` list alone (`client.refusal`), and the connector acts by code. `_22` (the list's
+  separator) also differs only with two protocols supported; each side supports `(1,)`.
+
+Proof: `EpiphanySoft/MoolaKata:47452197386`: killed 8, survived 17 (the 17 queued above).
+
+Tried first against the 8 killed in a scratch copy (notes 1): each failed one of the new tests;
+`xǁGateǁ__init____mutmut_1` by reasoning only (in a scratch copy it also breaks the routes'
+gates made at import, which mutmut's forked workers don't see): the connector-gate test makes
+its own `Gate` and reads `self.kind`.
+
+Doubts for the coordinator:
+
+1. `xǁGateǁanswer__mutmut_23`, `_27`, `_29`: if the protocol documents should name
+   `Content-Type: application/json` for a JSON answer (as it is sent), a test of an answer's
+   headers kills all three; queued `equivalent:` meanwhile (notes 18), with batch 8's doubt 1
+   for the call side.
+2. `xǁGateǁ__init____mutmut_1` is killed by a test that makes a `Gate` itself, not settled as
+   import-time code (the routes' two gates are made at import, which mutmut can't change):
+   `Gate.__init__` is a function a test can call, so no mark was needed.
+3. `xǁGateǁsigned_headers__mutmut_13` (the scheme dropped, so `LINK`'s) is killed by a gate made
+   for the connector (notes 3): its one caller today is the link `file` route, where the
+   default is the same; dropping the argument would make a connector's streamed answer
+   unverifiable, so the rule is the gate's, kept.
+4. `xǁGateǁasked__mutmut_12`: a call with a nonce but no `Body-SHA256` is refused `unsigned`,
+   signed over the empty body's hash; the test pins that a caller that sent an empty body can
+   check it. A caller that sent a body without the header can't check the refusal either way;
+   the protocol documents don't say what such a refusal names.
+5. `x_upgrade__mutmut_18`: the test appends a step to `copydb.REVISIONS` (monkeypatched) to
+   stand in for a later release's revision; the module's own list, not a boundary, but the only
+   way to state that a copy runs only the revisions after its last.
