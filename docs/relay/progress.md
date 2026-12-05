@@ -270,7 +270,7 @@ Queued (26):
 - `x__receipt__mutmut_53`: equivalent: SQL reads names in any case (`t."userid"`; its AS stays).
 - `x__receipt__mutmut_54`: equivalent: SQL reads names in any case (`T."USERID"`; its AS stays).
 - `x__receipt__mutmut_56`: equivalent: SQL reads names in any case (`T.WRITABLE`; its AS stays).
-- `x__receipt__mutmut_66`: equivalent: SQL reads names in any case (`JOIN "RECEIPTTARGET"`); `ordered`'s case-sensitive pattern loses ReceiptAccess's only ReceiptTarget edge and the order does change (ReceiptAccess 78th, 90th unmutated, still after ReceiptTarget), but SQLite makes a view before what it reads exists (notes 18; as batch 3's `x__gift__mutmut_85`).
+- `x__receipt__mutmut_66`: equivalent: SQL reads names in any case (`JOIN "RECEIPTTARGET"`); `ordered`'s case-sensitive pattern loses ReceiptAccess's only ReceiptTarget edge and the order does change (ReceiptAccess 79th, before ReceiptTarget 90th; 91st unmutated, checked), but SQLite makes a view before what it reads exists: every view made in the changed order, and with ReceiptAccess first of all, both succeed and the view reads (notes 18; as batch 3's `x__gift__mutmut_85`).
 - `x__receipt__mutmut_86`: equivalent: SQL reads names in any case (the documents part's `R.ID`; its AS stays).
 - `x__receipt__mutmut_91`: equivalent: SQL reads names in any case (`A.WRITABLE`; its AS stays).
 - `x__receipt__mutmut_100`: equivalent: SQL reads its words and names in any case (the tax document join).
