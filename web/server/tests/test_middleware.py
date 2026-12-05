@@ -1099,3 +1099,182 @@ def test_two_uploads_of_one_user_at_once_each_let_go_only_what_it_held():
         asyncio.run(mw(scope(outer), body(outer_body), send))
         assert statuses == [200, 200] and held == [between], (outer_body, inner_body)
         assert mw.in_flight == {}, (outer_body, inner_body)
+
+
+def test_a_signed_in_requests_log_line_names_its_user(admin_client, server, caplog):
+    """S13.7.9: a request's log line is its route, outcome and user id; a signed-in caller's
+    request names the user it was made as."""
+    from sqlalchemy import select
+
+    from moolakata.store.entities.users import User
+
+    with server.db.read(unscoped="test") as s:
+        admin = s.scalar(select(User.id).where(User.username == "admin"))
+    with caplog.at_level("INFO", logger="moolakata.access"):
+        assert admin_client.get("/ui/api/session").status_code == 200
+    [line] = [r.getMessage() for r in caplog.records if r.name == "moolakata.access"]
+    assert line.split()[:4] == ["GET", "/ui/api/session", "200", admin]
+
+
+def _cookie(token, app_headers=((b"content-type", b"application/json"),)):
+    """One response through SessionCookie with the route having asked for `token` (None: no
+    change): the response's headers, and its Set-Cookie split into the cookie's name and
+    value and its attributes, whose names (and SameSite's value) a browser reads in any case
+    (RFC 6265 §5.2)."""
+    import asyncio
+
+    from moolakata.middleware import SessionCookie
+
+    async def app(scope, receive, send):
+        if token is not None:
+            scope["state"]["set_cookie"] = token
+        await send({"type": "http.response.start", "status": 200, "headers": list(app_headers)})
+        await send({"type": "http.response.body", "body": b""})
+
+    out = []
+
+    async def send(message):
+        out.append(message)
+
+    scope = {"type": "http", "path": "/ui/api/session", "state": {}}
+    asyncio.run(SessionCookie(app, max_age=lambda: 2_592_000)(scope, None, send))
+    headers = [(k.lower(), v) for k, v in out[0]["headers"]]
+    cookies = [v.decode() for k, v in headers if k == b"set-cookie"]
+    if not cookies:
+        return headers, None, None
+    [cookie] = cookies
+    first, *rest = cookie.split("; ")
+    attributes = {}
+    for part in rest:
+        name, _, value = part.partition("=")
+        attributes[name.lower()] = value.lower() if name.lower() == "samesite" else value
+    return headers, first, attributes
+
+
+def test_a_session_cookie_is_http_only_secure_strict_and_kept_to_ui_for_its_lifetime():
+    """S13.7.1: the cookie a sign-in sets is `mk_session`, HttpOnly, Secure, SameSite=Strict,
+    Path=/ui, its Max-Age the absolute lifetime; set beside the response's own headers."""
+    headers, first, attributes = _cookie("tok")
+    assert first == "mk_session=tok"
+    assert attributes == {
+        "path": "/ui",
+        "max-age": "2592000",
+        "httponly": "",
+        "secure": "",
+        "samesite": "strict",
+    }
+    assert headers[0] == (b"content-type", b"application/json")
+    assert _cookie(None) == ([(b"content-type", b"application/json")], None, None)
+
+
+def test_signing_out_clears_the_session_cookie_where_it_was_set():
+    """S13.7.1: signing out sends the same cookie, `mk_session` at Path=/ui, empty and gone at
+    once, so the browser drops the one it holds (a cookie's name and path are matched
+    exactly)."""
+    headers, first, attributes = _cookie("")
+    assert first == "mk_session="
+    assert attributes == {
+        "path": "/ui",
+        "max-age": "0",
+        "httponly": "",
+        "secure": "",
+        "samesite": "strict",
+    }
+    assert headers[0] == (b"content-type", b"application/json")
+
+
+def test_a_websocket_to_a_locked_server_never_reaches_the_app():
+    """S13.6 holds for every connection: while the server is locked, a websocket to what
+    isn't open never reaches the app; once open, it does."""
+    import asyncio
+
+    from moolakata.middleware import Locked
+
+    reached = []
+
+    async def app(scope, receive, send):
+        reached.append(scope["path"])
+
+    async def send(message):
+        pass
+
+    for state in ("locked", "starting", None):
+        scope = {"type": "websocket", "path": "/ui/api/events"}
+        asyncio.run(Locked(app, lambda state=state: state)(scope, None, send))
+    assert reached == ["/ui/api/events"]
+
+
+def test_a_records_location_is_its_lists_path_and_id_with_or_without_a_trailing_slash():
+    """S13.8.4: a 201's Location is worked out from the path it was posted to, the same
+    whether that path ends in a slash or not."""
+    from moolakata.middleware import location_of
+
+    made = b'{"id": "Prsn_1"}'
+    assert location_of("/ui/api/persons/", made) == "/ui/api/persons/Prsn_1"
+    book = b'{"id": "TxBk_1", "filings": []}'
+    assert location_of("/ui/api/tax-books/TxBk_1/filings/", book) == "/ui/api/tax-books/TxBk_1"
+    assert location_of("/ui/api/rules/", b'{"items": []}') == "/ui/api/rules"
+
+
+def test_an_answer_naming_no_record_by_its_id_gets_its_lists_location():
+    """S13.8.4: a 201 whose answer names no record by an id (none, an empty one, one that
+    isn't text, or an answer that isn't an object) is read at its list."""
+    from moolakata.middleware import location_of
+
+    for body in (b"", b"[]", b'{"id": ""}', b'{"id": 5}', b'{"id": true}', b"not json"):
+        assert location_of("/ui/api/rules", body) == "/ui/api/rules", body
+
+
+def _created(*messages, readers=("/ui/api/persons/[^/]+",)):
+    """The messages a 201 of the given ones becomes through Created, for a POST to persons."""
+    import asyncio
+    import re
+    from types import SimpleNamespace
+
+    from moolakata.middleware import Created
+
+    async def app(scope, receive, send):
+        for m in messages:
+            await send(m)
+
+    out = []
+
+    async def send(message):
+        out.append(message)
+
+    served = SimpleNamespace(state=SimpleNamespace(api_readers=[re.compile(r) for r in readers]))
+    scope = {"type": "http", "method": "POST", "path": "/ui/api/persons", "app": served}
+    asyncio.run(Created(app)(scope, None, send))
+    return out
+
+
+def test_a_201_started_without_headers_or_ended_without_a_body_part_still_names_its_location():
+    """S13.8.4 on every 201: an ASGI response start may leave out its headers and a body part
+    its bytes (the ASGI spec's defaults are none and empty); the Location is worked out from
+    the body as sent."""
+    out = _created(
+        {"type": "http.response.start", "status": 201},
+        {"type": "http.response.body", "body": b'{"id": "Prsn_1"}', "more_body": True},
+        {"type": "http.response.body"},
+    )
+    assert out == [
+        {
+            "type": "http.response.start",
+            "status": 201,
+            "headers": [(b"location", b"/ui/api/persons/Prsn_1")],
+        },
+        {"type": "http.response.body", "body": b'{"id": "Prsn_1"}'},
+    ]
+
+
+def test_a_201_keeps_its_own_headers_beside_the_location_it_is_given():
+    """S13.8.4: the Location is added to a 201's headers, never in place of them."""
+    out = _created(
+        {"type": "http.response.start", "status": 201,
+         "headers": [(b"content-type", b"application/json")]},
+        {"type": "http.response.body", "body": b'{"id": "Prsn_1"}'},
+    )  # fmt: skip
+    assert out[0]["headers"] == [
+        (b"content-type", b"application/json"),
+        (b"location", b"/ui/api/persons/Prsn_1"),
+    ]
