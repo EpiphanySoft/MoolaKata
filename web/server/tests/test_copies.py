@@ -807,3 +807,29 @@ def test_a_new_key_or_a_reset_locks_the_copy_that_was_open(tmp_path):
     c.reset(tmp_path, "Link_r")
     assert o.key == bytearray(16) and o.db_key.released and c.get("Link_r") is None
     assert not lcopy.folder(tmp_path, "Link_r").exists()
+
+
+def test_a_copy_records_each_schema_revision_it_ran_numbered_from_one(monkeypatch):
+    # S11.9.1: a copy keeps its own history of revisions, applied as it is opened. Each is
+    # recorded by its place in the list, from 1, so a later release runs only those after the
+    # last one a copy records, and a copy opened again runs none.
+    from sqlalchemy import create_engine
+
+    from moolakata.links import copydb
+
+    def revisions(engine):
+        with engine.connect() as conn:
+            return conn.execute(select(copydb.Revision.c.n).order_by(copydb.Revision.c.n)).all()
+
+    engine = create_engine("sqlite://")
+    first = len(copydb.REVISIONS)
+    assert copydb.upgrade(engine) == first
+    assert revisions(engine) == [(n,) for n in range(1, first + 1)]
+    assert copydb.upgrade(engine) == first, "opened again: nothing more to run"
+    assert revisions(engine) == [(n,) for n in range(1, first + 1)]
+    ran = []
+    later = [*copydb.REVISIONS, lambda conn: ran.append("next")]  # a later release's next one
+    monkeypatch.setattr(copydb, "REVISIONS", later)
+    assert copydb.upgrade(engine) == first + 1
+    assert ran == ["next"]
+    assert revisions(engine) == [(n,) for n in range(1, first + 2)]

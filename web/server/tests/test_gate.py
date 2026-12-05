@@ -440,3 +440,60 @@ def test_sealed_bytes_cut_off_as_they_arrive_leave_no_file(server):
     with pytest.raises(ConnectionResetError):
         asyncio.run(gate._to_file(server, Cut(), hashlib.sha256()))
     assert list((server.config.data_dir / "links-in").iterdir()) == []
+
+
+@pytest.mark.parametrize("body", [b"", b"[1]", b'"x"', b"null"])
+def test_a_body_that_isnt_a_json_object_reads_as_one_with_no_fields(link_side, body):
+    # link-protocol.md §4: a call's body is a JSON object. One sent empty, or as another JSON
+    # value, reads as an object with no fields, so its route refuses what it lacks (here
+    # `file` names no receipt: `not-shared`), never fails on it as a fault.
+    path = "/link/v1/file"
+    r = link_side.client.post(path, content=body, headers=link_side.headers(path, body))
+    assert r.status_code == 403 and r.json()["code"] == "not-shared", r.text
+
+
+def test_a_call_naming_no_body_hash_is_refused_signed_as_one_with_an_empty_body(link_side):
+    # link-protocol.md §3.3, §7: a call that carried a nonce is answered signed, its refusal
+    # too, naming the SHA-256 of the call's body. The gate reads no body of a call that names
+    # no hash, so it names the empty body's: what a caller that sent none checks against.
+    srv, path = link_side.srv, "/link/v1/ping"
+    h = link_side.headers(path, b"")
+    del h[link_side.scheme.h("Body-SHA256")]
+    r = link_side.client.post(path, content=b"", headers=h)
+    assert r.status_code == 403 and r.json()["code"] == "unsigned", r.text
+    asked = signing.Asked(
+        h[link_side.scheme.h("Nonce")],
+        signing.fingerprint(keys.raw_public(link_side.key.public_key())),
+        signing.body_hash(b""),
+    )
+    signing.verify_answer(keys.own_public(srv)[0], 403, r.content, asked, r.headers)
+
+
+def test_a_gate_signs_an_answer_streamed_later_in_its_own_protocols_words(server):
+    # link-protocol.md §3.3, connector-protocol.md §3.3: an answer is signed in the protocol
+    # of the gate it passes, its headers and signed lines both: a gate made for the
+    # connector's calls signs a body streamed after it as the connector checks it.
+    from moolakata.links.gate import Gate
+
+    gate = Gate(connector_routes.KIND)
+    asked = signing.Asked("nonce", "caller", signing.body_hash(b"call"))
+    digest = signing.body_hash(b"the bytes streamed after it")
+    h = gate.signed_headers(server, asked, digest, 200)
+    assert set(h) == {"MK-Conn-Time", "MK-Conn-Signature"}
+    public = keys.own_public(server)[0]
+    signing.verify_answer(public, 200, b"", asked, h, digest=digest, scheme=signing.CONN)
+
+
+@pytest.mark.parametrize(
+    ("wait", "retry"), [(0.2, "1"), (1.0, "1"), (3.0, "3"), (59.01, "60"), (None, None)]
+)
+def test_a_refusal_only_for_now_says_when_to_ask_again_in_whole_seconds(wait, retry):
+    # link-protocol.md §7, connector-protocol.md §7: `limit` and `busy` carry `Retry-After`,
+    # in whole seconds (RFC 9110 §10.2.3), rounded up so the caller never asks before the wait
+    # is over, and never 0; a refusal that isn't only for now carries none.
+    from moolakata.links.gate import Unsigned
+
+    request = Request({"type": "http", "method": "POST", "path": "/link/v1/ping", "headers": []})
+    r = link_routes.gate.refusal(request, Unsigned("limit", "Too many calls.", wait))
+    assert r.status_code == 429
+    assert r.headers.get("retry-after") == retry
