@@ -154,3 +154,49 @@ Proof: nothing of batch 3 is counted killed, so it needs none (notes 20); no CI 
 
 Doubts for the coordinator:
 1. `x__gift__mutmut_85` is the second change (after batch 2's `x__person__mutmut_43`) that changes `ordered`'s graph, and the first that changes the order it gives; both make no difference to SQLite. If `ordered`'s ordering is kept as a rule (each view after what it reads), these two are killable only by a test reading view names in any case, stricter than `ordered`'s own pattern; I counted them equivalent per notes 18. Worth a `remove:`/`shape:` line for `ordered` itself when its batch comes up.
+
+## Batch 4
+
+Files: none (no test added: every change in `_donation` and `_organisation` is a case-only change to SQL text).
+
+Counts (31): killed 0, standing 0, queued 31, bug 0, still left 0.
+
+Queued (31):
+- `x__donation__mutmut_17`: equivalent: SQL reads names in any case (`D.ID`; its AS "targetId" stays).
+- `x__donation__mutmut_19`: equivalent: SQL reads names in any case (`d."ownerid"`; its AS "userId" stays).
+- `x__donation__mutmut_20`: equivalent: SQL reads names in any case (`D."OWNERID"`; its AS stays).
+- `x__donation__mutmut_31`: equivalent: SQL reads its words and names in any case (the owner's join); `ordered`'s case-sensitive pattern loses DonationAccess's AccessUser edge, but the order it gives is unchanged (checked).
+- `x__donation__mutmut_33`: equivalent: SQL reads its words and names in any case (the owner part's WHERE).
+- `x__donation__mutmut_34`: equivalent: SQL reads names in any case (the owner part's `D."EFFECTIVEDELETED"`).
+- `x__donation__mutmut_56`: equivalent: SQL reads names in any case (`a."userid"`; its AS stays).
+- `x__donation__mutmut_57`: equivalent: SQL reads names in any case (`A."USERID"`; its AS stays).
+- `x__donation__mutmut_63`: equivalent: SQL reads names in any case (the readers part's FROM, alias `D`).
+- `x__donation__mutmut_65`: equivalent: SQL reads its words and names in any case (the giving plan join).
+- `x__donation__mutmut_66`: equivalent: SQL reads names in any case (the giving plan join, uppercased).
+- `x__donation__mutmut_68`: equivalent: SQL reads its words and names in any case (the plan's year and deleted clause).
+- `x__donation__mutmut_69`: equivalent: SQL reads its words and names in any case (the same clause, uppercased).
+- `x__donation__mutmut_71`: equivalent: SQL reads its words and names in any case (`join "givingplanaccess"`); `ordered`'s case-sensitive pattern loses DonationAccess's only GivingPlanAccess edge and the order does change (DonationAccess 13th, before GivingPlanAccess 15th; 42nd unmutated, checked), but SQLite makes a view before what it reads exists: `create_all_sql` with the change, and with DonationAccess made first of all, both succeed and the view reads (checked in-process, nothing in `src/` touched). The judge ignores the order (notes 18), as batch 3's `x__gift__mutmut_85`.
+- `x__donation__mutmut_72`: equivalent: as `x__donation__mutmut_71` (`JOIN "GIVINGPLANACCESS"`, uppercased; same order change, same check).
+- `x__donation__mutmut_74`: equivalent: SQL reads its words and names in any case (the readers part's WHERE).
+- `x__donation__mutmut_75`: equivalent: SQL reads names in any case (the readers part's `D."EFFECTIVEDELETED"`).
+- `x__donation__mutmut_77`: equivalent: SQL reads its words and names in any case (`group by d.id, a."userid"`).
+- `x__organisation__mutmut_17`: equivalent: SQL reads names in any case (`O.ID`; its AS "targetId" stays).
+- `x__organisation__mutmut_19`: equivalent: SQL reads names in any case (`o."ownerid"`; its AS "userId" stays).
+- `x__organisation__mutmut_20`: equivalent: SQL reads names in any case (`O."OWNERID"`; its AS stays).
+- `x__organisation__mutmut_27`: equivalent: SQL reads its words and names in any case (the owner part's FROM).
+- `x__organisation__mutmut_30`: equivalent: SQL reads its words and names in any case (the owner's join); `ordered` loses OrganisationAccess's AccessUser edge, order unchanged (checked).
+- `x__organisation__mutmut_33`: equivalent: SQL reads its words and names in any case (the owner part's WHERE).
+- `x__organisation__mutmut_37`: equivalent: SQL reads its words and names in any case (`MAX(A.WRITABLE)`).
+- `x__organisation__mutmut_62`: equivalent: SQL reads its words and names in any case (the readers part's FROM).
+- `x__organisation__mutmut_63`: equivalent: SQL reads names in any case (the readers part's FROM, alias `O`).
+- `x__organisation__mutmut_65`: equivalent: SQL reads its words and names in any case (the giving plan join).
+- `x__organisation__mutmut_66`: equivalent: SQL reads names in any case (the giving plan join, uppercased).
+- `x__organisation__mutmut_74`: equivalent: SQL reads its words and names in any case (the readers part's WHERE).
+- `x__organisation__mutmut_78`: equivalent: SQL reads names in any case (`GROUP BY O.ID, A."USERID"`).
+
+As in batches 1 to 3, the equivalents could take `# pragma: no mutate`; that's a mark, so queued. Both functions run whenever the views are made, so every test reaches them (notes 28). The in-process check (each change's function swapped into `WRITTEN`, `ordered` compared, every view made on an empty schema in `ordered`'s order and with the changed view first, `DonationAccess` and `OrganisationAccess` read) showed all 31 making and reading.
+
+Proof: nothing of batch 4 is counted killed, so it needs none (notes 20); no CI run. Proof pending: memory unchanged (batch 1's ten; nothing new).
+
+Doubts for the coordinator:
+1. `x__donation__mutmut_71`/`72` are the third and fourth changes (after `x__person__mutmut_43` and `x__gift__mutmut_85`) that change `ordered`'s graph; like `x__gift__mutmut_85` they change the order it gives without SQLite caring. Same doubt as batch 3's: `ordered` itself may deserve a `remove:`/`shape:` line when its batch comes up.
