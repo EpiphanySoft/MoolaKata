@@ -387,3 +387,88 @@ Doubts for the coordinator:
    read as a tuning value (item 14); if the owner reads it as part of S13.7.6's limit, a test
    of a body one byte past the cap (413) would kill all six.
 3. The badges test borrows `test_auth_edges._waiting` (lane-neutral: imported, not changed).
+
+## Batch 9
+
+Files: `web/server/tests/test_server_wiring.py` (four tests), `web/server/tests/test_categories.py`
+(two), `web/server/tests/test_certs.py` (two, and a case added to the probe's table),
+`web/server/tests/test_config.py` (a case added), `web/server/tests/test_clock_fixed.py` (new,
+one test: no file of clock.py's own, item 15). Note 25: none of the five modules changed on
+MojoKata main since 849031dd. Stand-ins: `net.Client` (the network boundary) in the certs tests,
+as the file's existing `_Client` does, counting the connections made; the clock fixed. The
+categories tests make real rows in the `unscoped` session (`test_budgets._figures_world` and
+`_txn`, imported, not changed); one hand-made shape: a shipped category marked deleted (item 22).
+
+Counts (36): killed 18, standing 0, queued 18, bug 0, still left 0.
+
+Queued:
+- `moolakata.app.x_create_app__mutmut_4`, `_6` (`129 * 1024 * 1024`, `128 * 1024 * 1025`):
+  mark: the 128 MB an upload is held in memory up to is a value chosen in code (item 14);
+  S13.7.6 says only that it is never spooled, and uploads stop at 100 MB, so a larger value
+  changes nothing.
+- `moolakata.app.x_create_app__mutmut_10`, `_15`, `_16`, `_17` (the app's `title` dropped or
+  recased): equivalent: unread text: with `openapi_url=None` the title is served nowhere; the
+  one reader of `app.openapi()` (`middleware`'s API readers) reads its paths, and the
+  contract's document names its own title.
+- `moolakata.categories.x_loan_parts__mutmut_7` (the `builtIn.in_(keys)` filter dropped):
+  equivalent: the result is read by key (`found.get(k)` for the five loan keys), so the other
+  live categories read in change no field; the filter only spares the rows.
+- `moolakata.certs.x__probe__mutmut_4` (`address or "XXXX"`): equivalent: neither `""` nor
+  `"XXXX"` is an https address with a host, so both answer None.
+- `moolakata.certs.x__probe__mutmut_17`, `_20`, `_41`, `_44` (`timeout=None`, `timeout=6`):
+  mark: the 5-second wait for this server's own address is a value chosen in code (item 14).
+- `moolakata.certs.x_own_key__mutmut_1`, `_2`, `x_own_key_read__mutmut_1`, `_2` (the `use`
+  default `"link"` recased or wrapped): equivalent: any `use` but `"connector"` reads the link
+  address, so the changed default reads the same (and `Use` is a Literal of the two).
+- `moolakata.certs.x_own_key_read__mutmut_6` (`db.read(unscoped=None)`): equivalent: unread
+  text: its one read, `own_address`, reads through `settings.get`, which marks its own statement
+  unscoped (as batch 8's `import_cap_2`).
+- `moolakata.certs.x_own_key_read__mutmut_12` (`own_address(s) or "XXXX"`): equivalent: no
+  address set probes `""` or `"XXXX"`, neither an https address, so both answer None (cached
+  under their own key, read by nothing else).
+
+Also noted (counted killed): `x_loan_parts__mutmut_8` (the deleted filter dropped) is killed by a
+hand-made deleted shipped category (item 22); shape: the app never deletes a shipped category
+the server names (`SERVER_KEYS`, categories.py), so no caller sees it today.
+
+Tests: `test_a_dev_servers_page_says_it_is_one` (S17.7: `mk-dev` 1 or empty, by the config),
+`test_the_app_serves_no_api_schema_or_docs_pages` (S13.8, R3.9: the three settings None and
+no such route; item 22's second guard, see doubt 1),
+`test_the_connectors_upload_is_held_to_the_import_limit_not_the_receipts` (import 3 MB,
+receipts 5 MB: a body one byte past the import cap is 413 *larger than 4 MB*, one of the cap
+is not), `test_behind_a_proxy_the_allowed_ranges_check_the_address_it_forwards` (S16.14,
+S13.3: proxy mode lets a forwarded 10.1.2.3 through to the sign-in; tls mode ignores it),
+`test_only_a_transaction_of_no_transfer_or_trade_needs_a_category` (S7.3.1),
+`test_a_new_loans_parts_start_in_the_live_shipped_categories_only` (S1.9.7.1),
+the probe table's new case (an address not reached is Unread, never asked again for its key),
+`test_an_addresss_certificate_is_kept_its_span_and_read_again_from_its_end_on` (by address;
+one microsecond before the span's end kept, at its end read afresh: notes 9, 18),
+`test_an_address_that_cant_be_read_is_kept_unread_as_long`,
+`test_the_clock_says_whether_it_is_fixed_while_it_is`, and `configured` with no
+`MOOLAKATA_CONFIG` at all reading the default file.
+
+Each change was first tried on a scratch copy of the module tree (item 1): the 18 killed, the
+18 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:47458815065` (failure: its app.py job stopped on memory, 12 GB,
+every test reaching `create_app`): killed 14 (`create_app_13`, `_14`, `loan_parts_8`,
+`needs_category_8`, `_9`, `_verify_failed_5`, `_at_2`, `_3`, `_8`, `_16`, `frozen_1`,
+`configured_4`, `_6`, `_7`), survived 12 (all queued), not run 10 (`create_app`'s other ten).
+Every counted kill it ran shows killed. `create_app_27`, `_52`, `_56` and `_72` count killed
+(local), from the scratch-copy trial (item 23); the six queued `create_app` changes not run
+showed surviving in the round's records and in the trial.
+
+Proof pending: memory (killed on a scratch copy, not yet in CI):
+`moolakata.app.x_create_app__mutmut_27`, `_52`, `_56`, `_72`.
+
+Doubts for the coordinator:
+1. `create_app_13`, `_14` (`docs_url=None`, `redoc_url=None` dropped) are killed by asserting the
+   app's three settings: with `openapi_url=None` FastAPI serves neither page anyway, so this is
+   item 22's second guard tested directly. If the coordinator reads it as pinning a setting
+   rather than a rule, both move to `remove:` (the two arguments restate `openapi_url=None`).
+2. The certs cache tests use `certs.CACHE_SECONDS` rather than 600: the ten minutes is a value
+   chosen in code (item 14, no requirement names it); only its end being an expiry (`>=`, notes
+   9 and 18) is pinned.
+3. `_probe_17` and `_41` (`timeout=None`) would let an unreachable own address hold an
+   invitation or pairing code's request for good; queued `mark:` with the other timeouts as
+   item 14 says, but the owner may want a bound stated.
