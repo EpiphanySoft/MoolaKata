@@ -181,13 +181,16 @@ def test_a_copy_rewritten_under_a_new_key_takes_its_receipts_and_keeps_its_manif
 
 
 def test_a_backup_rewritten_under_a_new_key_keeps_its_earlier_phrases_and_a_whole_manifest(
-    store, keyed_config, master_key
+    store, keyed_config, master_key, tmp_path, monkeypatch
 ):
     """S15.7.2, S14.6: a backup's keyring, wrapped under this phrase, keeps the list of the
     phrases it was under before (S15.7.1); its manifest names each of its files' size and hash
     and the master key it is under, signed under the new data key, so it checks out whole. A
     receipts folder found in it is no part of a backup, which is the database and its keyring
     only, and is left as it is."""
+    # From a folder of the test's own: a database opened by a wrong path would be made in the
+    # working directory, where an earlier one could make it fail or pass by chance.
+    monkeypatch.chdir(tmp_path)
     old, new = store.keys.data_key, master.new_data_key()
     old_keys = master.DataKeys.derive(old)
     b = keyed_config.backup_dir / "moolakata-20261001-000000"
