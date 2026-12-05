@@ -719,3 +719,42 @@ Doubts for the coordinator:
    `test_a_body_that_takes_longer_than_the_clocks_allow_is_taken` streams the same way; it still
    holds (the clock moves while `request.read()` consumes the generator, after the headers are
    checked), so I left it.
+
+## Batch 16
+
+Checked first (notes 25): `gate.py` is the same at 849031dd and MojoKata main 242f5840, so
+nothing is stale.
+
+Files: `web/server/tests/test_gate.py`. `Gate.route` runs only as the routers are imported
+(their `@gate.route(...)` decorators), so no test reached a change to it; the new tests make
+routes through the real link gate as they run, on a FastAPI app of their own
+(`_made_now`, the server's own state, real link and finder), and call them signed. New:
+`test_a_route_through_the_gate_takes_its_paths_parameters_and_answers_its_work_signed` (the
+route's signature as FastAPI reads it, its name, doc and `gate`, the call given to the
+function, the answer signed to the call),
+`test_a_routes_sealed_bytes_go_to_a_file_only_where_it_takes_files_and_go_once_answered`,
+`test_a_route_through_the_gate_answers_its_refusals_and_its_faults_signed` (a gate refusal on
+`max_body`, the route's own refusal, a fault as `server-error` 500, each signed). Nothing
+stubbed. No pragma: the route-making is tested where it runs, so it isn't the import-time kind.
+
+Counts: killed 56, standing 0, queued 5, bug 0, still left 0 (61).
+
+Queued:
+
+- `xǁGateǁroute__mutmut_41`, `_46`, `_47`, `_48`: equivalent: unread text: the `server-error`
+  refusal's message (or `null` in its place) is for the caller's log; the client and the
+  connector act by its code (as batch 15's `admit__mutmut_37` and the rest).
+- `xǁGateǁroute__mutmut_50`: remove: `missing_ok=True` on the unlink of a call's file once
+  answered is never needed: no route removes or moves its file (`deliver` reads and copies it),
+  so it is always there; `unlink()` alone does the same (as batch 15's `admit__mutmut_178`).
+
+Proof: `EpiphanySoft/MoolaKata:47470328952`: killed 56, survived 5 (the 5 queued above).
+
+Tried first against all 61 in a scratch copy (notes 1, 30; a broken copy failed first): the
+same outcome.
+
+Doubts for the coordinator:
+
+1. `xǁGateǁroute__mutmut_50`: a direct test of a route that moves its file away to keep it
+   (answered as usual, no fault) kills it (notes 3). No route does that today, so I queued it
+   `remove:` as batch 15's like case; it is one short test if the owner keeps it as a rule.
