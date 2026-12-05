@@ -3,16 +3,18 @@ household with partial access, is read for ids, and each id of a table with an a
 in that user's view."""
 
 import re
+from contextlib import contextmanager
 
 import pytest
 from conftest import sign_in
 from sqlalchemy import Text, select, text
 from test_access import household  # noqa: F401
 
-from moolakata import contract
+from moolakata import activity, contract
 from moolakata.dev.seed import PASSWORD
 from moolakata.store import access_views
 from moolakata.store.entities.sharing import SHARE_ENTITIES
+from moolakata.store.entities.users import Group
 from moolakata.store.tables import metadata
 
 ID = re.compile(r"\b([A-Z][A-Za-z]{0,4})_[0-9a-z]{26}\b")
@@ -247,6 +249,63 @@ def test_a_per_user_view_declared_configurable_gives_its_user_configurable(house
             sql = access_views._per_user(tag, access_views.seen(tag).key, configurable)
             got = {int(r[0]) for r in s.execute(text(f"SELECT configurable FROM ({sql})"))}
             assert got == {want}, configurable
+
+
+class _Undone(Exception):
+    pass
+
+
+@contextmanager
+def undone(srv):
+    """A write the shared household never keeps: what it adds is read through the views inside
+    it, then rolled back."""
+    with pytest.raises(_Undone), srv.db.tx(unscoped="test: rolled back") as s:
+        yield s
+        raise _Undone
+
+
+def view_rows(s, table: str, target: str) -> dict[str, tuple[int, ...]]:
+    """One record's row in its view, by user: its four permissions and `mine`."""
+    cols = ", ".join(access_views.COLUMNS)
+    name = access_views.access_name(table)
+    return {
+        r[0]: tuple(int(x) for x in r[1:])
+        for r in s.execute(
+            text(f'SELECT "userId", {cols} FROM "{name}" WHERE "targetId" = :t'), {"t": target}
+        )
+    }
+
+
+def test_a_removed_share_shows_to_who_it_reached_directly_or_through_an_active_group(household):  # noqa: F811
+    """S10.8: an entry saying a share was removed shows to the user it was given to, and to the
+    members of the group it was given to while that group is active; to no one else but its
+    actor and owner. Erin had a share of her own; dave is in the active Helpers and the
+    inactive Former helpers; no one else reads jane's unshared account."""
+    srv, n = household
+    with undone(srv) as s:
+        helpers = s.scalars(select(Group.id).where(Group.name == "Helpers")).one()
+        grantees = {"erin": ("user", n["erin"]), "helpers": helpers, "former": n["former"]}
+        entries = {}
+        for name, grantee in grantees.items():
+            kind, gid = grantee if isinstance(grantee, tuple) else ("group", grantee)
+            entry = activity.record(
+                s,
+                "share.removed",
+                actor=n["jane"],
+                subject_kind="account",
+                subject_id=n["unshared"],
+                owner=n["jane"],
+                detail={"granteeKind": kind, "granteeId": gid},
+            )
+            entries[name] = entry.id
+        s.flush()
+        readers = {name: view_rows(s, "Activity", e) for name, e in entries.items()}
+    mine = (0, 0, 0, 0, 1)
+    assert readers == {
+        "erin": {n["jane"]: mine, n["erin"]: (0, 0, 0, 0, 0)},
+        "helpers": {n["jane"]: mine, n["dave"]: (0, 0, 0, 0, 0)},
+        "former": {n["jane"]: mine},
+    }
 
 
 def test_an_access_selectable_is_keyed_by_record_and_user_with_boolean_permissions(household):  # noqa: F811
