@@ -924,6 +924,99 @@ def test_a_copy_that_fails_its_integrity_check_is_refused(tmp_path, monkeypatch)
         copy.verify(tmp_path / "moolakata.db", None)
 
 
+# ---------- the connection (S14.1.4) ----------
+
+
+def test_a_connection_waits_ten_seconds_for_a_lock_from_its_first_statement(tmp_path, monkeypatch):
+    """S14.1.4: a 10-second busy timeout, already in force for the statements that test the
+    key, which run before the connection's own settings are made."""
+    import sqlcipher3
+
+    from moolakata.store.db import connect
+
+    opened = sqlcipher3.connect
+    at_open: list[int] = []
+
+    def watched(*args, **kwargs):
+        conn = opened(*args, **kwargs)
+        at_open.append(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+        return conn
+
+    monkeypatch.setattr(sqlcipher3, "connect", watched)
+    conn = connect(tmp_path / "plain.db", None)
+    try:
+        assert at_open == [10_000]
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 10_000
+    finally:
+        conn.close()
+
+
+def test_a_statement_typed_in_the_shell_is_kept_as_it_runs(
+    store, keyed_config, master_key, monkeypatch, capsys
+):
+    """S14.7: the maintenance shell names no transaction, so each statement is kept as it
+    runs, and what it changed is there once the shell has ended."""
+    from moolakata.store.db import connect
+
+    store.db.dispose()
+    lines = iter(["CREATE TABLE kept (x);", "INSERT INTO kept VALUES (1);"])
+
+    def typed(prompt):
+        try:
+            return next(lines)
+        except StopIteration:
+            raise EOFError from None
+
+    monkeypatch.setattr("builtins.input", typed)
+    assert maintenance.shell(keyed_config, master_key) == 0
+    capsys.readouterr()
+    conn = connect(keyed_config.db_path, store.keys.keys.sqlcipher_key)
+    try:
+        assert conn.execute("SELECT x FROM kept").fetchall() == [(1,)]
+    finally:
+        conn.close()
+
+
+def test_the_pool_lends_every_worker_thread_a_connection_at_once(tmp_path):
+    """A request's thread never waits for a connection: the pool lends at least as many at
+    once as the server runs worker threads (the thread limit of the framework's sync
+    routes)."""
+    import anyio
+    import anyio.to_thread
+
+    from moolakata.store.db import make_engine
+
+    async def thread_limit() -> int:
+        return int(anyio.to_thread.current_default_thread_limiter().total_tokens)
+
+    threads = anyio.run(thread_limit)
+    engine = make_engine(tmp_path / "plain.db", None)
+    lent = []
+    try:
+        # One short, the last checkout would wait for the pool's timeout and fail.
+        for _ in range(threads):
+            lent.append(engine.connect())
+    finally:
+        for c in lent:
+            c.close()
+        engine.dispose()
+    assert len(lent) == threads
+
+
+def test_a_read_keeps_each_kind_of_what_it_read_apart(db):
+    """What a read has read is kept by kind (an account's ledger, an option's contract), each
+    kind in its own store for the session's life; a write keeps none."""
+    from moolakata.store.db import read_once
+
+    with db.read(unscoped="test") as s:
+        ledgers = read_once(s, "ledger")
+        ledgers["Account_1"] = "its ledger"
+        assert read_once(s, "contract") == {}
+        assert read_once(s, "ledger") is ledgers
+    with db.tx(unscoped="test") as s:
+        assert read_once(s, "ledger") is None
+
+
 # ---------- the checks before a write commits (S2.8.2) ----------
 
 
