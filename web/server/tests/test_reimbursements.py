@@ -237,7 +237,8 @@ def test_a_pairing_names_live_spending_its_own_part_and_a_live_deposit(server, f
     assert e["message"] == "A pairing isn't changed: unpair it, and pair again."
     assert remove(c, "Rmbrs", pair).status_code == 200
     r = remove(c, "Rmbrs", {**pair, "version": pair["version"] + 1})
-    assert r.status_code == 404 and r.json()["errors"][0]["code"] == "not-found"
+    e = r.json()["errors"][0]
+    assert (r.status_code, e["code"], e["message"]) == (404, "not-found", "No such pairing.")
 
 
 def test_marks_and_pairings_are_checked(server, frozen):
@@ -429,3 +430,45 @@ def test_a_pairing_unpaired_counts_for_nothing_read_unscoped(server, frozen):
     with server.db.tx(unscoped="test: a pairing read where nothing scopes it") as s:
         r = reimbursements._pair(s, SimpleNamespace(id=jane_id), body, ids.new_id("Rmbrs"))
         assert (r.spendingId, r.amount) == (lunch["id"], Decimal("20.00"))
+
+
+def test_an_unpairing_is_its_savers_and_recorded_about_the_spendings_account(server, frozen):
+    """S2.9.2, S11.8: John unpairs Jane's pairing in her checking he may change: the pairing
+    names him as who removed it, and the one entry it makes is his, about her checking, owned
+    by her."""
+    c, acct, _, _ = setup_budget(server)
+    jane_id = c.get("/ui/api/session").json()["user"]["id"]
+    john = make_user(server, "john")
+    johns = sign_in(server, "john")
+    share(c, "account", acct["id"], users={john.id: "write"})
+    lunch = add(c, acct["id"], "-20.00", "2026-10-03", reimbursable="20.00")
+    back = add(c, acct["id"], "20.00", "2026-10-04")
+    p = paired(make(c, "Rmbrs", spendingId=lunch["id"], paybackId=back["id"], amount="20.00"))
+    with server.db.read(unscoped="test: entries before the unpairing") as s:
+        before = set(s.scalars(select(Activity.id)))
+    assert remove(johns, "Rmbrs", p).status_code == 200
+    with server.db.read(unscoped="test: an unpairing's saver and its entry") as s:
+        r = s.get(Reimbursement, p["id"])
+        assert (r.deleted, r.deletedById) == (True, john.id)
+        entries = [a for a in s.scalars(select(Activity)) if a.id not in before]
+        assert [(a.kind, a.actorId, a.subjectKind, a.subjectId, a.ownerId) for a in entries] == [
+            ("reimbursement.unpaired", john.id, "account", acct["id"], jane_id)
+        ]
+
+
+def test_an_unpairing_asks_to_change_the_spendings_account(server, frozen):
+    """S2.9.2, S10.4: John, who only reads Jane's checking, may not unpair her pairing: he is
+    refused as a reader, and the pairing stays."""
+    c, acct, _, _ = setup_budget(server)
+    john = make_user(server, "john")
+    johns = sign_in(server, "john")
+    share(c, "account", acct["id"], users={john.id: "read"})
+    lunch = add(c, acct["id"], "-20.00", "2026-10-03", reimbursable="20.00")
+    back = add(c, acct["id"], "20.00", "2026-10-04")
+    p = paired(make(c, "Rmbrs", spendingId=lunch["id"], paybackId=back["id"], amount="20.00"))
+    r = remove(johns, "Rmbrs", p)
+    e = r.json()["errors"][0]
+    assert (r.status_code, e["code"], e["message"]) == (
+        403, "share-read-only", "You can read this account but not change it.")  # fmt: skip
+    with server.db.read(unscoped="test: a pairing a reader tried to unpair") as s:
+        assert not s.get(Reimbursement, p["id"]).deleted
