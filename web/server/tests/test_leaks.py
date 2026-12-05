@@ -241,14 +241,19 @@ def test_a_per_user_record_is_its_users_to_change_and_delete_alone(household):  
 
 def test_a_per_user_view_declared_configurable_gives_its_user_configurable(household):  # noqa: F811
     """schema.md §7.1 (per-user): one declared configurable gives its user `configurable`, one
-    not, not. No table declares it so today (Connection's view is written by hand)."""
+    not, not. No table declares it so today: Connection's owner part is written by hand
+    (`_per_user_body`), so both are read here, on Tag's rows."""
     srv, _ = household
     tag = metadata.tables["Tag"]
+    key = access_views.seen(tag).key
     with srv.db.read(unscoped="test") as s:
         for configurable, want in ((True, 1), (False, 0)):
-            sql = access_views._per_user(tag, access_views.seen(tag).key, configurable)
-            got = {int(r[0]) for r in s.execute(text(f"SELECT configurable FROM ({sql})"))}
-            assert got == {want}, configurable
+            for sql in (
+                access_views._per_user(tag, key, configurable),
+                access_views._per_user_body(tag.name, key, configurable),
+            ):
+                got = {int(r[0]) for r in s.execute(text(f"SELECT configurable FROM ({sql})"))}
+                assert got == {want}, (configurable, sql)
 
 
 class _Undone(Exception):
@@ -305,6 +310,23 @@ def test_a_removed_share_shows_to_who_it_reached_directly_or_through_an_active_g
         "erin": {n["jane"]: mine, n["erin"]: (0, 0, 0, 0, 0)},
         "helpers": {n["jane"]: mine, n["dave"]: (0, 0, 0, 0, 0)},
         "former": {n["jane"]: mine},
+    }
+
+
+def test_a_connection_is_its_owners_to_configure_and_its_state_the_admins_to_read(household):  # noqa: F811
+    """schema.md §7.1 (per-user), S18.6: a Connection is its owner's, to change, remove and
+    configure (its credentials), and theirs; every other admin reads it, for its state on the
+    connector's page, and may do nothing more. The household's: two of jane's (an admin), one
+    of john's."""
+    srv, n = household
+    with srv.db.read(unscoped="test") as s:
+        owners = dict(s.execute(text('SELECT id, "ownerId" FROM "ConnectionEffective"')).all())
+        admins = set(s.scalars(text('SELECT "userId" FROM "AccessAdmin"')))
+        got = {c: view_rows(s, "Connection", c) for c in owners}
+    assert admins == {n["admin"], n["jane"]}
+    assert sorted(owners.values()) == sorted([n["jane"], n["jane"], n["john"]])
+    assert got == {
+        c: dict.fromkeys(admins, (0, 0, 0, 0, 0)) | {o: (1, 1, 0, 1, 1)} for c, o in owners.items()
     }
 
 
