@@ -87,3 +87,38 @@ Doubts for the coordinator:
 - `make_engine` 14 is killed by a capacity test (the pool lends as many as the server's worker threads) rather than queued `mark:` under notes 14: it pins no value, only the rule the code's comment states, which 5 + 32 = 37 breaks. Say if you'd rather it be queued and the test dropped.
 - `connect` runs `SELECT count(*) FROM sqlite_master` to test the key and turns any `sqlcipher3.DatabaseError` into WrongKey ("does not open with this key"); `OperationalError` ("database is locked", after the busy timeout) is a `DatabaseError`, so a database held locked past 10 s at open would be reported as a wrong key (to `key_test`'s Test, the shell, a reencrypt's check). Not tested or queued (no survivor names it); possibly worth an issue.
 - The proof names included changes every test reaches (`make_engine`), against notes 28; next batches leave such ones out.
+
+## Batch 15
+
+Files: `web/server/tests/test_store_edges.py` (four tests in *opening, host events, backups and restores*, one in *migrations*, one in a new section, *the records*).
+
+Counts (35): killed 26 (3 of them killed (local), below), standing 0, queued 9, bug 0, still left 0.
+
+Tests (each under a second, on tiny databases where a whole export would take seconds):
+- `test_the_data_directory_is_made_private_with_the_folders_above_it`: S14.2, `lock_data_dir` on a data directory two missing folders deep, umask 022: made, 0700, its lock file in it (`lock_data_dir` 2, 4, 5, 7, 8).
+- `test_opening_the_store_sets_a_looser_database_file_back_to_private`: a database file found 0644 is 0600 once the store opens (`open_store` 48).
+- `test_a_backup_on_the_host_is_refused_while_a_reencryption_is_pending`: read only with a journal pending, the refusal's whole text, which `db backup` prints (`open_store` 14; `test_keys.py`'s `match=` passes the XX text).
+- `test_the_copy_a_failed_migration_names_is_under_the_data_key`: a tiny database under the data key at the revision before head, whose migration leaves a broken reference: the copy the refusal names opens with the data key, not without one (`open_store` 51: with `None` the copy was plain). Alembic's `command.upgrade` is stubbed (the library's run of the revisions), as `test_a_migration_that_leaves_a_broken_reference_is_refused` does.
+- `test_a_reencryption_on_the_host_is_the_hosts_and_refuses_another_phrase`: a wrong phrase refused with "those words are not this server's key", and the journal's `why` is `host`; the database is a tiny one under neither key, so the run stops at the re-keying with the journal still there to read and no backup made (a full store's backup takes 2 s) (`reencrypt` 3, 4, 5, 10, 16, 17).
+- `test_a_shareable_kind_has_its_own_share_record_equal_only_to_itself`: every `SHARE_ENTITIES` class is its kind's, and a direct `_share` call (notes 2) makes a class named as given, of that kind, whose two alike records are two (`_share` 1, 2, 6, 8, 9–16). `_share` runs only at import, so the direct call is what reaches the changes; no import-time mark needed (as batch 12's `register`).
+
+Queued:
+- `moolakata.store.entities.sharing.x__share__mutmut_3`, `_5`, `_7`: equivalent: `kw_only` None, left out or False: the class declares no field of its own, and every field it inherits keeps `ItemShare`'s keyword-only; the constructor's signature is the same (checked).
+- `moolakata.store.entities.sharing.x__share__mutmut_4`: equivalent: `eq=None` is falsy, as False: no `__eq__` made, `__hash__` left as object's (checked).
+- `moolakata.store.maintenance.x_open_store__mutmut_4`, `_7`, `_10` (no `parents`), `_9` (mode 0701): remove: `open_store`'s mkdir of the data directory: both callers (`runtime.start`, `db backup`) take `lock_data_dir` first, which makes it (0700, with its parents), and the keyring `open_store` reads next is in it, so a missing directory can only end in the keyring's refusal; the mkdir changes nothing.
+- `moolakata.store.maintenance.x_open_store__mutmut_35`: equivalent: `select 1` for `SELECT 1`; SQLite reads them alike.
+
+Also noted (counted killed): `maintenance.reencrypt` has no caller in `src/` (`keys reencrypt` runs `reencrypt.at_once`); only tests call it, as a helper to re-encrypt an open store. remove: it could move to the tests, or go (notes 3); its six changes are killed by a direct test of the rule `at_once` follows too (a host's run is the host's, a wrong phrase refused by those words).
+
+Every change was tried first on a scratch copy of the module (notes 1, 30; the unchanged copy passed, a broken one failed; for `_share` the import-time calls kept the original, as mutmut's trampoline does): the 26 killed, the 9 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:47482775864` (all 35 names), killed 23, survived 4 (`_share` 3, 4, 5, 7, queued above), not run 8: every one counted killed that ran shows killed. The run ends in failure only because job `store.n-2` stopped on memory (notes 28: 12 GB after 56 minutes) in `open_store`'s changes, which every store test reaches through the `store` fixture, leaving all eight of them unrun. Five are queued (4, 7, 9, 10, 35), so the records' survival stands (notes 20).
+
+Proof pending: memory (notes 23; killed (local) in the scratch trial above, every one): `moolakata.store.maintenance.x_open_store__mutmut_14`, `_48`, `_51`. Nothing carries to batch 16's names.
+
+Doubts for the coordinator:
+- I didn't know `open_store` was one of the every-test functions until the proof stopped on it; it belongs on notes 28's list (`maintenance.open_store`).
+- `maintenance.reencrypt` (no caller in `src/`) is counted killed by a direct test, with a remove: line above (notes 3); say if you'd rather queue its six as remove: alone.
+- The re-encryption test reads the journal of a run stopped at the re-keying (a database under neither key) so it needs no 2-second backup; it pins `why` in the journal, which the report copies, rather than in a finished report.
+- `_share` wraps a subclass that declares no field in `dataclass(...)`; the subclass would inherit the same `__init__`, `__eq__` and `__hash__` without it. Not a survivor here (no change drops the decorator), but the wrapper may be removable; worth a look in the area PR.
+
