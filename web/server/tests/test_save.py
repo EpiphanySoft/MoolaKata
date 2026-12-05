@@ -389,11 +389,21 @@ def test_another_users_record_isnt_found(admin_client, server):
 
 
 def test_one_change_per_record_and_known_kinds_only(admin_client):
+    """S13.8.11.4: a second change to one record, or a kind no dialog saves, is refused at its
+    field, named by its record, as a refusal (422)."""
+
+    def refusals(r):
+        return [(e["field"], e["code"], e["message"], e["id"]) for e in r.json()["errors"]]
+
     org = new("Orgzn")
     r = post(admin_client, [create("Orgzn", org, name="A"), create("Orgzn", org, name="B")])
-    assert ("id", "id-repeated") in {(e["field"], e["code"]) for e in r.json()["errors"]}
+    assert r.status_code == 422, r.text
+    assert refusals(r) == [("id", "id-repeated", "One change per record.", org)]
     r = post(admin_client, [create("Xyz", "Xyz_x", name="?")])
-    assert r.json()["errors"][0]["code"] == "entity-unknown"
+    assert r.status_code == 422, r.text
+    assert refusals(r) == [
+        ("entity", "entity-unknown", "Not a kind of record a dialog saves.", "Xyz_x")
+    ]
 
 
 def test_a_kind_registers_only_under_a_prefix_of_five():
@@ -420,6 +430,73 @@ def test_a_record_only_the_server_makes_is_refused(admin_client, monkeypatch):
     assert r.json()["errors"][0]["message"] == "Only MoolaKata itself makes these."
 
 
+def test_a_record_only_admins_make_is_refused_to_anyone_else(admin_client, server, monkeypatch):
+    """schema.md §7.9: a table only admins make (a correction of a tax-table figure, S16.11)
+    is refused at a save to anyone else, named by its record, and made by an admin."""
+    import dataclasses
+
+    from conftest import make_user, sign_in
+
+    from moolakata.store.entities.projections import TaxFigure
+
+    def made(ctx, record_id, body):
+        row = TaxFigure(id=record_id, year=2026, key=body.name, value="1", changedById=None)
+        ctx.s.add(row)
+
+    def read(ctx, record_id):
+        return {"id": record_id, "version": ctx.s.get(TaxFigure, record_id).version}
+
+    kind = dataclasses.replace(ORG, prefix="TaxFg", entity=TaxFigure, create=made, read=read)
+    monkeypatch.setitem(save.KINDS, "TaxFg", kind)
+    make_user(server, "john")
+    john = sign_in(server, "john")
+    rec = new("TaxFg")
+    r = post(john, [create("TaxFg", rec, name="A figure")])
+    assert r.status_code == 403, r.text
+    got = [(e["field"], e["code"], e["message"], e["id"]) for e in r.json()["errors"]]
+    assert got == [(None, "admins-only", "Only admins can do this.", rec)]
+    r = post(admin_client, [create("TaxFg", new("TaxFg"), name="A figure")])
+    assert r.status_code == 200, r.text
+
+
+def test_a_kind_of_no_table_is_left_to_the_records_own_checks():
+    """schema.md §7.9: a receipt's link names what it is attached to by a kind and an id; a
+    kind of none of its tables names no record to ask about, so the create's check lets it by
+    for the record's own checks to refuse, rather than failing the save."""
+    import dataclasses
+
+    from moolakata.store.entities.receipts import ReceiptLink
+
+    kind = dataclasses.replace(ORG, entity=ReceiptLink)
+    # No receipt is named, so only the kind's rule is asked; neither needs the caller.
+    assert save.may_create(None, kind, {"kind": "nonsense", "itemId": new("Txn")}) is None
+
+
+def test_an_ops_own_refusals_are_named_by_its_record(server):
+    """S13.8.11.4: a create's or an update's fields its model refuses are named by that
+    record, by the op itself, whoever runs it."""
+    from types import SimpleNamespace
+
+    from conftest import make_user
+
+    jane = make_user(server, "jane")
+    org, other = new("Orgzn"), new("Orgzn")
+    with server.db.tx(user=jane.id) as s:
+        ctx = save.Ctx(s, SimpleNamespace(id=jane.id, admin=False), None, frozenset())
+        save._apply(ctx, save.Op(op="create", entity="Orgzn", id=org, fields={"name": "M"}), ORG)
+        s.flush()
+        ops = [
+            save.Op(op="create", entity="Orgzn", id=other, fields={"name": 5}),
+            save.Op(op="update", entity="Orgzn", id=org, version=1, fields={"name": 5}),
+        ]
+        for op in ops:
+            with pytest.raises(Problem) as e:
+                save._apply(ctx, op, ORG)
+            assert [(x.field, x.code, x.id) for x in e.value.errors] == [
+                ("name", "invalid-string-type", op.id)
+            ]
+
+
 def test_a_change_names_its_record_by_its_id_and_version(admin_client):
     """S13.8.11: an update or a delete names a record of its kind, and the version it was read
     at."""
@@ -431,7 +508,9 @@ def test_a_change_names_its_record_by_its_id_and_version(admin_client):
     (e,) = r.json()["errors"]
     assert (e["field"], e["code"], e["message"]) == ("id", "id-invalid", "Not an id of Orgzn.")
     r = post(admin_client, [{**upd, "id": org}])
-    assert r.status_code == 428 and r.json()["errors"][0]["code"] == "version-required"
+    assert r.status_code == 428
+    got = [(e["field"], e["code"], e["message"], e["id"]) for e in r.json()["errors"]]
+    assert got == [(None, "version-required", "Send the record's version.", org)]
 
 
 def test_a_save_holds_at_most_a_thousand_changes(admin_client):
