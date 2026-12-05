@@ -156,6 +156,11 @@ def test_calls_are_limited_to_60_a_minute_per_token(server, jane, agent, monkeyp
         assert rpc(agent, secret, "ping").status_code == 200
     r = rpc(agent, secret, "ping")
     assert r.status_code == 429 and r.headers["retry-after"]
+    # The assistant is told why, in the words it can pass on.
+    assert (r.json()["code"], r.json()["detail"]) == (
+        "rate-limited",
+        "Too many calls. Try again in a moment.",
+    )
     assert rpc(agent, token(jane, name="Another"), "ping").status_code == 200
 
 
@@ -297,7 +302,8 @@ def test_a_date_not_of_its_form_is_refused_where_a_tool_reads_it():
     assert mcp._date(None) is None and mcp._date("") is None
     with pytest.raises(Problem) as e:
         mcp._date("14/10/2026")
-    assert (e.value.code, e.value.detail) == (
+    assert (e.value.status, e.value.code, e.value.detail) == (
+        422,
         "date-invalid",
         "'14/10/2026' is not a date such as 2026-10-14.",
     )
@@ -472,3 +478,47 @@ def test_a_chosen_items_tokens_positions_are_its_accounts_open_and_closed_rows(j
         assert [(r["accountId"], r["symbol"]) for r in out[rows]] == [
             (r["accountId"], r["symbol"]) for r in mine
         ], rows
+
+
+def test_without_a_bearer_token_a_call_is_refused_saying_what_is_needed(server, jane, agent):
+    """S10.9.1, S10.9.6: the token is sent as a bearer token (RFC 6750): without one, or with a
+    live token under another scheme, the call is refused with a bearer challenge and words
+    that say where a token comes from."""
+    secret = token(jane)
+    for auth in (None, f"Digest {secret}"):  # "Digest " is as long as "Bearer "
+        r = agent.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            headers={"Authorization": auth} if auth else {},
+        )
+        assert r.status_code == 401, auth
+        assert r.headers["www-authenticate"] == 'Bearer realm="MoolaKata MCP"'
+        assert (r.json()["code"], r.json()["detail"]) == (
+            "token-refused",
+            "An access token from Profile › Access tokens is needed, as a bearer token.",
+        )
+    assert rpc(agent, secret, "ping").status_code == 200
+
+
+def test_every_answer_is_a_json_rpc_2_0_response_with_its_requests_id(jane, agent):
+    """S10.9.6: JSON-RPC 2.0, whose response names its version and carries the request's id,
+    a number or a string, beside the result."""
+    secret = token(jane)
+    for id_ in (7, "call-1"):
+        r = rpc(agent, secret, "ping", id_=id_)
+        assert r.json() == {"jsonrpc": "2.0", "id": id_, "result": {}}
+
+
+def test_a_tokens_caller_is_never_an_admin_even_on_an_admins_token(server, admin_client):
+    """S10.9.3: Settings and other users' data are never reached through a token, so its
+    caller is the token's user without a session and without an admin's rights, though the
+    user is an admin."""
+    from starlette.requests import Request
+
+    secret = token(admin_client)
+    header = f"Bearer {secret}".encode()
+    w = mcp._who(server, Request({"type": "http", "headers": [(b"authorization", header)]}))
+    assert w.caller.user.username == "admin"
+    assert (w.caller.session, w.caller.admin) == (None, False)
+    assert w.caller.admin is False  # a bool, as a session's caller has it
+    assert w.chosen is None
