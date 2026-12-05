@@ -515,3 +515,59 @@ Doubts for the coordinator:
    config remembers its file (note 3): no reader and no requirement makes that a rule. If the
    coordinator reads it as one, `assert load(f).path == f` and `parse(raw, "x", p).path == p`
    kill all five.
+
+## Batch 11
+
+Files: `web/server/tests/test_corporate_actions.py` (new: no file of corporate.py's own, and
+`test_positions.py` and `test_options.py` are other areas', item 15; nine tests). Note 25:
+corporate.py is the same on MojoKata main as at 849031dd. No stand-ins: the holdings are made
+through the save (`test_accounts.new_account`, `add`, imported, not changed); the payees,
+creators and lot method are read from the rows in an `unscoped` session.
+
+Counts (46): killed 45, standing 0, queued 0, bug 1, still left 0.
+
+Bug:
+- `moolakata.corporate.x_record__mutmut_291` (`old.amount = cash` for every kind): bug: a
+  split, symbol change or spin-off saved with `cashPerShare` takes it and drops it (into the
+  action's row, where it is read back) rather than refusing it at that field (R3.11, GH #755;
+  note 13c); the change would put that cash in the account. Test
+  `test_cash_sent_with_an_action_that_pays_none_is_refused_at_it` (xfail strict, three kinds).
+  Without cash sent, `cash` is `0.00` against `Decimal(0)`, the same amount.
+
+Also noted (counted killed):
+- `x_record__mutmut_228`, `_229` (the Problem's own code or words None): killed by a direct
+  test of `record` (`test_a_refused_action_is_its_first_refusals_code_and_words`, as
+  giving's donation test does); shape: its one caller, the save, wraps every refusal with
+  errors in its own `save-refused`, reading only the field errors (note 3).
+- `x_record__mutmut_304` (an all-cash merger's `lotMethod` left None): killed by reading the
+  row (S2.3: the method in force at a sale is recorded on it); remove/shape: the replay sells
+  an all-cash merger's lots first in (`lots._corporate`, `"fifo"`), never reading it (doubt 1).
+
+Tests: `test_an_action_on_a_day_nothing_was_held_is_refused_at_its_instrument` (S2.4.1, the
+whole error), `test_a_refused_action_is_its_first_refusals_code_and_words` (R3.7),
+`test_a_spin_off_or_a_merger_into_shares_is_refused_without_its_ratio` (R3.11),
+`test_a_new_symbol_of_12_letters_is_taken`,
+`test_a_spin_offs_basis_share_is_more_than_0_and_less_than_100_percent` (0 and 100 refused
+with the whole error, 0.5 and 99.99 taken),
+`test_a_merger_paid_in_cash_and_shares_asks_a_new_shares_price_above_0` (0 refused with the
+whole error, 0.01 taken), `test_an_actions_transactions_are_named_for_it_and_by_who_recorded_it`
+(each kind's payees and createdById, note 13a),
+`test_an_all_cash_merger_records_the_lot_method_in_force`, and the bug's xfail.
+
+Each change was first tried on a scratch copy of the module tree (notes 1, 30; the unchanged
+copy passed, a broken one failed): the 45 killed, the bug's change survived.
+
+Proof: `EpiphanySoft/MoolaKata:47472842673` (success): killed 45, survived 1 (the bug's).
+Every counted kill shows killed.
+
+Doubts for the coordinator:
+1. `_304`: the replay sells an all-cash merger's lots first in whatever the account's method
+   (`lots._corporate`), so the method recorded on it is read by nothing. As every lot goes, only
+   an account at average cost holding a fund would differ (each lot's basis averaged, and so
+   its short- and long-term split); the owner may want to say whether a fund's all-cash merger
+   follows the average.
+2. The bug's xfail asserts only the field refused (`cashPerShare`), not a code or words: none
+   is set for a corporate action yet (giving's refusals use `not-of-kind`). The same R3.11 class
+   reaches other fields this batch had no change on: a ratio sent with a symbol change is
+   applied (`leg.quantity = held * ratio`), a new price with a spin-off kept on its new leg, a
+   basis share with a merger stored and unread.
