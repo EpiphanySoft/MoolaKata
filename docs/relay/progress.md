@@ -1161,3 +1161,60 @@ Doubts for the coordinator:
    (one turn of the loop, no sleep); test_waits passes and proof 2's stats stage ran clean. Every
    lane-14 proof since batch 13 had mutmut make its own stats (slower, same outcomes).
 2. The two document tests take about 1.5 s each (building the document), as batch 71's.
+
+## Batch 75
+
+Files: `web/server/tests/test_contract.py` (five tests and one case in
+`test_a_field_is_typed_for_the_drafts`). From the re-run of the stale modules at 849031dd (not
+the round's records). Note 25: contract.py is the same on MojoKata main (de4561de) as at
+849031dd. No stand-ins: the document is built from the real routes and the generated text
+compared with the committed `web/ui/api/types.js` and `fields.js`.
+
+Counts (38): killed 27, standing 0, queued 11, bug 0, still left 0.
+
+Queued:
+- `moolakata.contract.x_openapi_json__mutmut_5` (`ensure_ascii=None`): equivalent: `json.dumps`
+  tests it for truth, and None is false as False is.
+- `moolakata.contract.x__js_type__mutmut_8`, `_13` (`rsplit("/")`, `rsplit("/", 2)`),
+  `moolakata.contract.x__field__mutmut_58`, `_63`, `moolakata.contract.x__refs__mutmut_9`, `_12`
+  (the same in `_field` and `_refs`): equivalent: the last part of a split from the right is the
+  text after the last `/` however many splits are made.
+- `moolakata.contract.x__js_type__mutmut_14`, `moolakata.contract.x__field__mutmut_64`,
+  `moolakata.contract.x__refs__mutmut_13` (`[+1]` for `[-1]`): equivalent: `rsplit("/", 1)` of a
+  `$ref` holding a `/` has two parts, so `[1]` is `[-1]`; every `$ref` the routes' document holds
+  is a pointer `#/components/schemas/<name>` (pinned in batch 72's kinds test), so a `$ref`
+  without one, where they'd differ, never comes.
+- `moolakata.contract.x__field__mutmut_74` (`_field(target, None)`): equivalent: it is called
+  only when the target is an enumeration, which `_field` types by its `enum` alone, never reading
+  `schemas`.
+
+Also (notes 3): `x__created__mutmut_2`, `_4` (`doc.get("paths", None)` / no default) are killed by
+the direct test on an empty document; and remove: `get_openapi` always gives `paths`, so in
+`openapi_document` the default restates what is there. `x_types_js__mutmut_42`, `_43` (a schema
+with properties and no `type` not typed as an object) are killed by a direct test; and remove:
+every schema with properties the routes give says `"type": "object"`, so there the `or
+"properties" in schema` restates it.
+
+Tests: `test_a_201_names_where_what_it_made_is_read_as_the_committed_contract_does` (S13.8.4,
+R3.9: every 201's `Location` in the committed contract is the one `_created` writes; a document
+with no paths left as it is), `test_the_generated_files_are_the_committed_ones` (R3.9, S17.5:
+`types_js` and `fields_js` of the routes' document equal the committed files, the problem codes
+taken from the committed contract since a mutation run's copy of the source names more; kills
+the header lines, the blank lines between schemas, optional enum fields and lists of them typed
+through `schemas`), `test_a_jsdoc_tag_breaks_its_union_only_when_the_whole_line_passes_the_width`
+(#777: 100 with its tag and name, at 100 and 101), `test_a_union_inside_a_union_keeps_to_its_line_when_it_fits_its_indent`
+(its width less the four of `  | `, at and one past), `test_a_schema_with_properties_and_no_type_is_typed_as_an_object`,
+and the case `allOf` of one `$ref` to an enumeration typed as its choices (`_field_44`).
+
+Each change was tried on a scratch copy of the module tree (notes 1, 30, 37; the unchanged copy
+passed, a broken one failed and the copy's path showed): the 27 killed, the 11 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:48420360045` (success): killed 27, survived 11 (the queued). Every
+counted kill shows killed. Nothing here is reached by every test; nothing pending on memory.
+
+Doubts for the coordinator:
+1. `test_the_generated_files_are_the_committed_ones` compares the whole generated files (about
+   1.5 s, building the document); a routes change that forgets `web/dev.sh codegen` now also fails
+   this test, besides `web/check static`. If the owner wants one place for that failure, the test
+   could compare only the header and a sample of kinds, at the cost of the kills that rest on real
+   fields (`_field_21`, `_191`, `fields_js_73`).
