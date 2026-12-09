@@ -202,6 +202,38 @@ def test_the_fields_are_the_kinds_and_what_they_refer_to_however_deep():
     assert '  acc: {"who": "admin"},\n};\n' in js
 
 
+def test_the_fields_follow_references_two_deep_skip_a_missing_one_and_keep_text_as_it_is():
+    # S17.3.9.2: what a kind's fields refer to through another is typed too; a reference to a
+    # schema the document lacks gives no fields of its own (as `_field` types it: json, by its
+    # name); a choice is written as it is, as the OpenAPI file is.
+    ref = "#/components/schemas/"
+    doc = {
+        "paths": {},
+        "components": {
+            "schemas": {
+                "ThingFields": {
+                    "type": "object",
+                    "properties": {
+                        "next": {"$ref": ref + "Mid"},
+                        "gone": {"$ref": ref + "Missing"},
+                        "colour": {"enum": ["rouge", "écarlate"]},
+                    },
+                    "x-entity": "Thg",
+                    "x-creates": {"who": "anyone"},
+                },
+                "Mid": {"type": "object", "properties": {"deep": {"$ref": ref + "Deep"}}},
+                "Deep": {"type": "object", "properties": {"n": {"type": "integer"}}},
+            }
+        },
+    }
+    js = contract.fields_js(doc)
+    assert '    colour: {"type": "choice", "choices": ["rouge", "écarlate"]},' in js
+    assert '    gone: {"type": "json", "schema": "Missing"},' in js
+    assert '  Mid: {\n    deep: {"type": "json", "schema": "Deep"},\n  },' in js
+    assert '  Deep: {\n    n: {"type": "int"},\n  },' in js
+    assert "Missing: {" not in js
+
+
 def test_a_document_with_no_schemas_gives_empty_files():
     empty = {"paths": {}}  # an empty dict would be read as none given, and the routes' taken
     assert contract.types_js(empty).endswith("the routes give.\n\nexport {};\n")
