@@ -222,6 +222,40 @@ def test_the_document_names_the_api_as_the_committed_contract_does():
     assert info["title"] == "MoolaKata" and info["version"] == contract.paths.version()
 
 
+def test_the_problem_codes_are_every_code_its_calls_and_error_classes_name(tmp_path, monkeypatch):
+    # S13.8.3: a code is the second argument of a problem's call, by its bare name or as a
+    # module's attribute, with or without words after it, or one of an error class's CODES;
+    # a code held in a variable, another call's second argument or a call without one isn't.
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "routes.py").write_text(
+        "from . import errors\n"
+        "class Refused(Exception):\n"
+        "    CODES = ('declared-a', 'declared-b')\n"
+        "Problem(409, 'two-arguments')\n"
+        "errors.Problem(400, 'by-attribute', 'Its words.')\n"
+        "refuse(e, 'refused', 'Its words.')\n"
+        "FieldError('name', 'field-code')\n"
+        "errors.problem_response(403, 'by-attribute-two')\n"
+        "other(400, 'not-a-problem')\n"
+        "Problem(400)\n"
+        "Problem(400, code)\n"
+        "CALLS[0](400, 'not-named')\n"
+    )
+    monkeypatch.setattr(contract.paths, "PACKAGE", tmp_path)
+    assert contract.problem_codes() == sorted(
+        {
+            "declared-a",
+            "declared-b",
+            "two-arguments",
+            "by-attribute",
+            "refused",
+            "field-code",
+            "by-attribute-two",
+            *contract.HANDLER_CODES,
+        }
+    )
+
+
 @pytest.fixture
 def kinds(config):
     """Every kind of record the save takes, registered as the app's routes are imported."""
