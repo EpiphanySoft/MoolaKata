@@ -857,9 +857,10 @@ Queued:
 - `moolakata.host.x_create_host_app__mutmut_5`, `_6` (`docs_url`, `redoc_url` left at their
   defaults): equivalent: FastAPI adds those pages only with an `openapi_url`, which is None, so
   no route is added (the 404 test shows it).
-- `moolakata.host.x_prepare__mutmut_5`, `_8` (`mkdir` without a mode, or `0o701`): equivalent:
-  `prepare` makes any folder others may open 0700 straight after (pinned), so the folder ends
-  0700 either way; only the moment between `mkdir` and `chmod` differs (doubt 1).
+- `moolakata.host.x_prepare__mutmut_5`, `_8` (`mkdir` without a mode, or `0o701`): mark: the
+  socket's folder made 0700 from the start leaves no moment it is open to others, a security
+  rule no test can see (`prepare` makes it 0700 straight after either way, pinned); the
+  coordinator's ruling on doubt 1, moved from `equivalent:`.
 - `moolakata.host.x_hypercorn_config__mutmut_6`, `_7` (`graceful_timeout` None or 6): mark: how
   long the socket's server waits for requests in flight at a stop is a value chosen in code
   (note 14).
@@ -898,3 +899,60 @@ Doubts for the coordinator:
 2. `hypercorn_config_14` (the `server:` header) is counted killed as a rule: the socket's (and
    the listener's) answers name no software. No requirement says so; if the owner sees it as a
    choice, it's a `mark:` instead.
+
+Rulings (coordinator, Dec 9): doubt 1, `prepare_5`, `_8` move from `equivalent:` to `mark:`
+(above); doubt 2, `hypercorn_config_14` stays killed: answers name no server software, as the
+main listener's don't.
+
+## Batch 17
+
+Files: `web/server/tests/test_ids_money.py` (four tests); outside the counts,
+`web/server/tests/test_figures.py` (note 40's xfail). Note 25: ids.py is the same on MojoKata
+main as at 849031dd. Stand-ins: the id's outside inputs, `ids.time` (the clock's nanoseconds)
+and `ids.os` (`urandom` giving one byte repeated), so its bits can be read exactly.
+
+Counts (13): killed 6 (local, proof pending: memory), standing 0, queued 7, bug 0, still left 0.
+
+Queued:
+- `moolakata.ids.x_uuid7__mutmut_19` (`urandom(3)` for the counter's seed),
+  `moolakata.ids.x_uuid7__mutmut_26` (`urandom(9)` for the chance bits): equivalent: the mask
+  keeps only the low 10 (or 62) bits, which come from the last bytes either way; the extra
+  byte's bits are masked away, and the kept ones are chance as before.
+- `moolakata.ids.x_uuid7__mutmut_20` (`& 1024` for `& 0x3FF`): mark: the counter's seed, chance
+  below 1,024 so at least 3,072 ids fit in its millisecond, is a value chosen in code (RFC 9562
+  leaves the seed to the maker; note 14); ids still count up in order from either seed.
+- `moolakata.ids.x_decode__mutmut_7`, `_8`, `_9`, `_13` (the refusal's words None, reworded or
+  upper-cased): equivalent: unread text: `is_id` turns any ValueError into False, and `time_of`
+  is only called on an id `is_id` passed (`ui/save._new_id`); `_8` is also the tool's
+  placeholder (note 13b).
+
+Note 40 (outside the counts): `test_a_history_never_worth_anything_has_no_return_for_any_period`
+in `test_figures.py`, `xfail(strict=True, reason="walk: a period with no money in it at any
+point has no return, not 0.00 (#838)")`: weekly points worth 0 over five years give 0 for every
+period today (`period_returns`), a dash by the walk.
+
+Tests: `test_the_largest_id_decodes_whatever_its_digits_after_the_first` (schema.md §2: `7zzz…`
+decodes to 2^128 - 1 and back, and is an id), `test_an_id_holds_the_millisecond_it_was_made_and_62_bits_of_chance`
+(the first 48 bits are the millisecond, version 7, RFC variant, every one of the 62 chance bits
+kept), `test_ids_made_in_one_millisecond_count_up_by_one_through_every_counter_value` (4,097 ids
+in one millisecond: counter 0 to 4,095, then the next millisecond at 0),
+`test_ids_made_repeatable_come_from_chance_again_once_turned_off` (S12.9).
+
+Each change was tried on a scratch copy of the module tree (notes 1, 30, 37; the unchanged copy
+passed, a broken one failed) against `test_ids_money.py`: the 6 killed, the 7 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:48316045368` (cancelled by the coordinator after 41 minutes: its
+job core.n-1 held ids.py's changes, which every test reaches, note 41): not run 13.
+
+Proof pending: memory (killed (local), to prove one per job):
+- `moolakata.ids.x_uuid7__mutmut_3`
+- `moolakata.ids.x_uuid7__mutmut_8`
+- `moolakata.ids.x_uuid7__mutmut_9`
+- `moolakata.ids.x_uuid7__mutmut_31`
+- `moolakata.ids.x_decode__mutmut_4`
+- `moolakata.ids.x_repeatable__mutmut_4`
+
+Doubts for the coordinator:
+1. `uuid7_20` is queued `mark:`; if the owner reads the counter's chance seed as a rule (ids
+   made by two servers in one millisecond less alike), a test with a seed byte of 0xFF (counter
+   starting at 0x3FF) kills it.
