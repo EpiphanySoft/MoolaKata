@@ -388,7 +388,9 @@ def _option_reviews(s: Session, rows: list[Row], accounts: list[Account], insts)
                     "stock-bought",
                 )
         else:
-            # The stock bought back through an option: a put assigned, a call exercised.
+            # The stock bought back through an option: a put assigned, a call exercised. A
+            # short sale's own cover closes it, never replaces it (S3.8.2), though a call
+            # exercised bought it.
             ends = select(Transaction.id).where(Transaction.kind.in_(("assign", "exercise")))
             hit, rule = (
                 first(
@@ -396,6 +398,7 @@ def _option_reviews(s: Session, rows: list[Row], accounts: list[Account], insts)
                     Transaction.instrumentId == inst.id,
                     Transaction.kind == "buy",
                     Transaction.optionTransactionId.in_(ends),
+                    *((Transaction.id != r.saleId,) if r.saleId else ()),
                 ),
                 "through-option",
             )
@@ -875,7 +878,7 @@ def retirement(s: Session, book: TaxBook) -> Retirement:
                 owner.displayName,
                 counted,
                 limit,
-                said(note, *amounts) if amounts else note,
+                said(note, *amounts),
                 group=LIMIT_GROUPS[a.type],
                 ownerId=owner.id,
                 rothAllowed=allowed if a.type == "roth-ira" else None,
@@ -963,14 +966,16 @@ def _phase_out(s: Session, book: TaxBook, figures: dict) -> tuple[Decimal, Decim
 
 def roth_allowed(limit: Decimal, magi: Decimal, start: Decimal, end: Decimal) -> Decimal:
     """The most a Roth IRA may take at a modified AGI (S8.6, IRS Pub. 590-A, worksheet 2-2):
-    the whole limit below the phase-out, none from its end, and in it the limit cut in
-    proportion, raised to the next $10, and to $200 when less."""
-    if magi < start:
+    the whole limit up to the phase-out's start, none from its end, and in it the limit cut
+    in proportion, raised to the next $10, and to $200 when less, never past the limit (a
+    limit corrected to no multiple of $10)."""
+    if magi <= start:
         return limit
     if magi >= end:
         return ZERO
     cut = limit * (end - magi) / (end - start)
-    return max((cut / 10).to_integral_value(rounding=ROUND_CEILING) * 10, Decimal(200))
+    raised = (cut / 10).to_integral_value(rounding=ROUND_CEILING) * 10
+    return min(max(raised, Decimal(200)), limit)
 
 
 def _roth_reading(
@@ -1370,7 +1375,7 @@ class Issue:
         # A contract it names reads as people are shown it (S2.1), whichever line wrote it.
         w = words(self.text)
         shown = options.shown(w.text)
-        self.text = Said(shown, w.amounts) if w.amounts else shown
+        self.text = Said(shown, w.amounts)
 
 
 # What a possible wash sale left for review is near (S3.8.5), by its rule.

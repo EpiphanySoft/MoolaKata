@@ -3,6 +3,7 @@ filers and the accounts they count, filings with their estimated payments and th
 carry forward, and tax documents received and filed, against the documents expected."""
 
 import datetime as dt
+from decimal import Decimal
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -11,7 +12,7 @@ from sqlalchemy import false, select
 
 from .. import access, activity, clock, exactjson, people, receipts
 from ..access import Perms
-from ..errors import FieldError, Problem, refuse
+from ..errors import FieldError, Problem, refuse, refuse_all
 from ..people import order
 from ..store import scoping
 from ..store.entities.accounts import Account, Transaction
@@ -85,23 +86,21 @@ class BookRow(Model):
 def _filers(s, b: TaxBook) -> list[Filer]:
     """The book's filers as they are named (S10.10.7): by (sex, name), men first."""
     fs = books.filers(s, b)
+    # By name and sex though a filer is made inactive since (R3.14).
     nm = books.names(s, [f.userId for f in fs])
-    sex = {f.userId: getattr(people.of_user(s, f.userId), "sex", "") for f in fs}
-    fs = sorted(fs, key=lambda f: order.couple_key(sex[f.userId], nm.get(f.userId, "?")))
-    return [
-        Filer(id=f.userId, name=nm.get(f.userId, "?"), accepted=f.acceptedAt is not None)
-        for f in fs
-    ]
+    sex = books.sexes(s, [f.userId for f in fs])
+    fs = sorted(fs, key=lambda f: order.couple_key(sex[f.userId], nm[f.userId]))
+    return [Filer(id=f.userId, name=nm[f.userId], accepted=f.acceptedAt is not None) for f in fs]
 
 
-def _book_label(s, b: TaxBook, fs: list[Filer]) -> str:
+def _book_label(b: TaxBook, fs: list[Filer]) -> str:
     who = " & ".join(f.name.split(" ")[0] for f in fs)
     return f"{b.year} · {who}" + (" (joint)" if len(fs) > 1 else "")
 
 
 def _row(s, b: TaxBook, held: Perms) -> BookRow:
     fs = _filers(s, b)
-    label = _book_label(s, b, fs)
+    label = _book_label(b, fs)
     return BookRow(
         id=b.id, year=b.year, filers=fs, access=Access.of(held), label=label, version=b.version
     )
@@ -145,9 +144,7 @@ def list_books(request: Request, c: Caller = Depends(caller)):
                     select(TaxBook).where(TaxBook.id.in_(waiting), TaxBook.deleted == false())
                 ):
                     fs = _filers(srv, b)
-                    book = WaitingBook(
-                        id=b.id, year=b.year, filers=fs, label=_book_label(srv, b, fs)
-                    )
+                    book = WaitingBook(id=b.id, year=b.year, filers=fs, label=_book_label(b, fs))
                     out.append((b.year, b.createdAt, book))
         out.sort(key=lambda r: (-r[0], r[1]))
         return BooksView(books=held, waiting=[r[2] for r in out])
@@ -176,18 +173,22 @@ def _make_book(s, c: Caller, body, book_id: str) -> tuple[TaxBook, list[str]]:
             "Two filers file together only if married on the last day of the year.",
         )
     _one_a_year(s, c.id, body.year, "filers")
+    # One save, one moment: the book, its filers, what it copies and its Activity entry.
+    now = clock.now()
     b = TaxBook(
         id=book_id,
+        createdAt=now,
+        updatedAt=now,
         ownerId=c.id,
         year=body.year,
         bitcoinFees=body.bitcoinFees,
         fromLastYear=body.fromLastYear,
         copyPending=body.fromLastYear,
         magi=body.magi,
+        **_carryover_shares(body),
     )
     s.add(b)
     s.flush()
-    now = clock.now()
     for u in who:
         s.add(
             TaxBookFiler(
@@ -196,9 +197,10 @@ def _make_book(s, c: Caller, body, book_id: str) -> tuple[TaxBook, list[str]]:
         )
     s.flush()
     left = _from_last_year(s, b, now)
-    activity.record(
+    told = activity.record(
         s, "tax-book.created", actor=c.id, subject_kind="tax-book", subject_id=b.id, owner=c.id
     )
+    told.at = told.createdAt = told.updatedAt = now
     s.flush()
     return b, left
 
@@ -269,10 +271,11 @@ def accept(book_id: str, request: Request, c: Caller = Depends(caller)):
         ).first()
         if f.acceptedAt is None:
             _one_a_year(s, c.id, book, "bookId", but=book_id)
-        f.acceptedAt = f.acceptedAt or clock.now()
+        now = clock.now()  # one moment for the acceptance and what it copies
+        f.acceptedAt = f.acceptedAt or now
         s.flush()
         b = s.get(TaxBook, book_id)  # theirs now, as a filer's: their filer row is live
-        _from_last_year(s, b, clock.now())
+        _from_last_year(s, b, now)
         s.flush()
         return _row(s, b, access.perms(s, TaxBook, b.id, c.id) or access.OWNER)
 
@@ -457,6 +460,8 @@ class BookDetail(BookRow):
     carryoverShareLong: Money | None
     magi: Money | None  # the return's modified AGI, typed (S8.6)
     dependents: list[DependentOut]
+    # Last year's dependents this book left out, past a qualifying child's age (S8.14.5.4).
+    dependentsLeftOut: list[str]
     form8615: list[Form8615Out]  # dependent children past the year's threshold
     claimedElsewhere: list[str]  # the book's filers claimed on another book of the year
     accounts: list[AccountRef]
@@ -490,8 +495,8 @@ def _dependent(d: dependents.Dependent) -> DependentOut:
     )
 
 
-def _acct(s, a: Account, book_id: str | None = None) -> AccountRef:
-    row = by_key(s, TaxBookAccount, bookId=book_id, accountId=a.id) if book_id else None
+def _acct(s, a: Account, book_id: str) -> AccountRef:
+    row = by_key(s, TaxBookAccount, bookId=book_id, accountId=a.id)
     live = row is not None and not row.deleted
     return AccountRef(
         id=a.id,
@@ -576,11 +581,7 @@ def _filing(s, f: Filing, docs: list[TaxDocument], today: dt.date) -> FilingOut:
             for p in pays
         ],
         carried=CarriedView(
-            **{
-                k: v
-                for k, v in exactjson.loads(f.carried or "{}").items()
-                if k in Carried.model_fields
-            }
+            **{k: v for k, v in exactjson.loads(f.carried).items() if k in Carried.model_fields}
         ),
         documents=[_doc(s, d) for d in docs if d.filingId == f.id],
         version=f.version,
@@ -616,6 +617,7 @@ def _detail(s, c: Caller, b: TaxBook, held: Perms) -> BookDetail:
         carryoverShareLong=b.carryoverShareLong,
         magi=b.magi,
         dependents=[_dependent(d) for d in deps],
+        dependentsLeftOut=dependents.left_out(s, b),
         form8615=[
             Form8615Out(**f.__dict__) for f in dependents.form_8615(s, b, deps, cnt.accounts)
         ],
@@ -780,8 +782,7 @@ def _dependent_values(s, c: Caller, b: TaxBook, body: DependentIn, row_id: str |
         e.append(FieldError("claimedAs", "claimed-as-invalid", "Qualifying child or relative."))
     if not 0 <= body.months <= 12:
         e.append(FieldError("months", "months-invalid", "From 0 to 12."))
-    if e:
-        raise Problem(422, e[0].code, e[0].message, e)
+    refuse_all(e)
     try:
         p = people.get(s, c.id, body.personId)
     except Problem:
@@ -824,7 +825,8 @@ STATUSES = (
 
 def _filing_values(s, c: Caller, b: TaxBook, body: FilingRecord) -> dict:
     e: list[FieldError] = []
-    if body.jurisdiction != "federal" and not (body.place or "").strip():
+    place = (body.place or "").strip()
+    if body.jurisdiction != "federal" and not place:
         e.append(FieldError("place", "place-missing", "Which state or locality."))
     if not body.form.strip():
         e.append(FieldError("form", "form-missing", "The form: Form 1040, IT-201…"))
@@ -854,12 +856,18 @@ def _filing_values(s, c: Caller, b: TaxBook, body: FilingRecord) -> dict:
             e.append(FieldError("carried.basis8606", "filer-unknown", "One of the book's filers."))
         elif v < 0:
             e.append(FieldError("carried.basis8606", "amount-invalid", "Zero or more."))
-    if e:
-        raise Problem(422, e[0].code, e[0].message, e)
+    refuse_all(e)
     if body.amendsId:
         amended = s.get(Filing, body.amendsId)
         if amended is None or amended.deleted or amended.bookId != b.id:
             raise refuse("amendsId", "filing-unknown", "One of this book's filings.")
+        # An amendment follows the return it amends (S8.15, S2.8.1): never filed before it.
+        if body.filedOn and amended.filedOn and body.filedOn < amended.filedOn:
+            raise refuse(
+                "filedOn",
+                "filed-before-original",
+                "On or after the day the return it amends was filed.",
+            )
     if body.resultTransactionId:
         t = s.get(Transaction, body.resultTransactionId)
         if t is None or t.deleted:
@@ -867,7 +875,7 @@ def _filing_values(s, c: Caller, b: TaxBook, body: FilingRecord) -> dict:
         access.account(s, c.id, t.accountId)
     return {
         "jurisdiction": body.jurisdiction,
-        "place": (body.place or "").strip() or None if body.jurisdiction != "federal" else None,
+        "place": place if body.jurisdiction != "federal" else None,
         "form": body.form.strip(),
         "amendsId": body.amendsId or None,
         "filingStatus": body.filingStatus or None,
@@ -922,8 +930,7 @@ def _doc_values(s, c: Caller, b: TaxBook, body: DocumentIn, had: str | None = No
         e.append(FieldError("form", "form-missing", "Which document."))
     if body.direction == "filed" and not body.filingId:
         e.append(FieldError("filingId", "filing-missing", "The filing it belongs to."))
-    if e:
-        raise Problem(422, e[0].code, e[0].message, e)
+    refuse_all(e)
     if body.filingId:
         f = s.get(Filing, body.filingId)
         if f is None or f.deleted or f.bookId != b.id:
@@ -1017,9 +1024,7 @@ def _filing_editable(ctx, record_id: str) -> Filing:
 
 
 def _filing_current(ctx, f: Filing) -> dict:
-    carried = {
-        k: v for k, v in exactjson.loads(f.carried or "{}").items() if k in Carried.model_fields
-    }
+    carried = {k: v for k, v in exactjson.loads(f.carried).items() if k in Carried.model_fields}
     return {"bookId": f.bookId, "carried": carried, **{k: getattr(f, k) for k in FILING_FIELDS}}
 
 
@@ -1055,8 +1060,7 @@ def _payment_values(ctx, body: PaymentRecord) -> dict:
         e.append(FieldError("quarter", "quarter-invalid", "1 to 4."))
     if body.amount < 0:
         e.append(FieldError("amount", "amount-invalid", "Zero or more."))
-    if e:
-        raise Problem(422, e[0].code, e[0].message, e)
+    refuse_all(e)
     if body.transactionId:
         t = ctx.s.get(Transaction, body.transactionId)
         if t is None or t.deleted:
@@ -1186,12 +1190,19 @@ def _book_update(ctx, b: TaxBook, body: BookRecord) -> None:
         if getattr(body, fixed) != current[fixed]:
             raise refuse(fixed, "book-fixed", "A book keeps its year and filers.")
     b.bitcoinFees = body.bitcoinFees
-    for share in ("carryoverShareShort", "carryoverShareLong"):
-        v = getattr(body, share)
-        if v is not None and v < 0:
-            raise refuse(share, "amount-invalid", "A loss carried over, as a positive amount.")
+    for share, v in _carryover_shares(body).items():
         setattr(b, share, v)
     b.magi = body.magi
+
+
+def _carryover_shares(body: BookRecord) -> dict[str, Decimal | None]:
+    """A filer's share of last year's joint carryover (S8.18), as the book is made or changed:
+    each a loss carried over, none until typed."""
+    shares = {k: getattr(body, k) for k in ("carryoverShareShort", "carryoverShareLong")}
+    for share, v in shares.items():
+        if v is not None and v < 0:
+            raise refuse(share, "amount-invalid", "A loss carried over, as a positive amount.")
+    return shares
 
 
 def _book_delete(ctx, b: TaxBook) -> None:

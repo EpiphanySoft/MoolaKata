@@ -48,7 +48,7 @@ produces worksheets and exports. It never files, and says so (R1.16).
    tax book's, typed from its return; each Roth IRA contribution is read against the year's
    phase-out for the federal return's filing status (a joint book's is joint; S16.11):
    eligible, partly, with the most it allows (the limit cut in proportion, raised to the next
-   $10, and to $200 when less), or not, and flagged past it. It waits, saying for what, while
+   $10, and to $200 when less, never past the limit), or not, and flagged past it. It waits, saying for what, while
    the MAGI or the status isn't typed (R3.11). Each movement of
    money into or out of a retirement account is one thing, told once: a **contribution** (the
    owner's, or the employer's), a **rollover** (between accounts of the same tax treatment, a
@@ -150,12 +150,16 @@ produces worksheets and exports. It never files, and says so (R1.16).
           income (interest, dividends and gains) in the accounts in their name flagged when it
           passes the year's threshold for Form 8615, from the tax tables (S16.11).
        4. **A new tax book** copies them a year older, and leaves out anyone past a
-          qualifying child's age who isn't claimed as a relative, saying whom.
+          qualifying child's age who isn't claimed as a relative, saying whom: its Dependents
+          card names them to every filer (*Left out from last year: Sam Doe and Tom Doe, past a
+          qualifying child's age*), worked out from last year's books, until the book claims
+          them.
        5. **Their relation** to the filers on Dec 31 is one word, the same in the list and
           when choosing: the first filer's, unless only the other filer's is a descendant (a
           stepdaughter of one filer and a daughter of the other is a *daughter*).
 15. **Filings**: one per return: federal (Form 1040), a state's or a locality's. An
-    **amended return** is a filing of its own that names the one it amends. Each filing has:
+    **amended return** is a filing of its own that names the one it amends, and is filed no
+    earlier than it. Each filing has:
     1. the jurisdiction, the form, and the **filing status** as typed (MoolaKata never
        chooses it);
     2. who prepared it, and how it was sent (e-file or paper);
