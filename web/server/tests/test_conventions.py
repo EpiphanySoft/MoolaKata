@@ -524,3 +524,67 @@ def test_the_version_of_records_replaced_together_sums_them_deleted_ones_too(ser
         assert s.get(Account, gone["id"]) is None  # not the reader's to see
         assert version_of(s, Account, Account.ownerId == jane.id) == sum(versions) > versions[0]
         assert version_of(s, Account, Account.ownerId == "User_nobody") == 0
+
+
+def test_a_request_without_a_body_has_no_json():
+    """An empty body reads as no JSON (None), never as a refusal to parse it."""
+    import asyncio
+
+    from moolakata.ui.conventions import ExactRequest
+
+    sent = [{"type": "http.request", "body": b"", "more_body": False}]
+
+    async def receive():
+        return sent.pop(0)
+
+    async def scenario():
+        return await ExactRequest({"type": "http", "method": "POST", "headers": []}, receive).json()
+
+    assert asyncio.run(scenario()) is None
+
+
+def _exact_app(route):
+    from fastapi import APIRouter, FastAPI
+    from fastapi.testclient import TestClient
+
+    from moolakata.ui.conventions import ExactRoute
+
+    router = APIRouter(route_class=ExactRoute)
+    route(router)
+    app = FastAPI()
+    app.include_router(router)
+    return TestClient(app)
+
+
+def test_an_exact_answer_declares_the_length_of_its_body_as_sent():
+    """S13.8.2: an amount is written as a number literal, the mark that carried it taken off;
+    the answer's Content-Length is that of the body sent, or a client reads it short."""
+    from decimal import Decimal
+
+    from moolakata.ui.conventions import Model, Money, Quantity
+
+    class Out(Model):
+        amount: Money
+        shares: Quantity
+
+    def route(router):
+        @router.get("/one", response_model=Out)
+        def one():
+            return Out(amount=Decimal("1234.5"), shares=Decimal("2.125"))
+
+    r = _exact_app(route).get("/one")
+    assert r.content == b'{"amount":1234.50,"shares":2.125}'
+    assert r.headers.get_list("content-length") == [str(len(r.content))]
+
+
+def test_a_streamed_answer_passes_through_whatever_its_type():
+    """A streamed answer has no body to take marks off, JSON or not: it is sent as it is."""
+    from fastapi.responses import StreamingResponse
+
+    def route(router):
+        @router.get("/stream", response_class=StreamingResponse)
+        def stream():
+            return StreamingResponse(iter([b'{"amount": 1.50}']), media_type="application/json")
+
+    r = _exact_app(route).get("/stream")
+    assert (r.status_code, r.content) == (200, b'{"amount": 1.50}')
