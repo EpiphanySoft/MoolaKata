@@ -223,6 +223,65 @@ def test_the_document_names_the_api_as_the_committed_contract_does():
 
 
 @pytest.fixture
+def kinds(config):
+    """Every kind of record the save takes, registered as the app's routes are imported."""
+    from moolakata.app import Server, create_app
+    from moolakata.ui import save
+
+    create_app(Server(config=config))
+    return save.KINDS
+
+
+def test_each_kind_the_save_takes_is_a_schema_marked_with_its_prefix_and_who_may_make_one(kinds):
+    # S13.8.11, S17.3.9.2: the drafts' fields and `draft.canAdd` read these schemas by their
+    # marks; a document that has no schemas yet gets them all the same.
+    doc = {}
+    contract._saved(doc)
+    schemas = doc["components"]["schemas"]
+    for prefix, kind in kinds.items():
+        schema = schemas[kind.fields.__name__]
+        assert schema["x-entity"] == prefix
+        assert schema["x-creates"] == contract.creates_json(kind.entity)
+        assert "$defs" not in schema
+    # What a kind's fields refer to (an enum, a nested record) is a schema of its own beside
+    # it, referred to where the document keeps its schemas.
+    refs: list[str] = []
+
+    def collect(node) -> None:
+        if isinstance(node, dict):
+            if isinstance(node.get("$ref"), str):
+                refs.append(node["$ref"])
+            for v in node.values():
+                collect(v)
+        elif isinstance(node, list):
+            for v in node:
+                collect(v)
+
+    collect(schemas)
+    assert "#/components/schemas/TransferLot" in refs  # a transfer's lots
+    for ref in refs:
+        assert ref.startswith("#/components/schemas/") and ref.rsplit("/", 1)[-1] in schemas
+    assert None not in schemas
+
+
+def test_who_may_make_a_record_is_its_rule_as_the_browser_reads_it(kinds):
+    # docs/schema.md §7.9: a parent's permission named by a key, by a kind column and a key,
+    # every one of several, or who; `draft.canAdd` reads these keys.
+    creates = {p: contract.creates_json(kinds[p].entity) for p in ("Acct", "Setng", "Txn", "RcLnk")}
+    assert creates == {
+        "Acct": {"who": "anyone"},
+        "Setng": {"who": "admin"},
+        "Txn": {"via": "accountId", "needs": "writable"},
+        "RcLnk": {
+            "allOf": [
+                {"via": "receiptId", "needs": "writable"},
+                {"via": "itemId", "byKind": "kind", "needs": "writable"},
+            ]
+        },
+    }
+
+
+@pytest.fixture
 def generated(tmp_path, monkeypatch):
     """The generator writing to a temporary copy of the repository's layout."""
     monkeypatch.setattr(contract, "openapi_document", _doc)
