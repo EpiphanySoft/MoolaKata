@@ -1089,3 +1089,32 @@ Proof: `EpiphanySoft/MoolaKata:48360539078` (success): killed 37. Every counted 
 killed. Nothing here is reached by every test; nothing pending on memory.
 
 Doubts for the coordinator: none.
+
+## Batch 73
+
+Files: `web/server/tests/test_contract.py` (one test). From the re-run of the stale modules at
+849031dd (not the round's records). Note 25: contract.py is the same on MojoKata main (8cce9cdc)
+as at 849031dd. Stand-in: the source `problem_codes` reads (`paths.PACKAGE`, pointed at a
+temporary folder holding one hand-written module), its input rather than its internals.
+
+Counts (4): killed 3, standing 0, queued 1, bug 0, still left 0.
+
+Queued:
+- `moolakata.contract.x_problem_codes__mutmut_26` (a call that is neither a name nor an
+  attribute named `"XXXX"` in place of `""`): equivalent: only differs for a call named the
+  tool's placeholder, which no problem call is (note 13b).
+
+Test: `test_the_problem_codes_are_every_code_its_calls_and_error_classes_name` (S13.8.3: a
+call with exactly two arguments, one by a module's attribute, and an error class's `CODES` give
+their codes; another function's call, a call without a second argument, a code in a variable
+and a call through a subscript give none). It kills `_17`, `_18` (a call of exactly two
+arguments skipped) and `_24` (calls by attribute skipped).
+
+Each change was tried on a scratch copy of the module tree (notes 1, 30, 37; the unchanged copy
+passed, a broken one failed): the 3 killed, `_26` survived.
+
+Proof: `EpiphanySoft/MoolaKata:48367061505` (success): killed 3, survived 1 (`_26`, queued).
+Every counted kill shows killed. Nothing here is reached by every test; nothing pending on
+memory.
+
+Doubts for the coordinator: none.
