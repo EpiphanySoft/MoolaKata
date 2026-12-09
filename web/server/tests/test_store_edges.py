@@ -1169,6 +1169,35 @@ def test_a_records_version_is_its_saves_lock_and_a_soft_deleting_ones_deleted_is
     assert inspect(Group).eager_defaults is True
 
 
+def test_a_record_written_in_the_background_is_counted_and_reads_its_count_back(monkeypatch):
+    """schema.md §2: a table the server writes in the background has its version counted, not
+    a lock, and the count is read back with the save, so a record held after its session has
+    it. As above, a class of the test's own onto a real table, in a registry of its own."""
+    from sqlalchemy import inspect
+    from sqlalchemy.orm import registry
+
+    from moolakata.store import mapping
+    from moolakata.store.tables import prices
+
+    monkeypatch.setattr(mapping, "mapper_registry", registry())
+    monkeypatch.setattr(mapping, "COUNTED", set())
+
+    class Price:
+        pass
+
+    class Quote:
+        pass
+
+    mapping._counted(Price, prices.Price)
+    assert {Price} == mapping.COUNTED
+    m = inspect(Price)
+    assert m.eager_defaults is True and m.version_id_col is None
+    assert set(m.attrs.keys()) == set(prices.Price.c.keys()) - {"deleted"}
+    # Other mapping options go through to the mapper.
+    mapping._counted(Quote, prices.Quote, batch=False)
+    assert inspect(Quote).batch is False
+
+
 # ---------- the column types (S14.9, R1.9) ----------
 
 
@@ -1623,3 +1652,148 @@ def test_a_revision_is_generated_with_the_next_number(monkeypatch):
     with pytest.raises(SystemExit) as e, pytest.warns(RuntimeWarning):
         runpy.run_module("moolakata.store.migrate", run_name="__main__")
     assert e.value.code == 2
+
+
+def _schema_at(path, revision: str, *, tables: bool = True):
+    """A plain database recorded at a revision, with this release's tables, empty (or none):
+    it takes no time to make, where running the revisions takes seconds, and without the
+    tables none to copy, where copying even empty ones takes seconds."""
+    from moolakata.store import migrate
+    from moolakata.store.db import make_engine
+    from moolakata.store.tables import metadata
+
+    engine = make_engine(path, None)
+    with engine.begin() as conn:
+        if tables:
+            metadata.create_all(conn)
+        conn.exec_driver_sql(f'CREATE TABLE "{migrate.VERSION_TABLE}" (version_num TEXT)')
+        conn.exec_driver_sql(f"INSERT INTO \"{migrate.VERSION_TABLE}\" VALUES ('{revision}')")
+    return engine
+
+
+def test_a_database_from_a_newer_release_is_refused_in_full(tmp_path):
+    """S13.6, S14.1.3: a database at a revision this release doesn't know is from a newer one;
+    the unlock refuses it with words saying what to do, and the server stays locked."""
+    from moolakata.store import migrate
+
+    engine = _schema_at(tmp_path / "moolakata.db", "9999")
+    with pytest.raises(RefuseStart) as refused:
+        migrate.upgrade(engine, tmp_path / "moolakata.db", None, tmp_path / "pre-upgrade")
+    engine.dispose()
+    assert str(refused.value) == (
+        "the database is at revision 9999, from a newer MoolaKata than this one; upgrade "
+        "MoolaKata or restore an older backup"
+    )
+    assert not (tmp_path / "pre-upgrade").exists()
+
+
+def test_a_database_at_this_releases_revision_is_neither_copied_nor_migrated(tmp_path):
+    """S14.1.3: the copy and the migration are for a database behind this release; one at its
+    revision has nothing changed, and says so."""
+    from moolakata.store import migrate
+
+    engine = _schema_at(tmp_path / "moolakata.db", migrate.head())
+    assert migrate.upgrade(engine, tmp_path / "moolakata.db", None, tmp_path / "pre-upgrade") is (
+        False
+    )
+    engine.dispose()
+    assert not (tmp_path / "pre-upgrade").exists()
+
+
+def test_the_copies_before_a_migration_are_the_three_newest_each_with_its_keyring(
+    tmp_path, monkeypatch
+):
+    """S14.1.3, S15.7: the copy made before migrating is named for the revision it goes to and
+    the moment it was made, in UTC whatever the host's time zone, with the keyring beside it,
+    0600; then only the three newest copies, by when they were made, stay, each with its
+    keyring."""
+    import re
+    import time
+
+    from moolakata.store import migrate
+    from moolakata.store.tables import metadata
+
+    revisions = sorted(migrate.known())
+    copies_dir = tmp_path / "pre-upgrade"
+    copies_dir.mkdir()
+    # Named in another order than made: the oldest, 0081's, sorts in the middle by name.
+    for rev, made in (("0080", 3), ("0081", 1), ("0082", 2)):
+        old = copies_dir / f"moolakata-before-{rev}-2026010{made}-000000.db"
+        for p in (old, old.with_suffix(".keyring")):
+            p.write_text("a copy")
+            os.utime(p, (made * 1000, made * 1000))
+    ring = tmp_path / "keyring"
+    ring.write_text("the keyring")
+    ring.chmod(0o644)
+    engine = _schema_at(tmp_path / "moolakata.db", revisions[-2], tables=False)
+    migrated = []
+
+    def to_head(cfg, target):  # the revisions' run, as its result: this release's tables
+        metadata.create_all(cfg.attributes["connection"])
+        migrated.append(target)
+
+    monkeypatch.setattr(migrate.command, "upgrade", to_head)
+    before = dt.datetime.now(dt.UTC).replace(microsecond=0)
+    zone = os.environ.get("TZ")
+    os.environ["TZ"] = "America/Chicago"
+    time.tzset()
+    try:
+        assert migrate.upgrade(engine, tmp_path / "moolakata.db", None, copies_dir, ring)
+    finally:
+        if zone is None:
+            del os.environ["TZ"]
+        else:
+            os.environ["TZ"] = zone
+        time.tzset()
+        engine.dispose()
+    after = dt.datetime.now(dt.UTC)
+    assert migrated == ["head"]
+    made = [p for p in copies_dir.glob("*.db") if "-2026010" not in p.name]
+    assert len(made) == 1
+    found = re.fullmatch(rf"moolakata-before-{revisions[-1]}-(\d{{8}}-\d{{6}})\.db", made[0].name)
+    assert found, made[0].name
+    stamp = dt.datetime.strptime(found[1], "%Y%m%d-%H%M%S").replace(tzinfo=dt.UTC)
+    assert before <= stamp <= after
+    assert made[0].with_suffix(".keyring").read_text() == "the keyring"
+    assert made[0].with_suffix(".keyring").stat().st_mode & 0o777 == 0o600
+    assert sorted(p.name for p in copies_dir.iterdir()) == sorted(
+        [
+            "moolakata-before-0080-20260103-000000.db",
+            "moolakata-before-0080-20260103-000000.keyring",
+            "moolakata-before-0082-20260102-000000.db",
+            "moolakata-before-0082-20260102-000000.keyring",
+            made[0].name,
+            made[0].with_suffix(".keyring").name,
+        ]
+    )
+
+
+# Autogenerate's notes that it can't compare an index on an expression, on every run.
+@pytest.mark.filterwarnings("ignore:Skipped unsupported reflection", "ignore:autogenerate skipping")
+def test_a_new_revision_is_numbered_and_named_for_its_message_wherever_moolakata_is_installed(
+    tmp_path, monkeypatch
+):
+    """S14.1.3: the revisions are found, and a new one is written as `<number>_<message>.py`
+    beside them, from a folder whose path has a space in it too (a host's install path)."""
+    from alembic import command
+
+    from moolakata.store import migrate
+    from moolakata.store.tables import metadata
+
+    here = tmp_path / "Moola Kata" / "store"
+    shutil.copytree(
+        migrate.HERE / "alembic", here / "alembic", ignore=shutil.ignore_patterns("__pycache__")
+    )
+    head, count = migrate.head(), len(migrate.known())
+    monkeypatch.setattr(migrate, "HERE", here)
+    assert (migrate.head(), len(migrate.known())) == (head, count)
+
+    def at_head(cfg, target):  # the revisions' run, which takes seconds, as its result
+        metadata.create_all(cfg.attributes["connection"])
+        command.stamp(cfg, target)
+
+    monkeypatch.setattr(command, "upgrade", at_head)
+    migrate.revise("the next change")
+    made = {p.name for p in (here / "alembic" / "versions").glob("*.py")}
+    assert f"{count + 1:04d}_the_next_change.py" in made
+    assert len(made) == count + 1
