@@ -601,3 +601,18 @@ Proof: `EpiphanySoft/MoolaKata:48246509889`: killed 22, survived 6 (the six queu
 
 Doubts for the coordinator:
 1. Speed: the backup test that refuses runs in about 0.1 s and the pending-re-encryption one under a second, but the verify test takes about 2.3 s and the restore test about 4.7 s (`--durations`, one worker). The floor is sqlcipher: a backup's export and verify is about 1 s, a restore re-verifies it, and the restore test's re-encryption (needed for the replaced keyring's phrase to be asked, `_restore` 14) about 2 s more. The existing `test_store_cli.py` verify test (2.3 s) and `test_store.py`'s re-encryption restore (4.9 s) cost the same. I counted them killed; if over a second rules them `slow:`, the verify test's 4 and the restore test's 13 move to `slow:` (a cheaper restore without the re-encryption would still kill 12 of the 13, all but 14).
+
+## Batch 36
+
+`moolakata/store/tables/accounts.py` `_in` (7, all "no tests": it runs only as the module's tables are declared, at import), from the re-run at 242f5840 (pguerrant 47450032123, job store.n-4); the module's code was the same on the branch.
+
+Files: `web/server/tests/test_store_tables_accounts.py` (new: each of the module's nine enumerated columns, Category.kind to TransferMatch.state, takes each listed value and refuses another, its first value uppercased and with a trailing space, under `CHECK constraint failed: ck_<Table>_<name>`, built in a plain in-memory SQLite table from the declared CHECK; and the migrated database (`db` fixture) carries each as `CONSTRAINT "<name>" CHECK (<the declared text>)`. No stubs); `web/server/src/moolakata/store/tables/accounts.py` (`_in`'s two lines marked `# pragma: no mutate`, the reason on the line above: run only at import, its result tested in that file).
+
+Counts (7): killed 0, standing 7, queued 0, bug 0, still left 0.
+
+Standing (7), the import-time kind: `x__in__mutmut_1` to `x__in__mutmut_7` (the listed values' text, the CHECK's text and its name). An in-process trial (each change applied to a scratch copy of the unmarked module, imported ahead of the installed one; the unchanged copy passes, a broken one fails) showed the test failing on all seven.
+
+Proof: none (notes 20: nothing counted killed; the changes run only at import, so a proof shows them "no tests", and with the mark they are no longer made).
+
+Doubts for the coordinator:
+1. Notes 36: none of the walk issues (#838–#842, #755) changes what this lane's earlier tests state (access views, `db` commands), so nothing restated.
