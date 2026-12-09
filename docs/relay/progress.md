@@ -184,3 +184,32 @@ Notes 36: none of #838–#842 or #755 changes what this lane's earlier tests sta
 Doubts for the coordinator:
 - `_source` 1 is killed by a restore from a backup folder named `kept.db`. Folders named that way are rare, but the rule (a folder is a backup whatever its name; only a `.db` file is a pre-upgrade copy) is what `_source` states. Say if you'd rather queue it `shape:`.
 - `restore` given a file that is neither a `.db` nor a folder (the keyring, a manifest) ends in a raw `NotADirectoryError` rather than a refusal naming the path. No survivor names this, so there's no test; possibly worth a line in the store PR.
+
+## Batch 18
+
+Files: `web/server/tests/test_store_edges.py`. In *opening, host events, backups and restores*: two tests added, and `test_the_maintenance_shell_runs_each_statement_and_shows_its_rows` now pins its banner and prompts. In *the records*: one test added.
+
+Counts (37): killed 31, standing 0, queued 6, bug 0, still left 0.
+
+Tests:
+- `test_receipts_the_restored_key_opens_need_no_other_phrase`: S15.6.8. A receipt file already under the restored key, beside a replaced keyring under another phrase, with no way to ask: nothing is asked, `[]` comes back, and the file is unchanged (`_rewrap_restored` 19: with no name, no file "opens", so the run went on to ask for the replaced keyring's phrase).
+- `test_the_maintenance_shell_runs_each_statement_and_shows_its_rows` (changed): its whole output, the first line too ("<db path> (<fingerprint>). End with Ctrl-D."), and each prompt typed at ("sql> ", then "...> " for a statement going on) (`shell` 15, 21–27). The old test skipped the first line.
+- `test_a_rotation_keeps_the_running_servers_data_keys_under_the_new_keyring`: S15.7.1, S15.7.2. The journal's `by` is the one who asked (notes 13a). The store returned holds the same data keys and raw data key under the keyring on disk. A second rotation is refused with the whole text an admin sees, the 409's detail (`rotate_running` 3, 18, 46, 47, 50, 51).
+- `test_a_records_version_is_its_saves_lock_and_a_soft_deleting_ones_deleted_is_read_only`: schema.md §2, §4.1. `_versioned` maps classes of the test's own onto a real soft-deleting table (Category) and a real one without soft deletion (Quote). Each mapper's `version_id_col` is the table's `version`, with `version_id_generator` False. The soft-deleting one maps every column but `deleted`, and `deleted` follows `deletedAt` on the record and compiles to `deletedAt IS NOT NULL` in a query. Quote maps every column and has no `deleted`. Options passed to `_versioned` reach the mapper (`_map` 1–5, 10, 13, 16–19; `_versioned` 3, 4, 7, 8, 9). The records are mapped once, by the session fixture, so a test of the mapping's result alone is never chosen for these changes (mutmut credits that mapping to the session's first test). The test calls `_map`/`_versioned` directly (notes 2). It monkeypatches `mapping.mapper_registry` with a fresh `registry()` so its classes don't join the server's mapping. That is a real registry, not a stub.
+
+Queued:
+- `moolakata.store.maintenance.x__rewrap_restored__mutmut_11`: equivalent: `glob` on a missing receipts folder finds nothing (checked), so `all([])` returns `[]` either way; the `is_dir()` guard could go.
+- `moolakata.store.maintenance.x_restore_checked__mutmut_1`, `_3`: remove: `missing_ok` on `restored.json`: the one caller (`runtime`) calls `restore_checked` only after `after_restore` has just read that file, so it exists except when a removal races another. As with batch 13's `remove` 4, 5, 9, 10, the owner decides whether "a gone mark is no error" is a rule; otherwise the flag goes.
+- `moolakata.store.maintenance.x_write_restore_report__mutmut_4`, `_6`, `_7`: equivalent: `restore-report.json`'s layout (one line, or indented 3), which no requirement names; its one reader, `restore_report`, parses the JSON (as batch 17's `write_manifest` 15, 17, 18).
+
+Also noted (counted killed): remove: `_versioned`'s `**kw`. No caller passes options to `_versioned` (`map_all` calls it with an entity and a table only), so `_versioned` 9 is killed only by the direct test's `eager_defaults` (notes 3).
+
+Every change was tried first on a scratch copy of the module (notes 1, 30; the unchanged copy passed and a broken one failed). The 31 killed failed on the tests' assertions, not on the session's mapping. The 6 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:48254373041` (all 37 names), killed 31, survived 6 (the queued ones). Every change counted killed shows killed. No memory stops, so nothing carries over to batch 19's names.
+
+Notes 36: no decision in #838–#842 or #755 changes what the touched tests state.
+
+Doubts for the coordinator:
+- The shell's banner and prompts are pinned as text the person at the host's terminal reads (which database, which key's fingerprint, how to end, and that a statement is going on). If you'd rather treat the prompts' wording as unread text, queue `shell` 21–27 (and 15) `equivalent:` and drop the two new asserts.
+- The mapping test monkeypatches the module's registry (a fresh real one, not a stub of behaviour) so its classes stay out of the server's mapping. Say if notes 6 should count that as stubbing an internal.
