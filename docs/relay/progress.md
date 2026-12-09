@@ -350,3 +350,25 @@ Notes 36: no decision in #838–#842 or #755 changes what the touched tests stat
 Doubts for the coordinator:
 - 53–55 are counted `bug:` though the proof shows them killed: the strict xfail passes under them. Say if you'd rather count them killed and file the bug from the test alone.
 - 331 and 338 rely on line 251's recovery, which needs `keyring.old`. Where that file is missing, the result is the bug above either way, so I didn't count them under it.
+
+## Batch 23
+
+Files: `web/server/tests/test_store_edges.py`. In *the re-encryption's journal*: three tests added, and batch 22's xfail reason (`test_a_run_whose_keyring_is_in_place_but_lost_its_old_one_names_the_backup`) now cites #858.
+
+Counts (7): killed 7, standing 0, queued 0, bug 0, still left 0.
+
+Tests (each under 0.05 s, on `keyed_config` alone: a new server, no database):
+- `test_a_reencryption_on_the_host_is_refused_in_full_while_the_server_runs`: S15.7.2. With the data directory's lock held, `at_once` is refused with the whole text `keys reencrypt` prints ("… is in use by a running MoolaKata; stop the server first, or schedule it in Settings › Key Storage"), and no journal is written (`at_once` 3, 6, 7, 8).
+- `test_a_reencryption_on_the_host_is_reported_as_the_hosts`: S15.7.2. The report returned and the one on disk say `why` is `host`; Settings › Key Storage shows it (`ui/settings.py` reads the report's `why`) (`at_once` 13).
+- `test_a_keyring_set_aside_is_left_even_when_reencrypt_is_chosen`: S15.7.2, S15.7. A `keyring.next.set-aside-*` under this phrase with another data key, given "reencrypt" (Settings' choice for every copy it isn't told otherwise), is reported "left" and its bytes are unchanged. Without the kind check it was rewritten under the new data key, losing the key it held (`_copy` 12, 13).
+
+Every change was tried first on a scratch copy of the module (notes 1, 30; the unchanged copy passed, a broken one failed): each of the 7 failed on the test named for it above.
+
+Proof: `EpiphanySoft/MoolaKata:48304014713` (all 7 names), killed 7. Every change counted killed shows killed. No memory stops.
+
+Notes 36: no decision in #838–#842 or #755 changes what the touched tests state.
+
+Lane 25's batches (12 to 23) are all settled; nothing carries over.
+
+Doubts for the coordinator:
+- None for this batch.
