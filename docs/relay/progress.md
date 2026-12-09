@@ -322,3 +322,20 @@ Proof: `EpiphanySoft/MoolaKata:48276182382`, success: killed 25, survived 10 (th
 
 Doubts:
 1. x__giving__mutmut_53 rests on given never being below 0. A donation recorded from a transaction takes its own amount (`ui/giving.py`, no `> 0` check then); if one could be linked to money coming in, `given` could go below 0 with a goal of 0, and the original's `goal <= 0` is then what keeps `given / goal` from dividing by 0. Queued `equivalent:` on the reading that no such link is made; if it can be, it's a direct test of the guard (kills 53).
+
+## Batch 32
+
+From the fresh re-run of `ui/conventions.py` on main 849031dd (the 7 survivors the 2-worker try added), not the round's records. `ui/conventions.py` is the same at 849031dd and MojoKata main 45edfe7c (note 25): nothing stale.
+
+Files: `web/server/tests/test_conventions.py` (three tests added, and a helper `_exact_app`). `ExactRoute` given a router of its own in the test, as batch 28's, with a route answering a model of a `Money` and a `Quantity` and one answering a `StreamingResponse` typed JSON, called through the test client; `ExactRequest` read directly with an empty body (note 2). Nothing stubbed. A scratch-copy trial (notes 1, 30, 37; the unchanged copy passed, a broken one failed) of all 7 agreed with the counts.
+
+Counts: killed 4, standing 0, queued 3, bug 0, still left 0 (7).
+
+- killed: an exact answer's Content-Length is that of the body as sent, its marks taken off (`get_route_handler` 33, 35); a streamed answer, typed JSON or not, is sent as it is (17); a request without a body has no JSON, None, not a parse error (`ExactRequest.json` 11).
+- For the owner (note 3, counted killed): `ExactRequest.json` 11 differs only for an empty body, and FastAPI reads a body's JSON only when it has bytes (`fastapi/routing.py`: `if body_bytes:`), and no route calls `request.json()` itself. remove: the `if body else None`, or keep it as the class's rule. `get_route_handler` 17 differs only for a streamed answer typed JSON, which no route gives (receipts and linked files stream only sniffed image or PDF types, the live stream is `text/event-stream`, the link protocol's octet-stream): kept as `ExactRoute`'s rule that a streamed answer passes untouched.
+- x__money_out__mutmut_4, x__quantity_out__mutmut_6: remove: `or "0"` is never reached: `money_str` and `quantity_str` answer None only for None, and pydantic writes a None in an optional `Money` or `Quantity` field as `null` without calling the serializer (tried: `{"a":null,"q":null}`); no code calls `_money_out` or `_quantity_out` directly. A None written as 0 would not be a rule to pin (R3.11).
+- xǁExactRouteǁget_route_handler__mutmut_14: equivalent: Starlette reads a header's name in any case (`CONTENT-TYPE` is `content-type`), as batch 29's `if_match` 11.
+
+Proof: `EpiphanySoft/MoolaKata:48283490293`, success: killed 4, not run 3 (the 3 queued). No memory-pending changes.
+
+Doubts: none.
