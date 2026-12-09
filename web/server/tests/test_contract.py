@@ -96,6 +96,10 @@ SCHEMAS = {"Colour": {"enum": ["red", "blue"]}, "Thing": {"type": "object"}}
         # Two types besides null are a value the draft keeps as it is.
         ({"anyOf": [{"type": "string"}, {"type": "integer"}]}, {"type": "json"}),
         ({"allOf": [{"type": "boolean"}]}, {"type": "bool"}),
+        (
+            {"allOf": [{"$ref": "#/components/schemas/Colour"}]},
+            {"type": "choice", "choices": ["red", "blue"]},
+        ),
         # A reference to an enumeration is its choices; to anything else, its schema's name.
         ({"$ref": "#/components/schemas/Colour"}, {"type": "choice", "choices": ["red", "blue"]}),
         ({"$ref": "#/components/schemas/Thing"}, {"type": "json", "schema": "Thing"}),
@@ -179,6 +183,14 @@ def test_the_types_list_every_schema_with_its_properties():
     assert js.endswith("export {};\n")
 
 
+def test_a_schema_with_properties_and_no_type_is_typed_as_an_object():
+    doc = {
+        "paths": {},
+        "components": {"schemas": {"Loose": {"properties": {"a": {"type": "integer"}}}}},
+    }
+    assert " * @typedef {Object} Loose\n * @property {number} [a]\n" in contract.types_js(doc)
+
+
 def test_the_fields_are_the_kinds_and_what_they_refer_to_however_deep():
     js = contract.fields_js(_doc())
     assert "  AccountFields: {\n    name: " in js
@@ -243,6 +255,72 @@ def test_a_refusal_is_the_problem_document_the_committed_contract_describes():
     assert schemas["ProblemFieldError"] == want["ProblemFieldError"]
     assert doc["components"]["responses"] == committed["responses"]
     assert {"HTTPValidationError", "ValidationError"}.isdisjoint(schemas)
+
+
+def test_a_201_names_where_what_it_made_is_read_as_the_committed_contract_does():
+    # S13.8.4: a 201 names what it made in `Location`, described as the contract
+    # (web/ui/api/openapi.json, R3.9) describes it; a document with no paths yet is left be.
+    committed = json.loads(contract.OPENAPI_FILE.read_text())["paths"]
+    locations = [
+        op["responses"]["201"]["headers"]["Location"]
+        for ops in committed.values()
+        for op in ops.values()
+        if isinstance(op, dict) and "201" in op.get("responses", {})
+    ]
+    assert locations
+    doc = _doc()
+    contract._created(doc)
+    made = doc["paths"]["/x"]["post"]["responses"]["201"]["headers"]["Location"]
+    assert all(location == made for location in locations)
+    empty: dict = {}
+    contract._created(empty)
+    assert empty == {}
+
+
+def test_the_generated_files_are_the_committed_ones():
+    # R3.9, S17.5: the JSDoc types and the drafts' fields the routes give are the committed
+    # files, as `web/check static` compares them. The problem codes are read from the source
+    # as it is, so the committed ones stand in for them here (the problem test compares them).
+    doc = contract.openapi_document()
+    committed = json.loads(contract.OPENAPI_FILE.read_text())["components"]["schemas"]
+    codes = committed["Problem"]["properties"]["code"]["enum"]
+    schemas = doc["components"]["schemas"]
+    schemas["Problem"]["properties"]["code"]["enum"] = codes
+    schemas["ProblemFieldError"]["properties"]["code"]["anyOf"][0]["enum"] = codes
+    assert contract.types_js(doc) == contract.TYPES_FILE.read_text()
+    assert contract.fields_js(doc) == contract.FIELDS_FILE.read_text()
+
+
+def test_a_jsdoc_tag_breaks_its_union_only_when_the_whole_line_passes_the_width():
+    # A tag's line is at most WIDTH (100) with its tag and name (#777): " * @property {} n" is
+    # 17 of them, so a type of 83 fits on the line and one of 84 is broken a member a line.
+    fits = {"enum": ["a" * 73, "b"]}
+    assert contract._jsdoc_tag("@property", fits, "n") == [
+        f' * @property {{("{"a" * 73}" | "b")}} n'
+    ]
+    assert len(contract._jsdoc_tag("@property", fits, "n")[0]) == contract.WIDTH
+    assert contract._jsdoc_tag("@property", {"enum": ["a" * 74, "b"]}, "n") == [
+        " * @property {(",
+        f' *   | "{"a" * 74}"',
+        ' *   | "b"',
+        " * )} n",
+    ]
+
+
+def test_a_union_inside_a_union_keeps_to_its_line_when_it_fits_its_indent():
+    # A member is written after "  | ", so a member union has four less than its parent; one
+    # exactly that long stays on its line.
+    nested = {"anyOf": [{"enum": ["a", "b"]}, {"type": "string"}]}
+    assert contract._js_lines(nested, 15) == ["(", '  | ("a" | "b")', "  | string", ")"]
+    assert contract._js_lines(nested, 14) == [
+        "(",
+        "  | (",
+        '      | "a"',
+        '      | "b"',
+        "    )",
+        "  | string",
+        ")",
+    ]
 
 
 def test_the_problems_fill_a_document_with_no_schemas_or_paths_yet():
