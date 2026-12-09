@@ -212,3 +212,23 @@ Proof: `EpiphanySoft/MoolaKata:47484043283`, success: killed 13, survived 2 (84,
 Doubts:
 1. The proof reports 32, 34 and 37 "not run" though line 249 runs in every create of a child record; they are queued either way (as batch 5's 29, 58, 132).
 2. The admin-only test's stand-in on TaxFigure stands for the real kind (`ui/projections.py` registers one); its admin path makes a bare figure row (year 2026, value "1") only to show the admin passes the rule.
+
+## Batch 14
+
+Files: `web/server/tests/test_save.py` (two tests added, two extended, and one more stand-in name in the file's organisation kind: "Verify and ask" registers a check across records that asks). The file's own stand-in kinds saved through the API, the clock fixed through `clock._fixed` (S12.9) in the delete's test. Nothing stubbed. `ui/save.py` is the same at 849031dd and MojoKata main 45edfe7c (note 25): nothing stale. Scratch-copy trials (note 1) of all 39 agreed with the proof (95, which the proof didn't run, survived the trial).
+
+Counts: killed 24, standing 0, queued 15, bug 0, still left 0 (39).
+
+- killed: a save of exactly 1000 ops is taken (refused only for its kinds), 1001 is not (`apply` 1); a kind no dialog saves and a second change to one record are refused at their field, coded, worded and named by their record (32, 34, 35, 40, 41, 44-46, 51, 52, 61-63: batch 13's `test_one_change_per_record_and_known_kinds_only`), and the ops after either are still checked, every refusal gathered (47, 64); a question a check across records asks is named by the record whose op asked for the check, not the op that went in last, and confirmed by that name (86); a delete answers its entity and id, no version or record, and what went: its id, the instant it went and the version it went at (194, 195, 209, 210, 212-214).
+- For the owner (note 3, counted killed): 86 differs only through a stand-in kind's check that asks: no registered kind's check across records (loans, imports, items, settings, projections) calls `ctx.ask` or reads `ctx.record_id`. remove: the `ctx.record_id = record_id` line in the verify loop, or keep it as `Ctx.verify`'s docstring's rule ("named by the record that asked first").
+- x_apply__mutmut_95: equivalent: the verify loop's `entity` ("" against "XXXX") is read only when its check answers a stale version (412), and no check across records (loans, imports, items, settings, projections) raises one.
+- x_apply__mutmut_132, _141, _142, _143: equivalent: unread text: the 412's detail "Someone changed this since you loaded it.": the browser reads only the status (`draft.js` returns `{status: 'stale'}`, the form's bar has its own words) (note 4).
+- x_apply__mutmut_154, _162, _163, _164: equivalent: unread text: the save-refused detail "Nothing was saved.": raised only with errors, and the browser shows each error's message; the outcome's `message` is read by nothing (note 4).
+- x_apply__mutmut_167, _176, _177, _178: equivalent: unread text: the 409's detail "Saving this asks first.": the browser reads only `asks` (note 4).
+- x_apply__mutmut_199, _200: equivalent: unread text: the `unscoped` reason "a record just deleted" (note 4).
+
+Proof: `EpiphanySoft/MoolaKata:48239642073`, success: killed 24, survived 14, not run 1 (95), all 15 queued.
+
+Doubts:
+1. The three save-wide details (412, save-refused, confirm-needed: 12 changes) are on the wire, in each Problem's `detail` (S13.8.3), but S13.8.11 names only their codes and no screen shows them; queued as unread text like batch 12's "Some fields were not accepted.". If a Problem's detail is a rule wherever it is sent, one test pinning the three kills all 12.
+2. The proof reports 95 "not run" though the verify loop runs in every save whose op asks for a check across records (the file's "Verify" tests); it is queued either way (as batches 5 and 13's).
