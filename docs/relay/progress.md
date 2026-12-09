@@ -1118,3 +1118,46 @@ Every counted kill shows killed. Nothing here is reached by every test; nothing 
 memory.
 
 Doubts for the coordinator: none.
+
+## Batch 74
+
+Files: `web/server/tests/test_contract.py` (two tests; batch 71's info test now builds its own
+document again), `web/server/tests/test_events_delivery.py` (no `sleep`, see doubt 1). From the
+re-run of the stale modules at 849031dd (not the round's records). Note 25: contract.py is the
+same on MojoKata main (de4561de) as at 849031dd. No stand-ins: the document is built from the
+real routes by `contract.openapi_document` and compared with the committed
+`web/ui/api/openapi.json`.
+
+Counts (196): killed 196, standing 0, queued 0, bug 0, still left 0.
+
+Also (notes 3): `x__problems__mutmut_4`, `_6`, `_8`, `_10` (the `{}` defaults of
+`setdefault("components", ...)` and `setdefault("schemas", ...)` None or dropped) and `_219`,
+`_221` (`doc.get("paths", None)` / no default) are killed by the direct test on an empty
+document; and remove: in `openapi_document`, `get_openapi` always gives `paths` and, for these
+routes, `components.schemas`, so there the defaults restate what is already there.
+
+Tests: `test_a_refusal_is_the_problem_document_the_committed_contract_describes` (S13.8.3, RFC
+9457, R3.9: the `Problem` and `ProblemFieldError` schemas and the `Problem` response are the
+committed contract's, every word and key; their code lists are `problem_codes()`, compared as
+such since a mutation run's copy of the source names more; FastAPI's `HTTPValidationError` and
+`ValidationError` are gone), `test_the_problems_fill_a_document_with_no_schemas_or_paths_yet`.
+The document's wording is pinned as the published contract's (batch 71's ruling, doubt 2).
+
+Each change was tried on a scratch copy of the module tree (notes 1, 30, 37; the unchanged copy
+passed, a broken one failed and the copy's path showed): all 196 killed.
+
+Proof 1: `EpiphanySoft/MoolaKata:48383246268` (success): killed 15, survived 181. The document
+came from a module-scoped fixture, so mutmut's map tied `_problems` only to the first test that
+made it (the info test), and the refusal test never ran for these changes. Fixed by building the
+document within each test (fbb91f94 to 4b0ada8b).
+
+Proof 2: `EpiphanySoft/MoolaKata:48404366637` (success): killed 196. Every counted kill shows
+killed. Nothing here is reached by every test; nothing pending on memory.
+
+Doubts for the coordinator:
+1. Proof 1's stats stage failed on `test_waits.py` (`test_no_test_sleeps_for_a_time_of_its_own`):
+   lane 14's batch 13 test in `test_events_delivery.py` ran the loop with
+   `run_until_complete(asyncio.sleep(0))`. Now `loop.call_soon(loop.stop); loop.run_forever()`
+   (one turn of the loop, no sleep); test_waits passes and proof 2's stats stage ran clean. Every
+   lane-14 proof since batch 13 had mutmut make its own stats (slower, same outcomes).
+2. The two document tests take about 1.5 s each (building the document), as batch 71's.
