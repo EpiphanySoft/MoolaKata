@@ -122,3 +122,35 @@ Doubts for the coordinator:
 - The re-encryption test reads the journal of a run stopped at the re-keying (a database under neither key) so it needs no 2-second backup; it pins `why` in the journal, which the report copies, rather than in a finished report.
 - `_share` wraps a subclass that declares no field in `dataclass(...)`; the subclass would inherit the same `__init__`, `__eq__` and `__hash__` without it. Not a survivor here (no change drops the decorator), but the wrapper may be removable; worth a look in the area PR.
 
+
+## Batch 16
+
+Files: `web/server/tests/test_store_edges.py` (in *opening, host events, backups and restores*: `test_a_host_event_goes_to_the_queue_the_server_hasnt_taken` reworked, six tests and a `_tiny_store` helper added; in *the re-encryption's journal*: one test in three cases, one of them an xfail, for notes 33's lane 25 item).
+
+Counts (40): killed 36, standing 0, queued 4, bug 0, still left 0 (the walk's bug below comes from no survivor and isn't counted).
+
+Tests:
+- `test_a_host_event_goes_to_the_queue_the_server_hasnt_taken` (reworked): the server really takes the queue (moved to `.taking`) as the line's lock is granted, where the old test only pretended the file was gone; the line goes to a new queue and the taken one stays empty (`queue_host_event` 46); root's queue is given to 10001 as user and group (55, 60); an unreadable line followed by a good one: both good lines are taken (`take_host_events` 22).
+- `test_a_host_event_on_a_host_with_no_data_directory_makes_it_private`: S14.2, a data directory two missing folders deep, umask 022: made 0700, event queued (`queue_host_event` 2, 4, 5, 7, 8). Reached through the callers: `db shell` queues its event before opening anything, and `keys unlock`/`keys verify` queue a refusal on a host with no keyring, so no `remove:`.
+- `test_a_backup_is_a_private_folder_of_the_database_and_keyring_its_manifest_names`: the first backup into a backup directory two missing folders deep, umask 022: directory 0700, backup folder 0700, keyring 0600, the whole manifest (format, made, server, masterKey, revision, each file's bytes and sha256, mac), `check_backup` passes (`backup` 4, 6, 7, 9, 10, 35, 67, 80–83, 86, 87). Runs on a tiny database at the head revision (`_tiny_store`), since a whole store's backup takes 2 s.
+- `test_a_backup_cut_off_part_way_is_never_listed_and_the_next_one_clears_it`: `shutil.copy2` stubbed to raise ENOSPC as the keyring is copied (a full disk, the outside boundary); nothing is listed, and the next backup leaves only itself (`backup` 32, 33).
+- `test_a_cut_off_backup_that_cant_be_removed_stops_nothing`: a 0500 `.part` folder with a file in it (as a root-run `db backup` would leave for the server's account) doesn't make `clear_parts` raise, is never listed, and is really still there (`clear_parts` 7, 9, 10). Skipped when run as root, since root removes it; CI's runner isn't root.
+- `test_only_a_finished_backups_folder_is_a_backup`: a `.part` folder, a folder of another name and a file named like a backup aren't backups (`backups` 3, 4, 8, 9).
+- `test_a_manifests_code_is_the_same_in_every_release`: a known answer (S15.6.8: a later release checks and restores an earlier one's backup), on a manifest whose keys are out of order at both levels (`manifest_mac` 3, 5, 9, 20, 21).
+- `test_a_copy_set_aside_mid_reencryption_still_opens_after_the_next_one[next|rekeyed|keyring]`: notes 33, #841 item 2. The `next` and `keyring` cases pass; `rekeyed` fails (bug below).
+
+Queued:
+- `moolakata.store.maintenance.x_queue_host_event__mutmut_45`: equivalent: `same = None` for False; `if same:` only tests whether it's true.
+- `moolakata.store.maintenance.x__sha256__mutmut_13`, `_15`, `_16`: mark: the hash's read size (the whole file, 2 MiB, 2 MiB): a chunk size no requirement names (notes 14); the hash is the same.
+
+Bug (the walk's, notes 33; from no survivor, so not counted):
+- bug: (high) A copy set aside mid-rotation doesn't open after the next re-encryption, and stops it (#841 item 2). Suppose a restore runs while a re-encryption is pending past its re-keying. It sets aside a `before-restore-*` folder whose database is under the run's new data key, which only that folder's `keyring.next` holds, next to its old `keyring`. The next re-encryption sees that `keyring` naming the live data key and rewrites the copy by default. `copies.reencrypt_with` first writes its own new keyring aside as `keyring.next`, overwriting the only wrap of the database's key. Then `copy.rekey` from the old key raises WrongKey, so the run stops at that copy. On every resume `keyring` is unchanged, so it stops there again and the journal stays pending. Test: `test_a_copy_set_aside_mid_reencryption_still_opens_after_the_next_one[rekeyed]`, `xfail(strict=True, reason="walk: a copy set aside mid-rotation still opens after re-encryption (#841)")`; it fails on WrongKey from `reencrypt.run` → `_copy` → `copies.reencrypt_with` → `copy.rekey`.
+
+Every change was tried first on a scratch copy of the module (notes 1, 30; the unchanged copy passed): the 36 killed, the 4 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:48239020101` (all 40 names), killed 36, survived 4 (the queued ones): every change counted killed shows killed. No memory stops; nothing carries over to batch 17's names.
+
+Doubts for the coordinator:
+- `clear_parts`'s `ignore_errors=True` is pinned as a rule (a leftover the server can't remove stops neither its start nor a backup). Its log line still says "removed" when nothing was. Such a leftover also stays for good: never listed, so Settings can't remove it. Say if you'd rather queue these three changes.
+- The mid-rotation copy is already wrong before any re-encryption. `copies` lists it by its `keyring`, so a rotation shows it as holding the current data key, but its database only opens under the key in its `keyring.next`. A fix probably has `reencrypt_with` (and the listing) take the folder's `keyring.next` when the database opens only under it, and never write over it.
+- This lane's agents share the coordinator-side scratchpad with others: a scratch folder named `trial` vanished mid-trial (another lane cleaned it), so mine now carry the lane and batch in their names.
