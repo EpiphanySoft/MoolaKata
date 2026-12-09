@@ -274,7 +274,7 @@ def _listed_to_categorise(c) -> list[str]:
 @pytest.mark.xfail(
     strict=True,
     reason="mutation bug: To categorise counts only deposits and withdrawals, while the list "
-    "it links to (S7.3.1) holds interest and every other kind left without a category",
+    "it links to (S7.3.1) holds interest and every other kind left without a category (#852)",
 )
 def test_to_categorise_counts_interest_left_without_a_category_as_its_list_does(jane):
     """S7.3.1, S12.2.1: the Dashboard's count is of what its link lists: interest left
@@ -288,7 +288,7 @@ def test_to_categorise_counts_interest_left_without_a_category_as_its_list_does(
 @pytest.mark.xfail(
     strict=True,
     reason="mutation bug: To categorise leaves out a split transaction with a part without a "
-    "category, which the list it links to holds (S7.3.1)",
+    "category, which the list it links to holds (S7.3.1) (#852)",
 )
 def test_to_categorise_counts_a_split_with_a_part_left_without_a_category(jane):
     """S7.3.1: a transaction is uncategorised while a split of it has no category."""
@@ -486,6 +486,52 @@ def test_giving_on_pace_or_without_a_plan_needs_nothing(server, jane):
     assert attention(jane, "giving-behind") == []
 
 
+def test_giving_a_dollar_behind_its_pace_needs_attention_and_on_it_nothing(jane):
+    """S7.9.6: a dollar behind the even pace is behind; given exactly the pace is not. The
+    share of the target is what was given of it, rounded to a whole percent."""
+    _plan(jane)
+    org = made(make(jane, "Orgzn", name="Food Bank"))
+
+    def give(amount):
+        made(make(jane, "Dnatn", organisationId=org["id"], date="2026-09-01", kind="cash",
+                  amount=amount))  # fmt: skip
+
+    give("864")  # the pace on Sep 20 is $865
+    (a,) = attention(jane, "giving-behind")
+    assert (a["count"], plain(a["text"]), a["link"]) == (
+        1, "Giving is $1 behind pace · 72% of the target", "/ui/giving"
+    )  # fmt: skip
+    give("1")
+    assert attention(jane, "giving-behind") == []
+
+
+def test_a_target_of_one_dollar_is_a_target(jane):
+    """S7.9.6: any target above $0 is paced: $1 by Sep 20 is a dollar due."""
+    _plan(jane, amount="1")
+    (a,) = attention(jane, "giving-behind")
+    assert plain(a["text"]) == "Giving is $1 behind pace · 0% of the target"
+
+
+def test_giving_behind_counts_a_fund_as_its_plan_says(jane):
+    """S7.9.4: a plan counting a donor-advised fund when it grants counts nothing paid into
+    the fund: $864 paid in leaves the whole pace behind."""
+    _plan(jane, dafCounted="granted")
+    fund = new_account(jane, name="Giving fund", type="daf")
+    made(make(jane, "Dnatn", date="2026-03-01", kind="daf-contribution", dafAccountId=fund["id"],
+              amount="864"))  # fmt: skip
+    (a,) = attention(jane, "giving-behind")
+    assert plain(a["text"]) == "Giving is $865 behind pace · 0% of the target"
+
+
+def test_a_percentage_target_is_of_the_income_the_plan_types(jane):
+    """S7.9.1: a plan's typed gross income is what its percentage is of, though no income
+    transaction says so: 10% of $12,000 is $1,200, $865 by Sep 20."""
+    saved(giving_plan(jane, 2026, targetKind="percent", percent="10", incomeBasis="gross",
+                      income="12000"))  # fmt: skip
+    (a,) = attention(jane, "giving-behind")
+    assert plain(a["text"]) == "Giving is $865 behind pace · 0% of the target"
+
+
 # ---- A lot without a cost basis ----
 
 
@@ -527,6 +573,84 @@ def test_items_valued_over_a_year_ago_need_their_owner(jane):
     (a,) = attention(jane, "valuation-old")
     assert a["text"] == "Collectables: 2 valuations over a year old" and a["count"] == 2
     assert a["link"] == f"/ui/accounts/{coll['id']}/items"
+
+
+def _statement_holding(s, account_id: str, symbol: str) -> None:
+    """A holding valued from a statement of Jul 1, 2025: stale on Sep 20, 2026 (S4.3)."""
+    fund = Instrument(id=ids.new_id("Instr"), symbol=symbol, instrumentClass="mutual-fund")
+    s.add(fund)
+    s.flush()
+    s.add(Holding(id=ids.new_id("Hold"), accountId=account_id, instrumentId=fund.id,
+                  asOf=dt.date(2025, 7, 1), quantity=10, marketValue=1000))  # fmt: skip
+
+
+def _statement_to(s, account_id: str, owner_id: str, end: dt.date) -> None:
+    from moolakata.store.entities.accounts import Import
+
+    s.add(Import(id=ids.new_id("Imprt"), accountId=account_id, userId=owner_id, format="ofx",
+                 fileName="st.ofx", fileHash="x", coveredFrom=end - dt.timedelta(days=30),
+                 coveredTo=end))  # fmt: skip
+
+
+def test_stale_valuations_need_the_owner_of_an_open_account_each_once(server, jane):
+    """S4.3, S1.10.2: each of the reader's own open accounts, read by name, needs attention
+    once for a holding still valued from a stale statement, unless its next statement is
+    overdue (its own line says that), and once for its items valued over a year ago. An
+    account closed, or another's shared to read, needs nothing and doesn't stop those after
+    it; an account with nothing held needs nothing."""
+    make_user(server, "john", sex="male")
+    john = sign_in(server, "john")
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    johns = new_account(john, name="B John's", type="brokerage")
+    share(john, "account", johns["id"], users={jane_id: "read"})
+    closed, late, empty, kept = (
+        new_account(jane, name=name, type="brokerage")["id"]
+        for name in ("A Closed", "C Late", "D Empty", "E Kept")
+    )
+    coins = new_account(jane, name="F Coins", type="collectables")
+    it = made(make(jane, "Item", accountId=coins["id"], name="Coin", acquiredOn="2024-01-10",
+                   costBasis="100"))  # fmt: skip
+    made(make(jane, "Valtn", itemId=it["id"], date="2025-06-01", value="120", source="appraisal"))
+    with server.db.tx(unscoped="test") as s:
+        for aid in (closed, johns["id"], late, empty, kept):
+            s.get(Account, aid).statementInterval = "monthly"
+        s.get(Account, closed).closedOn = dt.date(2026, 9, 1)
+        for n, aid in enumerate((closed, johns["id"], late, kept)):
+            _statement_holding(s, aid, f"XVAL{n}Z")
+        # Late's last statement ended Jul 25: overdue from Sep 9. Empty's and Kept's ended
+        # Aug 31: the next is due Oct 15.
+        _statement_to(s, late, jane_id, dt.date(2026, 7, 25))
+        for aid in (empty, kept):
+            _statement_to(s, aid, jane_id, dt.date(2026, 8, 31))
+    assert _kinds(jane, "statement-value-old", "valuation-old") == [
+        {"kind": "statement-value-old", "count": 1,
+         "text": "E Kept: a holding is still valued from an old statement",
+         "link": f"/ui/accounts/{kept}/holdings"},
+        {"kind": "valuation-old", "count": 1, "text": "F Coins: 1 valuation over a year old",
+         "link": f"/ui/accounts/{coins['id']}/items"},
+    ]  # fmt: skip
+
+
+def test_a_statement_value_is_judged_stale_on_the_day_asked(server, jane):
+    """S4.3: a holding valued from a statement of Jul 1, 2025 is still current on Jul 2,
+    2025, whatever the clock says: what needs attention is judged on the day given."""
+    from types import SimpleNamespace
+
+    from moolakata.ui import dashboard
+
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    acct = new_account(jane, name="Kept", type="brokerage")
+    with server.db.tx(unscoped="test") as s:
+        s.get(Account, acct["id"]).statementInterval = "none"
+        _statement_holding(s, acct["id"], "XDAYZ")
+    with server.db.read(user=jane_id) as s:
+        caller = SimpleNamespace(id=jane_id, admin=False)
+        visible = [s.get(Account, acct["id"])]
+        got = {
+            day: [a.kind for a in dashboard._valuations(s, caller, visible, day)]
+            for day in (dt.date(2025, 7, 2), T0.date())
+        }
+    assert got == {dt.date(2025, 7, 2): [], T0.date(): ["statement-value-old"]}
 
 
 # ---- Stale prices (S12.5) ----
@@ -629,3 +753,60 @@ def test_a_price_source_failing_past_the_threshold_needs_the_admins(server, admi
     (a,) = attention(admin_client, "source-failing")
     assert a["text"] == "Tiingo is failing" and a["link"] == "/ui/settings/prices"
     assert attention(jane, "source-failing") == []
+
+
+def test_a_price_source_failing_for_exactly_the_threshold_needs_nothing_yet(
+    server, admin_client, frozen
+):
+    """S16.16: a source needs the admins once it has failed for longer than the threshold
+    (two days by default); for exactly the threshold it doesn't yet, and a second more it
+    does, once."""
+    with server.db.tx(unscoped="test") as s:
+        s.add(PriceSource(id=ids.new_id("Src"), name="tiingo", enabled=True,
+                          lastOkAt=T0 - dt.timedelta(days=2), lastError="HTTP 401"))  # fmt: skip
+    assert attention(admin_client, "source-failing") == []
+    clock.fix(T0 + dt.timedelta(seconds=1))
+    assert attention(admin_client, "source-failing") == [
+        {"kind": "source-failing", "count": 1, "text": "Tiingo is failing",
+         "link": "/ui/settings/prices"}
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["as-stored", "reversed"])
+def test_connections_needing_attention_are_the_readers_live_ones_by_label(server, jane, reverse):
+    """S18.5.3: the reader's own Connections, and another's keeping a live account of the
+    reader's, each once, by label, however the database returns their rows (SQLite's
+    `reverse_unordered_selects` turns that order round); a deleted Connection needs nothing,
+    nor one keeping only a deleted account of the reader's or another's own account."""
+    from sqlalchemy import event
+
+    john = make_user(server, "john")
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    gone = new_account(jane, name="Gone")
+    johns = sign_in(server, "john")
+    his = new_account(johns, name="His")
+    for state, label in (("failing", "B bank"), ("needs-sign-in", "A bank")):
+        _connection(server, jane_id, state, label)
+    deleted = _connection(server, jane_id, "failing", "C deleted")
+    keeps_gone = _connection(server, john.id, "failing", "D keeps a deleted account")
+    keeps_his = _connection(server, john.id, "failing", "E keeps John's")
+    with server.db.tx(unscoped="test") as s:
+        s.get(Connection, deleted).deletedAt = T0
+        s.get(Account, gone["id"]).connectionId = keeps_gone
+        s.get(Account, gone["id"]).deletedAt = T0
+        s.get(Account, his["id"]).connectionId = keeps_his
+
+    def order(conn):
+        conn.exec_driver_sql(f"PRAGMA reverse_unordered_selects = {'ON' if reverse else 'OFF'}")
+
+    event.listen(server.db.engine, "begin", order)
+    try:
+        got = attention(jane, "connection-failing")
+    finally:
+        event.remove(server.db.engine, "begin", order)
+    assert got == [
+        {"kind": "connection-failing", "count": 1, "text": "A bank needs a sign-in",
+         "link": "/ui/profile"},
+        {"kind": "connection-failing", "count": 1, "text": "B bank is failing",
+         "link": "/ui/profile"},
+    ]  # fmt: skip
