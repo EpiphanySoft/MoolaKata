@@ -300,3 +300,25 @@ Proof: `EpiphanySoft/MoolaKata:48268398227`, success: killed 61 (60 and the bug'
 
 Doubts:
 1. A second bug, outside the batch's survivors (not counted): To categorise also leaves out a split transaction with a part without a category, which the list its link opens holds (S7.3.1). Test `test_to_categorise_counts_a_split_with_a_part_left_without_a_category`, `xfail(strict=True, reason="mutation bug: ...")`. Yours to file; it and batch 30's bug (16) are likely one fix: count `categories.needs_category()` over the writable accounts, whose docstring says the pill's list holds what it counts.
+
+## Batch 31
+
+From the re-run of the stale modules on main 849031dd (`ui/dashboard.py`: `_valuations`, `_sources`, `_giving`), not the round's records. `ui/dashboard.py` is the same at 849031dd and MojoKata main 45edfe7c (note 25): nothing stale.
+
+Files: `web/server/tests/test_dashboard.py` (eight tests added, one of them run in both row orders; and "(#852)" put in batch 30's two To categorise xfail reasons). Real users, accounts, a share to read, items and valuations, giving plans and donations (cash and a fund's) through the API; by hand in an unscoped session, as the file's earlier tests: statement holdings, statement imports, an account closed, a statement interval, Connections (one deleted, one keeping a deleted account of Jane's, one keeping John's own), a price source. `_valuations` called directly once (note 2), in Jane's read session, on two days. The Connection order is pinned under SQLite's `reverse_unordered_selects` off and on (note 16a). Nothing stubbed. A scratch-copy trial (notes 1, 30, 37) of all 35 agreed with the proof.
+
+Counts: killed 25, standing 0, queued 10, bug 0, still left 0 (35).
+
+- killed: each of the reader's own open accounts, by name, needs attention once for a holding still valued from a stale statement unless its next statement is overdue, and once for items valued over a year ago, "1 valuation" singular; one closed or another's shared to read needs nothing and doesn't stop those after it; one holding nothing needs nothing (`_valuations` 2, 5, 12, 15, 38, 70, 72); a statement value is judged stale on the day asked (22, direct); the reader's own Connections and another's keeping a live account of the reader's need attention once each, by label, a deleted one, one keeping only a deleted account or another's own account nothing (`_sources` 5, 6, 21, 25, 53); a price source failing for exactly the threshold needs nothing yet, a second more it does, once (78, 90); a dev server runs its own source (72, by batch 30's test); giving a dollar behind its pace is behind, exactly on it is not, the share of the target given rounded to a whole percent, a $1 target paced, a fund counted as the plan says, a percentage of the plan's typed income (`_giving` 25, 37, 54-56, 67, 72-74).
+- For the owner (note 3, counted killed): `_valuations` 22 differs only for a `today` other than the clock's: its one caller, the dashboard, passes `figures.today()`, which is `clock.today()`, the day `valuation.prices` reads when given none. Kept as `_valuations`' rule (judged on the day given).
+- x__sources__mutmut_12: equivalent: `as_server`'s `expire` None against False: both falsy, `if expire` reads them the same.
+- x__sources__mutmut_15, _19: equivalent: `expire` True (given or by default) only expires the reader's read session's records after the Connections are read; nothing in it is changed, so each is read again as it was, and nothing after uses a record's state the expiry could lose.
+- x__sources__mutmut_16, _17, _18: equivalent: unread text: the `as_server` reason (note 4).
+- x__giving__mutmut_10, _11: equivalent: `plan_for` with no plan id answers only the reader's own plan (`held.mine`), so `givers(plan, c.id)` is `[c.id]` with or without the plan, and the plan's owner with or without `c.id`. remove: `who = [c.id]` says the same.
+- x__giving__mutmut_18: equivalent: `sum`'s start `Decimal(0)` against `0`: each gift's amount is a Decimal, and with none, `given / goal` and `pace - given` are Decimals and the text the same.
+- x__giving__mutmut_53: equivalent: `goal < 0` against `<= 0` differs only for a goal of 0, whose pace is 0, so `behind` is minus what was given, never above 0 (every gift's amount is above 0: typed amounts are refused otherwise, a charitable spending part counts its outflow), and the second test answers []. remove: the `goal <= 0` test restates `behind <= 0`, keeping only the division by 0 it guards for a negative gift no save makes.
+
+Proof: `EpiphanySoft/MoolaKata:48276182382`, success: killed 25, survived 10 (the 10 queued). No memory-pending changes.
+
+Doubts:
+1. x__giving__mutmut_53 rests on given never being below 0. A donation recorded from a transaction takes its own amount (`ui/giving.py`, no `> 0` check then); if one could be linked to money coming in, `given` could go below 0 with a goal of 0, and the original's `goal <= 0` is then what keeps `given / goal` from dividing by 0. Queued `equivalent:` on the reading that no such link is made; if it can be, it's a direct test of the guard (kills 53).
