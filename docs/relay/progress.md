@@ -956,3 +956,56 @@ Doubts for the coordinator:
 1. `uuid7_20` is queued `mark:`; if the owner reads the counter's chance seed as a rule (ids
    made by two servers in one millisecond less alike), a test with a seed byte of 0xFF (counter
    starting at 0x3FF) kills it.
+
+## Batch 18
+
+Files: `web/server/tests/test_ids_money.py` (three tests). Note 25: ids.py is the same on
+MojoKata main (8cce9cdc) as at 849031dd. No stand-ins: the repeatable ids are made on the fixed
+clock (`clock.fix`) and read back through `decode`, `time_of` and `prefix_of`.
+
+Counts (33): killed 29 (local, proof pending: memory), standing 0, queued 4, bug 0, still left 0.
+
+Queued:
+- `moolakata.ids.x__counted__mutmut_18` (`digest()[:9]`): mark: which of the hash's bytes fill
+  a repeatable id's 62 bits is a value chosen in code; the ids still come out the same each run,
+  spread over all 62 bits and below the variant (both pinned), only the digits differ (note 14).
+- `moolakata.ids.x_prefix_of__mutmut_4` (`split("_")`), `moolakata.ids.x_prefix_of__mutmut_7`
+  (`split("_", 2)`): equivalent: the first part of a split is the text before the first
+  underscore whatever the number of splits.
+- `moolakata.ids.x_time_of__mutmut_5` (`rpartition`): equivalent: `time_of` is only given an id
+  `is_id` passed (`ui/save._new_id`), which holds one underscore (its prefix and its digits have
+  none), so the first and last underscore are the same.
+
+Also (notes 3): `prefix_of_5` (`rsplit`) is killed by a direct test of the rule (a prefix ends
+at the first underscore, as `is_id` reads it), and remove: `prefix_of` has no caller in the
+server (only `test_small_edges.py` and this test call it).
+
+Tests: `test_ids_made_repeatable_hold_the_clocks_millisecond_and_each_kinds_own_count` (S12.9,
+schema.md §2: two kinds made in turn on a fixed clock, each a UUIDv7 of RFC 9562's variant, the
+clock's millisecond read back by `time_of`, counters Acct 1-4 and Txn 1-3, all different),
+`test_ids_made_repeatable_spread_their_count_over_all_62_bits_of_chance` (200 ids: the variant's
+bits are `10` on every one, each of the 62 low bits set on some and clear on some),
+`test_an_ids_prefix_is_what_comes_before_its_first_underscore`.
+
+Each change was tried on a scratch copy of the module tree (notes 1, 30, 37; the unchanged copy
+passed, a broken one failed) against `test_ids_money.py`: the 29 killed, the 4 queued survived.
+
+Proof: none. Every change is ids.py's, which note 41 leaves out of proof names; the 29 kills are
+"killed (local)" and the 4 queued survive in the round's records.
+
+Proof pending: memory (killed (local), to prove one per job):
+- `moolakata.ids.x__counted__mutmut_3`, `_4`, `_8`, `_9`, `_12`, `_13`, `_15`, `_19`, `_20`,
+  `_21`, `_22`, `_23`, `_25`, `_26`, `_27`, `_28`, `_29`, `_30`, `_31`, `_32`, `_33`, `_35`,
+  `_36`, `_37`, `_38`, `_39`, `_40`
+- `moolakata.ids.x_new_id__mutmut_7`
+- `moolakata.ids.x_prefix_of__mutmut_5`
+
+Doubts for the coordinator:
+1. Only `new_id_7` (in `new_id`) is reached by every test. `_counted` runs only with
+   `repeatable()` on (two tests in `test_ids_money.py`) and `prefix_of` only in
+   `test_small_edges.py` and here, so with tests chosen by changed line their 28 kills would
+   likely prove in an ordinary run; I left them out as note 41 says ("its changes").
+2. `_counted` reads the clock as `int(timestamp() * 1000)`, which truncates: a fixed clock at
+   .123 s may give millisecond 122 through float rounding, so `time_of` of a repeatable id can
+   read a millisecond early. The mockup's build only (its clock is fixed to the second, so it
+   doesn't show); the test uses .125 s, exact in binary.
