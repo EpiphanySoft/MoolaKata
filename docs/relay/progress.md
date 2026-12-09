@@ -306,3 +306,47 @@ Notes 36: no decision in #838–#842 or #755 changes what the touched tests stat
 Doubts for the coordinator:
 - `rewrap_files` 11 (`i / 25 == 0`: the count set only at the first receipt) is killed by asserting the count moves at least once during 100 receipts. That pins no interval below 100, but it does say the stage shows progress while it runs, not only at its ends. If you'd rather count that as tuning too, queue 11 `mark:` with 12 and drop the `any(0 < c < 100 …)` assert.
 - 13 and 14 (the first count set at the second receipt) are killed by "the stage starts at 0 of N", i.e. the screen says "Receipt files" before the first one is read, not one receipt late. Same question if you see that as tuning.
+
+Coordinator's ruling on batch 21's doubts: the locked screen shows the stage's count, so starting at 0 of N and moving while it runs is a rule; `rewrap_files` 11, 13 and 14 stay killed.
+
+## Batch 22
+
+Files: `web/server/tests/test_store_edges.py`. In *the re-encryption's journal*: `test_a_run_stopped_among_the_copies_redoes_none_already_done` fixed as the brief says, eight tests added (one an xfail), with `_Seen`, `_fixed_clock` and `_other_phrase_copy` helpers.
+
+Counts (90): killed 77, standing 0, queued 10, bug 3, still left 0.
+
+Tests (each under 0.3 s but the resume test, whose `store` fixture takes 1.2 s):
+- `test_a_run_stopped_among_the_copies_redoes_none_already_done` (fixed): the brief's ruling. The stand-in `_copy` raises the test's own `Stopped`, once (the first time it reaches the second copy), in place of `KeyboardInterrupt` on every second call. Under the seven exit-2 changes, the resumed run copies both again, and the test fails on `calls == [second]` rather than stopping the session (`run` 342, 343, 344, 399, 400, 405, 406, all killed).
+- `test_a_run_shows_each_stage_on_the_locked_screen_and_reports_in_full`: S15.7.2, S14.2. A whole run on `_tiny_store`'s small database (plus its Secret table), with two receipts, a fixed clock, and a 0644 keyring beforehand. Its copies are one under another phrase that the choices don't name, one named "leave" whose name sorts after the run's own backup, and the run's own backup. A `Progress` subclass of the test's own records each state. The stages are backup, database, secrets, receipts 0/2 and 2/2, copies 0/3 to 3/3, then done. The report is asserted whole and in its order: the run's own backup goes last, the other phrase's unnamed copy is "left", and the file on disk matches. The run's backup passes `check_backup` and its manifest names the head revision. `keyring.old` is 0600. Kills `run` 133, 134, 145, 156, 231, 232, 264–266, 305, 309, 323, 345–348, 359, 361–365, 378, 381, 407–416, 418–425, 464, 465. It runs from `tmp_path`, so 145's database opened at `None` lands there.
+- `test_a_new_servers_run_changes_its_key_and_makes_no_database`: S15.7.2. With no database, the stages are copies 0/0 then done, and no database file is made (`run` 116–122, and 227–229, which also take the database stage).
+- `test_a_resumed_run_redoes_no_stage_the_journal_names_and_keeps_what_they_set_aside`: S15.7.2. The journal has rekeyed, secrets and receipts `["lost.mkr"]`, with `keyring.next` beside it. The stages are copies 0/0 then done (no database or receipts stage), the report keeps `lost.mkr`, and the keyring ends at the new key (`run` 289, 290).
+- `test_a_rotation_whose_keyring_reached_the_new_phrase_reports_it_finished`: no `rotationUnfinished` (`run` 45).
+- `test_a_keyring_next_nothing_explains_is_set_aside_under_when_it_was_found`: S15.7.2, S15.7. With a fixed clock, the copies list it as `keyring.next.set-aside-20261002-081530` (`run` 8, 10, 11).
+- `test_a_new_keyring_made_as_root_is_given_to_the_servers_account`: S14.2. `os.geteuid` and `os.chown` are stubbed (the OS boundary, as batch 20's journal test does), and `keyring.next` goes to 10001:10001 (`run` 208).
+- `test_a_run_refused_says_why_in_full`: S15.7.2. Four refusals, each with its whole text:
+  - `keyring.old` missing with no backup named;
+  - the new keyring missing, with a backup named and with none;
+  - the wrong phrase;
+  - a `keyring.next` under another phrase.
+  The older tests' `match=` passed the XX texts. Kills `run` 68, 69, 98, 106, 107, 187–190.
+
+Bug:
+- `moolakata.store.reencrypt.x_run__mutmut_53`, `_54`, `_55`: bug: (medium) a run whose journal says its keyring is in place (`keyring: true`) but whose `keyring.old` is gone stops with `read_keyring`'s refusal for a missing keyring. That refusal says "restore it from a backup, or, on a new server, empty the data directory and open the page, whose welcome makes the key". Emptying the data directory is wrong advice mid-re-encryption. It should give the refusal the run gives before the journal records the keyring: set `reencrypt.json` aside and restore the run's backup by name. Each change drops the `keyring` check on line 251, so that refusal is given and the xfail passes (strict, so the proof shows them killed). Test: `test_a_run_whose_keyring_is_in_place_but_lost_its_old_one_names_the_backup`, `xfail(strict=True, reason="mutation bug: a run whose journal has its keyring in place but keyring.old gone gives a new server's missing-keyring refusal, not the way back through the backup")`.
+
+Queued:
+- `moolakata.store.reencrypt.x_run__mutmut_32`, `_33`: equivalent: with the `unrotated` step's key misspelt, every resume records it again. The value is the same each time: the keyring's master id never changes between runs, since a resume must unwrap it with the same phrase. Only an extra journal write differs.
+- `moolakata.store.reencrypt.x_run__mutmut_113`: equivalent: `setdefault("backup")` defaults to None, the same value.
+- `moolakata.store.reencrypt.x_run__mutmut_124`, `_126`: equivalent: a new server's `secrets` step as None, not `[]`. It is still "in steps", so the stage is skipped, and the report reads `steps.get("secrets") or []`. The journal holding it is removed at the end.
+- `moolakata.store.reencrypt.x_run__mutmut_150`: equivalent: the backup's `Unlocked` without its keyring. `maintenance.backup` copies the keyring file from disk and never reads `store.keys.ring`.
+- `moolakata.store.reencrypt.x_run__mutmut_331`, `_338`: equivalent: the `keyring` step recorded as None or False after the keyring is put in place. Nothing later in the run reads it. A resume finds the keyring under the journal's `next` key with `keyring.old` beside it (made just before), and line 251 records the step as True again.
+- `moolakata.store.reencrypt.x_run__mutmut_384`, `_385`: equivalent: the default choice's "leave" misspelt. `_copy` leaves any choice other than delete or reencrypt, with the same outcome, "left".
+
+Every change was tried first on a scratch copy of the module (notes 1, 30; the unchanged copy passed, a broken one failed). Each of the 77 failed on the test named for it above, the 3 bug changes on the xfail's strict pass, and the 10 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:48295744701` (all 90 names), killed 80 (the 77 and the 3 bug changes, by the strict xfail), survived 10 (the queued ones). Every change counted killed shows killed, the seven exit-2 changes included. No memory stops; this was the lane's last batch (23 is not in this lane's batch files so far).
+
+Notes 36: no decision in #838–#842 or #755 changes what the touched tests state.
+
+Doubts for the coordinator:
+- 53–55 are counted `bug:` though the proof shows them killed: the strict xfail passes under them. Say if you'd rather count them killed and file the bug from the test alone.
+- 331 and 338 rely on line 251's recovery, which needs `keyring.old`. Where that file is missing, the result is the bug above either way, so I didn't count them under it.
