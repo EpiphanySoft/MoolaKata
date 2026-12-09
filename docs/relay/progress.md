@@ -259,3 +259,26 @@ Proof: `EpiphanySoft/MoolaKata:48255809616`, success, on the 26 names left after
 Doubts:
 1. 42, 43, 45, 47 and 48 turn the new xfail test XPASS (their words, "None" or "invalid", are not the model's), so a proof would show them killed; they are `remove:` all the same, as the decision does away with the line.
 2. The 14 memory-pending changes: the fresh re-run gave them "survived", so a job did run every test reaching them; if your per_job=1 proof is not needed for them, they can go in my next proof's names.
+
+## Batch 29
+
+From the re-run of the stale modules on main 849031dd (`ui/conventions.py`, `ui/dashboard.py`), not the round's records. Both are the same at 849031dd and MojoKata main 45edfe7c (note 25): nothing stale.
+
+Files: `web/server/tests/test_conventions.py` (six tests added; `test_an_idempotency_key_is_forgotten_after_a_day` keeps its key from instant 1000, not 0, as a monotonic clock's are) and `web/server/tests/test_dashboard.py` (one test added: no other open lane's file; lane 1's change to it is on main). Called directly (note 2): `Paging.query` (real users, unscoped), `everything`, `if_match` (a bare Starlette request), `check`, `stale`, `version_of` (real accounts, one deleted by hand, read in the owner's session) and `_upcoming` (hand-made transactions in an unscoped session, where only its own deleted filter keeps a deleted one out: a second guard, note 22). Nothing stubbed. A scratch-copy trial (notes 1, 30, 37) of all 37 agreed with the counts: 26 killed, 11 survived.
+
+Counts: killed 26, standing 0, queued 11, bug 0, still left 0 (37).
+
+- killed: a page of a SELECT holds its part of the rows and counts them all, none counting 0 (`Paging.query` 6); a whole list starts at its first row (`everything` 5); If-Match reads `"3"`, `W/"3"` and `3` as 3, and refuses `w/"3"` 400 (`if_match` 2, 4, 14, 15); a stale change is refused 412 "stale-version" with the record as it is and the record's own version, a create (0) matching only where there is no record, one made against a version where none is answered with version 0 (`check` 2, 4, 8, 10); `stale` answers with the version given, else its record's own, else none at all, under "current" (`stale` 7-12, 14, 16, 17); the version of records replaced together is the sum of theirs, deleted ones too, and of none 0 (`version_of` 8, 18); an idempotency key lasts a day from when it was kept, not from the clock's start (`Idempotency._prune` 2); Upcoming finds a series in the last 460 days, that day counted and the one before not (an older payment moves the usual amount), deleted transactions aside (`_upcoming` 21, 22, 26, 29).
+- For the owner (note 3, counted killed): `if_match` 2, 4, 14 and 15 differ only for a weak tag (`W/"3"`): the server sends no ETag and the browser sends `"N"` (`api/client.js`), so only another client sends one. remove: the `W/` handling, or keep it as an entity tag's syntax. `check` 2 and 4 differ only for a missing record, which no caller passes (every `editable` and `wallets`' match refuse it first): kept as `check`'s docstring rule (as `_fields`' `record_id`, note 33). `check` 8, 10 and `stale` 7 differ only for a `current` with no version or another than the record's, which no caller gives.
+- x_if_match__mutmut_5: remove: the first `.strip('"')` changes only a malformed tag (`"W/3"`); every well-formed one (`"3"`, `W/"3"`, `3`) reads the same without it.
+- x_if_match__mutmut_11: equivalent: Starlette reads a header's name in any case (`IF-MATCH` is `if-match`).
+- x_if_match__mutmut_13, _16: equivalent: placeholder "XX" added to `strip`'s characters: differs only for a tag edged with an X (note 13b).
+- x_version_of__mutmut_4: equivalent: `coalesce`'s 0 against None: the `or 0` after it reads a NULL sum as 0 the same. remove: one of the two.
+- x_version_of__mutmut_16, _17: equivalent: unread text: the `unscoped=` reason (note 4).
+- x_stale__mutmut_25, _34, _35, _36: equivalent: unread text: the 412's detail "Someone changed this since you loaded it.": the browser reads only the status (batch 14's ruling on the same words in `apply`).
+
+Proof: `EpiphanySoft/MoolaKata:48261566344`, success: killed 26, survived 11 (the 11 queued). No memory-pending changes.
+
+Doubts:
+1. S7.5.1 says a series is found in "the last 15 months"; the code (`_upcoming` here, and `ui/budgets.py`'s and `alerts.py`'s own reads) takes 460 days, about three days more than 15 calendar months (from Sep 20, 2026, 15 months back is Jun 20, 2025; 460 days is Jun 17). The test pins 460 days as the code's reading of the rule. If 15 calendar months is meant, it's a change to the three modules and the test's edge moves (xfail until then).
+2. Also S7.5.1: a series needs three or more transactions, and a yearly one has at most two in 15 months (its third is about 730 days back), so no yearly series is ever found, though the requirement and `recurring.INTERVALS` name one. The requirement or the window is the owner's to change.
