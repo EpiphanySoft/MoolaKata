@@ -251,3 +251,32 @@ Notes 36: no decision in #838–#842 or #755 changes what the touched tests stat
 Doubts for the coordinator:
 - `alembic_config` 6 is killed by a path with a space in it, where the line's job is to make alembic split paths on `os.pathsep`. A server's image installs at a fixed path without spaces, but a developer's checkout may have them. Say if you'd rather queue it `equivalent:` for the server.
 - The revision test runs a real `revise` (autogenerate against a database stamped at head) into a copied alembic folder. It's 0.5 s, and it filters autogenerate's two warnings about the expression index it can't compare.
+
+## Batch 20
+
+Files: `web/server/tests/test_store_edges.py`. In *the re-encryption's journal*: four tests added. In *migrations*: `test_a_new_revision_is_numbered_and_named_for_its_message_wherever_moolakata_is_installed` now runs from an empty folder and asserts it stays empty, and `test_a_revision_is_generated_with_the_next_number` runs from its own `tmp_path` (it asserts nothing new there).
+
+Counts (30): killed 22, standing 0, queued 8, bug 0, still left 0.
+
+Tests (each under 0.1 s but the revision test, 0.5 s):
+- `test_a_new_revision_is_numbered_and_named_for_its_message_wherever_moolakata_is_installed` (changed): S14.1.3. The database it compares against is a throwaway one, so nothing is left in the folder it is run from (`revise` 1, 7: with no path the driver opens a file named `None` there). Batch 19's form of the test already killed `revise` 10, 11, 14–17 and 25 (the upgrade stand-in stamps the target it is given, and env.py needs the config's connection), which the round's records predate.
+- `test_a_scheduled_reencryption_is_journaled_privately_with_when_who_and_each_copys_choice`: S15.7.2, S14.2, schema.md §2 (notes 13a). With a fixed clock and umask 022, the journal returned and the one on disk are the same whole record (why, scheduledAt, by, copies, steps, to), the file is 0600, and `started_at` reads the time back (`_write` 12, 15; `schedule` 13–17).
+- `test_a_journal_written_as_root_is_given_to_the_servers_account`: S14.2. `os.geteuid` and `os.chown` stubbed (the OS boundary, as the copies' root test does): the journal goes to 10001:10001 (`_write` 34).
+- `test_a_reencryption_already_pending_is_never_replaced`: S15.7.2. A second schedule is refused with the whole text Settings shows as the 409's detail, and the journal is unchanged (`schedule` 7, 8, 9).
+- `test_a_stage_without_counts_shows_none`: S15.7.2. `set("done")` after `set("copies", 2, 3)` reads 0 of 0 (`Progress.set` 1, 2). The run calls `set` without counts for its backup, database, secrets and done stages.
+
+Queued:
+- `moolakata.store.migrate.x_revise__mutmut_4`, `_5`: equivalent: the throwaway database's name, in a temporary folder of its own that nothing else reads (as batch 17's scratch copies).
+- `moolakata.store.reencrypt.x__write__mutmut_4`, `_5`: equivalent: the temporary name the journal and report are written under before the rename (`<name>.new`). Nothing reads it, so only the name of a file a crash leaves differs (as batch 13's `export` 13, 14).
+- `moolakata.store.reencrypt.x__write__mutmut_24`, `_27`, `_28`: equivalent: the layout of `reencrypt.json` and `reencrypt-report.json` (one line, or indented 3), which no requirement names. Every reader parses the JSON (as batches 17 and 18).
+- `moolakata.store.reencrypt.x_schedule__mutmut_4`: equivalent: unread text (notes 4). It is the ValueError's message for a choice other than reencrypt, delete or leave. No caller passes one: Settings refuses it first with its own field error ("Each copy: reencrypt, delete or leave."), and the host's `keys reencrypt` maps every answer to one of the three. The guard is left as it is (notes 22).
+
+Every change was tried first on a scratch copy of the module (notes 1, 30; the unchanged copy passed, a broken one failed). Each of the 22 failed on the test named for it above, and the 8 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:48281443234` (all 30 names), killed 22, survived 8 (the queued ones). Every change counted killed shows killed. No memory stops (`revise` isn't an every-test function), so nothing carries over to batch 21's names.
+
+Notes 36: no decision in #838–#842 or #755 changes what the touched tests state.
+
+Doubts for the coordinator:
+- `revise` 1 and 7 had a side effect beyond the tests: in my first scratch trial, `test_a_revision_is_generated_with_the_next_number` (no chdir then) left a database named `None` in `web/server/` (removed). That's the same file `copies.reencrypt_with` 25 once opened in batch 13. Under mutmut those two changes leave such a file in the run's working folder for later tests. Both revision tests now run from folders of their own.
+- Settings' `_copies_choices` and `schedule` each refuse a choice outside the three. The API's check is the one a user meets, so `schedule`'s ValueError is a second guard whose message nobody reads. Its message is queued; the guard itself had no survivor.
