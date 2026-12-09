@@ -1478,7 +1478,7 @@ def test_a_run_refused_says_why_in_full(keyed_config, master_key):
 @pytest.mark.xfail(
     strict=True,
     reason="mutation bug: a run whose journal has its keyring in place but keyring.old gone "
-    "gives a new server's missing-keyring refusal, not the way back through the backup",
+    "gives a new server's missing-keyring refusal, not the way back through the backup (#858)",
 )
 def test_a_run_whose_keyring_is_in_place_but_lost_its_old_one_names_the_backup(
     keyed_config, master_key
@@ -1497,6 +1497,53 @@ def test_a_run_whose_keyring_is_in_place_but_lost_its_old_one_names_the_backup(
         f"{keyed_config.keyring_path} holds the re-encryption's new data key but keyring.old "
         "is missing: set reencrypt.json aside and restore the backup moolakata-20261001-000000"
     )
+
+
+def test_a_reencryption_on_the_host_is_refused_in_full_while_the_server_runs(
+    keyed_config, master_key
+):
+    """S15.7.2: `keys reencrypt` runs only with the server stopped; the words it prints say
+    what to do instead, and nothing is scheduled."""
+    from moolakata.store import reencrypt as journaled
+
+    held = maintenance.lock_data_dir(keyed_config, "a test holds it")
+    try:
+        with pytest.raises(RefuseStart) as refused:
+            journaled.at_once(keyed_config, master_key, {}, "host")
+    finally:
+        held.close()
+    assert str(refused.value) == (
+        f"{keyed_config.data_dir} is in use by a running MoolaKata; stop the server first, or "
+        "schedule it in Settings › Key Storage"
+    )
+    assert journaled.journal(keyed_config) is None
+
+
+def test_a_reencryption_on_the_host_is_reported_as_the_hosts(keyed_config, master_key):
+    """S15.7.2: Settings › Key Storage shows why the last re-encryption ran."""
+    from moolakata.store import reencrypt as journaled
+
+    done = journaled.at_once(keyed_config, master_key, {}, "host")
+    assert done["why"] == "host"
+    assert journaled.report(keyed_config)["why"] == "host"
+
+
+def test_a_keyring_set_aside_is_left_even_when_reencrypt_is_chosen(keyed_config, master_key):
+    """S15.7.2, S15.7: a set-aside keyring holds no data, only a data key some copy may still
+    be under, so a re-encryption never rewrites it, even under re-encrypt, Settings' choice
+    for every copy not named otherwise."""
+    from moolakata.store import reencrypt as journaled
+
+    ring = master.read_keyring(keyed_config.keyring_path)
+    aside = keyed_config.data_dir / (copies.SET_ASIDE_RING + "20261001-000000")
+    other = master.new_data_key()
+    master.write_keyring(
+        aside, master.wrap(master_key, other, ring.master_created, master.now(), ring.previous)
+    )
+    before = aside.read_bytes()
+    done = journaled.at_once(keyed_config, master_key, {aside.name: "reencrypt"}, "host")
+    assert done["copies"] == {aside.name: "left"}
+    assert aside.read_bytes() == before
 
 
 # ---------- the records (S10.3, S14.1.2) ----------
