@@ -67,7 +67,9 @@ def _document(x):
 
 
 def shared_items(srv, link_id: str) -> tuple[dict[str, Item], dict[str, User]]:
-    """The items shared with this link's people, and those people (here, remote users)."""
+    """The items shared with this link's people, the oldest share's first, and those people
+    (here, remote users). What a link sends, and what Settings › Linked Servers lists as sent
+    (S11.7)."""
     from .. import sharing
     from ..store.entities.education import GiftPlan
 
@@ -81,25 +83,31 @@ def shared_items(srv, link_id: str) -> tuple[dict[str, Item], dict[str, User]]:
         out: dict[str, Item] = {}
         if not people:
             return out, people
-        for g in sharing.every_share(
-            s, lambda e: [e.userId.in_(list(people)), e.accessClassId == CLASSES["read"]]
-        ):
+        # The oldest share first, so an item is shared since its first share with them.
+        shares = sorted(
+            sharing.every_share(
+                s, lambda e: [e.userId.in_(list(people)), e.accessClassId == CLASSES["read"]]
+            ),
+            key=lambda g: (g.createdAt, g.id),
+        )
+        for g in shares:
             try:
                 obj = sharing.item(s, g.kind, g.targetId)
             except Problem:
                 continue
-            if getattr(obj, "deleted", False):
+            if obj.deleted:  # a second guard behind `sharing.item`'s refusal
                 continue
             if g.kind not in KINDS:
                 continue
             # Gifts for a user of that server never cross (S7.8.5).
             if isinstance(obj, GiftPlan) and obj.personId in {u.personId for u in people.values()}:
                 continue
-            name = getattr(obj, "name", None) or str(getattr(obj, "year", ""))
-            if isinstance(obj, GiftPlan):
+            if isinstance(obj, GiftPlan):  # named by its person's name
                 from ..store.entities.education import Person
 
                 name = s.get(Person, obj.personId).name
+            else:
+                name = obj.name
             owner = s.get(User, obj.ownerId) if obj.ownerId else None
             it = out.setdefault(
                 g.targetId,
@@ -173,8 +181,14 @@ def _paths(srv, it: Item) -> list[tuple[str, callable]]:
     if it.kind == "projection":
         return [(f"/projections/{i}", lambda c: projections.get_projection(i, r, c))]
     if it.kind == "giving-plan":
-        year = int(it.name) if it.name.isdigit() else None
+        from ..store.entities.giving import GivingPlan
+
+        with srv.db.read(unscoped="links.serve: paths") as s:
+            year = s.get(GivingPlan, i).year
         return [
+            # Its row, the plan as its year's giving shows it, whose year the linked Giving
+            # screen asks its documents by (S11.3.1.4).
+            ("", lambda c: giving.get_giving(r, year, plan=i, c=c).plan),
             # The plan itself, though the viewer keeps one of their own that year (S7.9.1).
             (f"/giving?year={year}", lambda c: giving.get_giving(r, year, plan=i, c=c)),
             (
@@ -217,14 +231,16 @@ def _rows(srv, kind: str, c) -> dict[str, dict]:
         "account": lambda: accounts.list_accounts(r, c),
         "portfolio": lambda: portfolios.list_portfolios(r, c),
         "budget": lambda: budgets.list_budgets(r, c),
-        "tax-book": lambda: taxes.list_books(r, c),
+        # The books the viewer holds or helps with: those waiting for them to accept aren't
+        # rows of the list.
+        "tax-book": lambda: taxes.list_books(r, c).books,
         "projection": lambda: projections.list_projections(r, c),
         "gift-plan": lambda: gifts.list_plans(r, c),
         "person": lambda: people_ui.list_persons(r, c),
     }.get(kind)
     if fn is None:
         return {}
-    return {row["id"]: row for row in _dump(fn()) if isinstance(row, dict) and "id" in row}
+    return {row["id"]: row for row in _dump(fn())}
 
 
 def work_out(srv, link_id: str) -> tuple[dict[str, Item], dict[tuple[str, str, str], object]]:
@@ -275,10 +291,19 @@ def _without_documents(doc):
     return doc
 
 
+def _thumbnail(r) -> str | None:
+    """A receipt's thumbnail as it crosses: the WebP it is kept as (S9.5), as a data URL
+    (S11.9.6.5)."""
+    import base64
+
+    return (
+        "data:image/webp;base64," + base64.b64encode(r.thumbnail).decode() if r.thumbnail else None
+    )
+
+
 def receipt_files(srv, account_id: str) -> list[dict]:
     """An account's receipts as they cross (S11.5.1): their dates, amounts, payees and the text
     read from them, with the length and hash of the file, which is fetched on its own."""
-    import base64
 
     from sqlalchemy import or_
 
@@ -311,14 +336,9 @@ def receipt_files(srv, account_id: str) -> list[dict]:
             out[r.id] = {
                 "id": r.id,
                 "itemId": account_id,
-                "contentType": r.mediaType,
                 "length": r.size,
                 "sha256": r.sha256,
-                "thumbnail": (
-                    "data:image/jpeg;base64," + base64.b64encode(r.thumbnail).decode()
-                    if r.thumbnail
-                    else None
-                ),
+                "thumbnail": _thumbnail(r),
                 "meta": {
                     "date": r.date.isoformat() if r.date else None,
                     "amount": str(r.amount) if r.amount is not None else None,
@@ -333,7 +353,6 @@ def receipt_files(srv, account_id: str) -> list[dict]:
 def document_files(srv, book_id: str) -> list[dict]:
     """A tax book's document files as they cross with Include receipts (S11.5.1): each
     named by its form and issuer, with the length and hash of the file, fetched on its own."""
-    import base64
 
     from ..store.entities.receipts import Receipt
     from ..store.entities.taxes import TaxDocument
@@ -353,21 +372,15 @@ def document_files(srv, book_id: str) -> list[dict]:
             out[r.id] = {
                 "id": r.id,
                 "itemId": book_id,
-                "contentType": r.mediaType,
                 "length": r.size,
                 "sha256": r.sha256,
-                "thumbnail": (
-                    "data:image/jpeg;base64," + base64.b64encode(r.thumbnail).decode()
-                    if r.thumbnail
-                    else None
-                ),
+                "thumbnail": _thumbnail(r),
+                # The date, the name (its form and issuer) and the text read from it: a
+                # document has no amount or transaction, and its own row crosses apart.
                 "meta": {
                     "date": r.date.isoformat() if r.date else None,
-                    "amount": None,
                     "payee": " · ".join(x for x in (d.form, d.issuer) if x),
                     "text": r.text,
-                    "transactionId": None,
-                    "documentId": d.id,
                 },
             }
         return list(out.values())
@@ -437,11 +450,9 @@ def change_for(srv, link_id: str, have: int, full: bool) -> list[dict]:
         ]
         change["removed"] = gone_items
         change["docs"] = [
-            {"itemId": k[0], "path": k[1], "viewer": k[2], "body": docs[k]}
-            for k in (docs if full else changed_docs)
-            if not is_file(k)
+            {"itemId": k[0], "path": k[1], "viewer": k[2], "body": docs[k]} for k in changed_docs
         ]
-        change["files"] = [docs[k] for k in (docs if full else changed_files) if is_file(k)]
+        change["files"] = [docs[k] for k in changed_files]
         change["filesRemoved"] = [k[1][5:] for k in gone_files]
         change["docsRemoved"] = [{"itemId": k[0], "path": k[1], "viewer": k[2]} for k in gone_docs]
         parts = split(change)
@@ -510,7 +521,6 @@ def sealed_receipt(srv, link_id: str, receipt_id: str):
     hashed and signed before they are sent; the caller removes the file once it is sent. The
     receipt is read through this server's own decryption and is never on disk in the clear.
     Returns the path and the sealed bytes' SHA-256."""
-    import secrets
 
     from .. import receipts
     from ..store.entities.receipts import Receipt
@@ -522,26 +532,30 @@ def sealed_receipt(srv, link_id: str, receipt_id: str):
         own = keys.public_of(s, srv.keys.secrets)
         copy_key = keys.unb64(link.peerCopyKey) if link.peerCopyKey else None
         peer = keys.unb64(link.peerKey)
-    if copy_key is None or r is None:
+    if copy_key is None:
         raise changes.ChangeError("the peer's copy has no access key yet")
+    if r is None:
+        raise changes.ChangeError("this server has no such receipt")
     out = srv.config.data_dir / "links-out"
-    path = out / (secrets.token_hex(12) + ".mkr")
+    path = out / sealed.random_name(".mkr")
     way = keys.direction(keys.fingerprint(own), keys.fingerprint(peer))
     sealed.write(
         path, sealed.seal(copy_key, sealed.RECEIPT, way, receipt_id, receipts.read_file(srv, r))
     )
     h = hashlib.sha256()
     with open(path, "rb") as f:
-        while chunk := f.read(1 << 16):
+        while chunk := f.read(sealed.READ):
             h.update(chunk)
     return path, h.hexdigest()
 
 
 def stream_file(path):
     """A sealed file's bytes, then the file gone."""
+    from . import sealed
+
     try:
         with open(path, "rb") as f:
-            while chunk := f.read(1 << 16):
+            while chunk := f.read(sealed.READ):
                 yield chunk
     finally:
         path.unlink(missing_ok=True)
@@ -563,23 +577,44 @@ def _size(entry) -> int:
 
 
 def _records(doc: dict) -> list[dict]:
-    """A long list document (an account's transactions, newest first) as pieces of whole
-    records up to a date, oldest first: the first replaces the document, each after it adds
-    its records ahead of those before (`append`). Any other document is one piece."""
+    """A long list document (an account's transactions, newest first by date then id) as
+    pieces of whole records up to a date, oldest first: the first replaces the document, each
+    after it adds its records ahead of those before (`append`). A day's records stay in one
+    piece unless they are larger than a part, which is then cut between records, in the list's
+    order (S11.4). Any other document is one piece."""
     body = doc.get("body")
     rows = body.get("items") if isinstance(body, dict) else None
-    if not isinstance(rows, list) or _size(doc) <= PART_BYTES // 4:
+    # A quarter of a part: the size a list is cut at, and its pieces are made to, a tuning
+    # value no requirement names (S11.4 names the part's alone).
+    piece = PART_BYTES // 4  # pragma: no mutate
+    if not isinstance(rows, list) or _size(doc) <= piece:
         return [doc]
+    # The most a piece's records may take, so that it, wrapped as its document, fits a part.
+    room = PART_BYTES - _size({**doc, "body": {**body, "items": []}, "append": True}) + 2
     pieces: list[list] = []
     end = len(rows)
     while end > 0:
         start, size = end, 0
-        while start > 0 and (size < PART_BYTES // 4 or start == end):
+        while start > 0 and (size < piece or start == end):
             start -= 1
             size += _size(rows[start])
-        # Whole records up to a date: one day's records stay in one piece.
-        while start > 0 and _newest(rows[start - 1]) == _newest(rows[start]):
-            start -= 1
+        newest = _newest(rows[start])
+        day = start  # where the newest day's records begin
+        while day > 0 and _newest(rows[day - 1]) == newest:
+            day -= 1
+        older = next((i for i in range(start, end) if _newest(rows[i]) != newest), end)
+        total = _size(rows[start:end])
+        # Two lists' text joined: one's brackets make the comma and space between them.
+        whole = total + _size(rows[day:start]) if day < start else total
+        if whole <= room:
+            start = day  # the whole day, as it fits
+        elif older < end:
+            start = older  # the day goes whole in the pieces after: this one ends before it
+        else:
+            # A day larger than a part: as many of its records as fit, by date then id.
+            while start > day and total + _size(rows[start - 1]) + 2 <= room:
+                start -= 1
+                total += _size(rows[start]) + 2
         pieces.append(rows[start:end])
         end = start
     return [
@@ -597,7 +632,7 @@ def split(change: dict) -> list[dict]:
     entries = [("docs", d) for d in change.get("docs") or []] + [
         ("files", f) for f in change.get("files") or []
     ]
-    total = sum(_size(e) for _, e in entries) or 1
+    total = sum(_size(e) for _, e in entries)
     if total <= PART_BYTES:
         return [change]
     entries = [("docs", p) for kind, d in entries if kind == "docs" for p in _records(d)] + [

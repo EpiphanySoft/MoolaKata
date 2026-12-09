@@ -150,6 +150,7 @@ def ended_by_peer(srv, link_id: str) -> None:
         row = _get(s, link_id)
         if not lifecycle.apply(row, "link-ended").ended:
             return
+        row.pausedUntil = None  # a link not paused has no pause end, as set_state leaves it
         end_users(s, row)
         activity.record(s, "link.ended-by-peer", actor=None, **activity.about_link(row.id))
     receive.forget(srv, link_id)
@@ -236,7 +237,9 @@ def invite(srv, by: str) -> tuple[Link, str]:
             )
         own = keys.private_key(s, srv.keys.secrets, by)
         fp = keys.fingerprint(keys.raw_public(own.public_key()))
-        secret = secrets.token_urlsafe(24)
+        # A one-time secret (S11.1.1, link-protocol.md §4.1): its size no requirement names, and
+        # any of these is as good a secret, so tuning.
+        secret = secrets.token_urlsafe(24)  # pragma: no mutate
         link = Link(
             id=ids.new_id("Link"),
             state=lifecycle.start("invite"),
@@ -305,8 +308,9 @@ def join(srv, code: str, by: str) -> Link:
     return link
 
 
-def answer_join(srv, caller_key: bytes, body: dict) -> dict:
-    """The inviting side: a live code turns its invitation into a request from that key."""
+def answer_join(srv, caller_key: bytes, body: dict, protocol: int | None = None) -> dict:
+    """The inviting side: a live code turns its invitation into a request from that key, which
+    speaks `protocol`."""
     code = body.get("code") or ""
     with srv.db.tx(unscoped="links.manage: answer join") as s:
         link = s.scalars(
@@ -326,6 +330,7 @@ def answer_join(srv, caller_key: bytes, body: dict) -> dict:
         link.peerKey = keys.b64(caller_key)
         link.address = address
         link.peerCert = _cert(body.get("t"))
+        link.peerProtocol = protocol
         link.lastOkAt = clock.now()
         s.flush()
         activity.record(s, "link.request-received", actor=None, **activity.about_link(link.id))
@@ -345,15 +350,18 @@ class BadDirectory(ValueError):
     """A peer's directory that doesn't fit link-protocol.md §4.2: none of it is kept."""
 
 
-def _text(v, field: str, most: int, cut: bool = False) -> str | None:
-    """A directory's text field: absent, or text of up to `most` characters (or cut there)."""
-    if v is None or v == "":
+def _text(v, field: str, most: int, cut: bool = False, least: int = 0) -> str | None:
+    """A directory's text field: absent (or empty, where it may be), or text of `least` to
+    `most` characters (or cut at `most`)."""
+    if v is None:
         return None
     if not isinstance(v, str):
         raise BadDirectory(f"{field} isn't text")
+    if len(v) < least:
+        raise BadDirectory(f"{field} is empty")
     if len(v) > most and not cut:
         raise BadDirectory(f"{field} is longer than {most} characters")
-    return v[:most]
+    return v[:most] or None
 
 
 def _name(v, field: str, most: int, cut: bool = False) -> str | None:
@@ -395,13 +403,15 @@ def _checked(payload: dict) -> tuple[dict | None, list[dict] | None]:
                 "id": _text(r.get("id"), "a user's id", 64),
                 "username": _name(r.get("username"), "a username", 64, cut=True),
                 "displayName": _name(r.get("displayName"), "a display name", 120, cut=True),
-                "email": _text(r.get("email"), "an email", 254),
+                "email": _text(r.get("email"), "an email", 254, least=1),
                 "sex": r.get("sex") if r.get("sex") in people.SEXES else "male",
             }
             for r in users
         ]
         if not all(r["id"] for r in users):
             raise BadDirectory("a user has no id")
+        if not all(r["username"] and r["displayName"] for r in users):
+            raise BadDirectory("a user has no username or no display name")
     return h, users
 
 
@@ -424,7 +434,7 @@ def apply_directory(s, link: Link, payload: dict) -> None:
             continue
         seen.add(rid)
         u = have.get(rid)
-        name = r["displayName"] or r["username"] or "?"
+        name = r["displayName"]
         # A remote user's person is its own, filled from its server, for gifts; it is joined
         # to a person here only when someone who may change that one confirms it (S10.10.1).
         sex = r["sex"]
@@ -432,7 +442,7 @@ def apply_directory(s, link: Link, payload: dict) -> None:
             u = User(
                 id=ids.new_id("User"),
                 personId=people.make(s, name, sex).id,
-                username=r["username"] or rid,
+                username=r["username"],
                 displayName=name,
                 email=r["email"],
                 linkId=link.id,
@@ -441,8 +451,7 @@ def apply_directory(s, link: Link, payload: dict) -> None:
             )
             s.add(u)
             continue
-        u.username = r["username"] or u.username
-        u.displayName = r["displayName"] or u.displayName
+        u.username, u.displayName = r["username"], name
         p = s.get(Person, u.personId)
         if p is not None and p.ownerId is None:  # its own person, never one joined to it here
             people.change(s, p, {"name": u.displayName, "sex": sex})
@@ -465,11 +474,16 @@ def _take_directory(s, link: Link, payload: dict) -> None:
         link.refusal = f"{e}, so the household and users kept before stay"
 
 
+# The most of a refusal's reason a link keeps: a bound no requirement names (S11.7 and the
+# protocol say only that the link shows why), so tuning.
+REFUSAL_MOST = 500  # pragma: no mutate
+
+
 def refused(srv, link_id: str, why: str) -> None:
     """What the peer sent, refused here: it answered, so the link shows refusing with the
     reason, never unreachable (S11.7), and admins are alerted (S12.11.1.1)."""
     with srv.db.tx(unscoped="links.manage: refused") as s:
-        _get(s, link_id).refusal = why[:500]
+        _get(s, link_id).refusal = why[:REFUSAL_MOST]
 
 
 def end_users(s, link: Link) -> None:
@@ -506,7 +520,6 @@ def _link_again(s, peer: bytes, by: str | None = None) -> str | None:
         return None
     got = lifecycle.apply(old, "link-again", by)
     if got.ended:
-        old.codeHash = None
         end_users(s, old)
         activity.record(s, "link.ended", actor=by, **activity.about_link(old.id))
     s.flush()  # put aside before the new link takes its key
@@ -670,6 +683,7 @@ def _exchange(srv, link_id: str) -> None:
         link.lastError = PEER_PAUSED if out.get("state") == "paused" else None
         link.refusal = None  # until something it sends now is refused
         link.peerVersion = out.get("version") or link.peerVersion
+        link.peerProtocol = _spoken(out.get("protocol")) or link.peerProtocol
         link.peerCopyKey = _copy_key(out.get("copyKey"))
         if not removals:
             _take_directory(s, link, out)
@@ -730,7 +744,7 @@ def _rest_of_exchange(srv, link_id: str, out: dict) -> None:
                 more = int(nxt.get("more") or 0)
         receive.fetch_missing(srv, link_id, tried)
     mine = serve.change_for(srv, link_id, int(out.get("have") or 0), bool(out.get("wantFull")))
-    taken = not mine  # the peer has all this side has
+    took = 0  # the parts the peer took, oldest first
     for part in mine:
         for fid in part.get("fetch") or []:
             try:
@@ -742,10 +756,12 @@ def _rest_of_exchange(srv, link_id: str, out: dict) -> None:
         answer = call(srv, link_id, "/link/v1/deliver", {"change": part})
         if answer.get("have") != part.get("seq"):
             break  # the peer missed one: its next exchange asks again
-        taken = True
-    if taken:
+        took += 1
+    if took or not mine:  # it took some, or has all this side has
         _taken(srv, link_id)
-    if mine:
+    if took:
+        # Nothing counts as sent until the peer has it (S11.4): its first part names the
+        # change's items (S11.8).
         _served(srv, link_id, mine[0])
 
 
@@ -771,6 +787,12 @@ def _removals_exchanged(srv, link_id: str, out: dict) -> None:
     _taken(srv, link_id)  # sent and not refused, or nothing to send
     if newly:
         _served(srv, link_id, {"removed": newly})
+
+
+def _spoken(value) -> int | None:
+    """The protocol a peer's answer says it speaks (link-protocol.md §5.4): a whole number, or
+    none."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _copy_key(value) -> str | None:
@@ -814,8 +836,12 @@ def _served(srv, link_id: str, change: dict) -> None:
         )
 
 
-def answer_exchange(srv, link: Link, body: dict, version: str | None) -> dict:
-    from . import serve
+def answer_exchange(
+    srv, link: Link, body: dict, version: str | None, protocol: int | None = None
+) -> dict:
+    """The peer's exchange (link-protocol.md §4.3): its directory and copy key kept, and its
+    MoolaKata version and the protocol it spoke; answered with this side's, and its change."""
+    from . import PROTOCOL, serve
 
     with srv.db.tx(unscoped="links.manage: answer exchange") as s:
         row = _get(s, link.id)
@@ -829,6 +855,7 @@ def answer_exchange(srv, link: Link, body: dict, version: str | None) -> dict:
         row.lastError = PEER_PAUSED if asked else None
         row.refusal = None  # until something it sends now is refused
         row.peerVersion = version or row.peerVersion
+        row.peerProtocol = protocol or row.peerProtocol
         row.peerCopyKey = _copy_key(body.get("copyKey"))
         if not removals:
             _take_directory(s, row, body)
@@ -836,6 +863,7 @@ def answer_exchange(srv, link: Link, body: dict, version: str | None) -> dict:
             **({} if removals else directory(s)),
             "state": row.state,
             "version": srv.version,
+            "protocol": protocol or PROTOCOL,
             "have": row.gotSeq,
             "wantFull": row.needsFull,
             **({"registryOnly": True} if removals else {}),
@@ -905,6 +933,7 @@ def answer_end(srv, link: Link) -> None:
     with srv.db.tx(unscoped="links.manage: answer end") as s:
         row = _get(s, link.id)
         if lifecycle.apply(row, "link-ended").ended:
+            row.pausedUntil = None  # a link not paused has no pause end, as set_state leaves it
             end_users(s, row)
             activity.record(s, "link.ended-by-peer", actor=None, **activity.about_link(row.id))
     receive.forget(srv, link.id)

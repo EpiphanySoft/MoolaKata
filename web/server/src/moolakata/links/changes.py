@@ -118,8 +118,7 @@ ENTRY = ".mke"  # beside each waiting change: its registry and local names, seal
 
 
 def waiting(data_dir, link_id: str) -> list:
-    d = inbox(data_dir, link_id)
-    return sorted(d.glob("*.mks")) if d.exists() else []
+    return sorted(inbox(data_dir, link_id).glob("*.mks"))  # none for a folder not there
 
 
 def keep(d, link_id: str, name: str, change: dict, local: dict | None, public: bytes) -> None:
@@ -177,7 +176,14 @@ def _as_of(change: dict) -> dt.datetime | None:
 def apply(srv, link_id: str) -> int:
     """Apply the inbox to the unlocked copy: every change opened and its signature checked,
     then all of them in one transaction; applied files are deleted. A change that fails stops
-    the apply and is reported on the link."""
+    the apply and is reported on the link. One apply of a copy at a time: an unlock's and a
+    pull's may start together, and the second waits, then finds the first's changes applied
+    and gone, so none is applied twice (S11.9.5.3)."""
+    with srv.copies.applying(link_id):
+        return _apply(srv, link_id)
+
+
+def _apply(srv, link_id: str) -> int:
     o = srv.copies.get(link_id, for_person=False)
     if o is None:
         return 0
@@ -213,9 +219,11 @@ def apply(srv, link_id: str) -> int:
             # sequence is the source's, signed and sealed with the change (S11.9.5.3).
             seq = int(change.get("seq") or 0)
             if seq < last or (seq == last and not removals):
+                # Both sequences are the peer's, so only as `shown` keeps them (S13.7.9).
                 raise ChangeError(
                     f"change {shown(str(seq), NOT_SHOWN)} doesn't follow the last one applied "
-                    f"({last}); if the other server was restored from a backup, reset the copy"
+                    f"({shown(str(last), NOT_SHOWN)}); if the other server was restored from a "
+                    "backup, reset the copy"
                 )
             last = seq
             opened = change if removals else open_part(priv, change, way, raw)
@@ -263,7 +271,7 @@ def apply(srv, link_id: str) -> int:
                 continue  # a paused link's removals: the next change follows the one before
             conn.execute(
                 copydb.Applied.insert().prefix_with("OR REPLACE"),
-                {"seq": int(change.get("seq") or 0), "appliedAt": clock.now().isoformat()},
+                {"seq": int(change["seq"]), "appliedAt": clock.now().isoformat()},
             )
     for p in files:
         p.unlink(missing_ok=True)
@@ -328,7 +336,8 @@ def _type_of(private, way: str, file_id: str, path) -> str:
 
     try:
         with open(path, "rb") as f:
-            first = next(sealed.open_sealed(private, sealed.RECEIPT, way, file_id, f), b"")
+            # Its first chunk: an empty file's is empty, as `seal` always writes a last one.
+            first = next(sealed.open_sealed(private, sealed.RECEIPT, way, file_id, f))
     except OSError, sealed.SealError:
         return "application/octet-stream"
     return sniff(first[:16]) or "application/octet-stream"
@@ -360,7 +369,7 @@ def _apply_one(conn, c: dict, names: dict[str, str], types: dict[str, str]) -> l
         # gone; nothing else about it changes until the next full change.
         had = conn.execute(select(copydb.Item.c.viewers).where(copydb.Item.c.id == n["id"]))
         for (viewers,) in had.all():
-            left = [v for v in json.loads(viewers or "[]") if v not in n["viewers"]]
+            left = [v for v in json.loads(viewers) if v not in n["viewers"]]
             conn.execute(
                 copydb.Item.update()
                 .where(copydb.Item.c.id == n["id"])
@@ -464,10 +473,13 @@ def _apply_one(conn, c: dict, names: dict[str, str], types: dict[str, str]) -> l
 
 
 THUMBNAIL = re.compile(r"data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*")
+# The longest thumbnail kept, as text: a bound no requirement names (S11.9.6.5 and the protocol
+# say only "thumbnail"), well past any this server makes, so tuning.
+THUMBNAIL_MOST = 1_000_000  # pragma: no mutate
 
 
 def _thumbnail(value) -> str | None:
     """A thumbnail from the source, kept only as an image's data URL (S11.9.6.5)."""
-    if isinstance(value, str) and len(value) < 1_000_000 and THUMBNAIL.fullmatch(value):
+    if isinstance(value, str) and len(value) < THUMBNAIL_MOST and THUMBNAIL.fullmatch(value):
         return value
     return None

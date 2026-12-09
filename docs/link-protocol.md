@@ -19,7 +19,10 @@ document is the protocol's statement; the code that speaks it is `web/server/src
    even a proxy in front of the peer reads it.
 3. Everything but `hello` is signed, and every answer to a signed call is signed back, but for
    the refusals §7 marks unsigned, which come before the answering server can sign to the call.
-4. Bodies are JSON, UTF-8, at most 20 MB. A caller waits 10 seconds to connect and 20 seconds
+4. Calls and answers are `application/json`, UTF-8, at most 20 MB, but for a receipt's
+   sealed bytes, `application/octet-stream` (below). The receiver refuses a call of any other
+   type, or of none, with `type-unsupported`, and the caller treats an answer of any other type
+   as a failed call. A caller waits 10 seconds to connect and 20 seconds
    for each read, and cuts off an answer past 20 MB as it decodes (a caller asks for gzip or
    deflate at most, and refuses any other content coding). A receipt's sealed bytes (a `deliver`
    body, the receipt named in the path's `file`, a `file` answer) are read as they arrive, never whole in memory,
@@ -156,8 +159,8 @@ its bound:
 | `avatar` | as requirements S16.1 holds it: `{"kind": "initials", "initials", "color"}`, one to three letters and a colour `#rrggbb`, or `{"kind": "image", "image"}`, a PNG, JPEG or WebP image of up to 192 KB, as a base64 `data:` URL (up to 256 KB of text) |
 | `users` | a list of at most 200 objects |
 | `id` | text of up to 64 characters, never absent |
-| `username`, `displayName` | text, cut as above |
-| `email` | text of up to 254 characters |
+| `username`, `displayName` | text, cut as above, never absent or empty |
+| `email` | text of 1 to 254 characters |
 
 A directory that doesn't fit is refused whole: the receiver keeps the household and users it
 had, the link shows *refusing* with why (section 4.3.5), and the exchange goes on.
@@ -181,11 +184,14 @@ S10.10.1), used only for gifts.
    this link (S11.9.2.2), which the answering side seals its change to. Before the
    caller's copy has an access key, `copyKey` is absent and the answer carries only the
    change's registry (section 4.4).
-3. The answer carries `{…directory, state, version, have, wantFull, registryOnly, copyKey}`
-   for the other direction, and `change`, the first part of the answering side's change for
-   the caller, when there is one, with `cursor` when more parts are to come (section 4.4.3);
-   the caller asks for each with `next`, sending its `have` and the `cursor`, until a part
-   comes without one.
+3. The answer carries `{…directory, state, version, protocol, have, wantFull, registryOnly,
+   copyKey}` for the other direction, `protocol` being the one it answers in, and `change`,
+   the first part of the answering side's change for the caller, when there is one, with
+   `more`, how many parts are still to come (section 4.4.3); the caller asks for each with
+   `next`, sending its `have` (the part before's sequence), and each answer carries the part
+   and the `more` after it, until `more` is 0.
+   A `next` whose `have` isn't the part before is answered with no change, and the caller's
+   next exchange starts again from its `have`.
 4. The caller then makes its own change for the answering side, from the `have`, `wantFull` and
    `copyKey` in the answer, and sends it with `deliver`, a part at a time, each answered with
    the new `have`. The caller's receipts for a part travel in `deliver` calls of their own
@@ -252,9 +258,8 @@ the receiving server keeps in its main database while the copy is locked (S11.9.
 | `removed` | registry | ids of items no longer shared |
 | `narrowed` | registry | in a paused link's change alone (section 4.3.6): each item still shared whose people some were taken off, its `id` and the `viewers` it no longer names |
 | `progress` | registry | in a large change's parts: `from`, the date of the oldest record the change holds; `through`, the newest date the parts so far reach; `bytes`, what they hold; `total`, what the sender reckoned the whole change holds when it read the first part |
-| `cursor` | registry | in a large change's parts, where the next part starts (the date and record reached); absent in the last part |
 | `fetch` | registry | the ids of the receipts the part sends, so the receiver can fetch them (or take them from the `deliver` calls before it) while its copy is locked |
-| `sealed` | sealed | the rest, sealed to the receiver's `copyKey` in the streaming format of S11.9.6 under the label `moolakata link change`, its associated data naming the link (the sender's and the receiver's fingerprints, `<sender>><receiver>`, so a change sealed for one direction opens for no other) and `upTo`, in unpadded base64url: each item's `name` (which the receiver keeps on one line, a control character in it a space, and cut at 80 characters, a local account's or plan's bound); `rows`, records added or changed (their table, and the row whole in the sender's schema, with its `changeSeq`); `totals`, a budget's monthly totals added or changed (`itemId`, `viewer`, the key and its figures, and the stamp they were worked out at); `docs`, documents added or changed (`itemId`, `path`, `viewer`, `body`, `stamp`); `docsRemoved`; `files`, receipts' files added, when their share includes them (their id, item, length, hash, thumbnail and what was read from them, but no type: the receiver finds that from the bytes); and `filesRemoved` (unshared, or pruned at the source, S14.10.6) |
+| `sealed` | sealed | the rest, sealed to the receiver's `copyKey` in the streaming format of S11.9.6 under the label `moolakata link change`, its associated data naming the link (the sender's and the receiver's fingerprints, `<sender>><receiver>`, so a change sealed for one direction opens for no other) and `upTo`, in unpadded base64url: each item's `name` (which the receiver keeps on one line, a control character in it a space, and cut at 80 characters, a local account's or plan's bound); `rows`, records added or changed (their table, and the row whole in the sender's schema, with its `changeSeq`); `totals`, a budget's monthly totals added or changed (`itemId`, `viewer`, the key and its figures, and the stamp they were worked out at); `docs`, documents added or changed (`itemId`, `path`, `viewer`, `body`, `stamp`); `docsRemoved`; `files`, receipts' files added, when their share includes them (their id, item, length, hash and thumbnail, and in `meta` what was read from them: a receipt's date, amount, payee and text and the transaction it is attached to, a tax book document's date, form and issuer (as its payee) and text, with no amount or transaction; but no type: the receiver finds that from the bytes); and `filesRemoved` (unshared, or pruned at the source, S14.10.6) |
 | `signature` | — | Ed25519 by the sender's link key over the registry and the SHA-256 of `sealed`, as canonical JSON (keys sorted, no spaces) |
 
 A receipt's bytes are sealed by the source the same way, under the label `moolakata link
@@ -280,12 +285,14 @@ applied, or, for a receipt that comes after its change, as it is placed), keeps 
    everything.
 3. **A large change travels in parts**, oldest to newest across every item together (S11.4):
    the first part carries the items and what was removed, then the records follow by date,
-   cut at about 4 MB on whole records up to a date, each part signed as a change of its own
-   with its `progress` and `cursor`; totals and documents come in the last part. The sender
-   reads each part when `next` asks for it, from the `cursor` the caller sends, in a read
-   transaction of its own, and holds nothing between parts: a restart on either side carries
-   on from the `cursor`. A record written while the parts are being read has a `changeSeq`
-   above `upTo`, so the next change holds it. The copy fills from its earliest records and is
+   cut at about 4 MB on whole records up to a date (a day whose records are larger than a part
+   cut between them, by date then id), each part signed as a change of its own
+   with its `progress`; totals and documents come in the last part. The sender reads the
+   whole change at the exchange and keeps the parts after the first, for that link alone,
+   until the caller has asked for each with `next` (section 4.3.3); a pull of the link's
+   removals alone, or a `next` out of turn, drops them, and a restart on the sending side
+   loses them: the caller's next exchange then starts again from its `have`. A record written
+   while the parts are being read has a `changeSeq` above `upTo`, so the next change holds it. The copy fills from its earliest records and is
    usable up to a date while the rest arrives, and the receiver shows how far it has come
    (*Up to Jul 1, 2024 (47 MB of 2 GB)*, S11.7.1).
 4. The receiver checks the signature and that `from` is its `have` (or that the change is
@@ -359,7 +366,9 @@ the two servers have, and the join is refused `already-linked`. The new link pul
    kept in the linked copy but not shown, and the window notes that a newer MoolaKata on the
    other side shares something this one can't show yet.
 4. Each server shows the peer's MoolaKata version (from `MK-Link-Version`, and the `version`
-   of the peer's signed answers) in Settings › Linked servers.
+   of the peer's signed answers) in Settings › Linked servers, and beside it the protocol the
+   peer last spoke (from its `hello` when this side joins, its calls' `MK-Link-Protocol`, and
+   the `protocol` its `exchange` answers name).
 5. **The copy follows the sender's release** (S11.10). Each change names the sender's release
    and schema revision (`release`, section 4.4). The receiver draws and migrates the copy with
    a worker running that release, installed from the release's bundle on GitHub (S17.10.2),
@@ -409,6 +418,7 @@ and never when it is anything else, a tag left by the stripping among them (sect
 | `not-linked` | the key has no link here, refused on the call's headers before its body is read |
 | `link-<state>` | the link exists here but its state doesn't allow the call |
 | `limit` | (429, with `Retry-After`) the 60 calls a minute of S13.7.5.4: signed when they are the link's, unsigned when they are an address's, refused before the call is checked; the caller tries again at its next exchange |
+| `type-unsupported` | (415) the call's body isn't `application/json`, or, for a receipt's `deliver`, `application/octet-stream` |
 | `too-large` | (413) a `join` over 16 KB, signed; unsigned, a body past the hard limit (20 MB of JSON, the largest sealed receipt), refused before it is read |
 | `server-error` | (500) a fault in the route, logged on the answering side |
 | `busy` | (429, with `Retry-After`) the answering server is making its own exchange of this link (section 4.3); the caller tries again at its next exchange, and isn't alerted |

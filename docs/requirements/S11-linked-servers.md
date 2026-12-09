@@ -133,8 +133,9 @@ preparer.
    while the copy is locked (S11.9.1). A **first full pull**, or a large change, travels
    **oldest to newest** across every shared item together, so the copy fills from its
    earliest records and is usable, up to a date, while the rest arrives: a change over about
-   **4 MB** comes in parts, each whole records up to a date, which the receiver fetches one
-   after another and applies as each arrives. The source reads each part when it is asked
+   **4 MB** comes in parts, each whole records up to a date (a day whose records are larger
+   than a part is cut between them, by date then id), which the receiver fetches one after
+   another and applies as each arrives. The source reads each part when it is asked
    for and holds nothing between them, so a long history costs it one part's memory, and a
    restart on either side carries on from the last part taken. Each change, and
    each part, is **signed by the source's link key**, so the receiver can check it again when
@@ -182,7 +183,7 @@ preparer.
    two servers have, and a second join with it is refused. The states and what moves a link
    between them are `docs/link-protocol.md` §4.6.
 7. **Settings › Linked Servers** lists each link: the peer's name and address, its
-   fingerprint, state (invited, requested, pending, active, paused, unreachable, refusing,
+   fingerprint, its MoolaKata version and the link protocol it speaks, state (invited, requested, pending, active, paused, unreachable, refusing,
    refused by *<peer's server name>*, broken, ended; until when a pause lasts, since when it
    is unreachable, and what was refused and why in the state's tooltip), the last pull, and
    what flows each way, with *Pull now*, *Pause* and *End link*. **Unreachable** is a peer
@@ -255,7 +256,7 @@ preparer.
       **12 words** from the BIP39 English word list (the last word carries a checksum). The
       words are the copy's **access key**.
       1. **Made by the receiving admin**, when the link's first share arrives: Settings ›
-         Linked Servers › **Create the access key**. The server makes the copy key, shows the
+         Linked Servers › **Create the access key**, on an active or a paused link. The server makes the copy key, shows the
          words once, and asks the admin to confirm they have saved them, typically in the
          household's password manager, where the people the shares name can reach them. The
          receiving admin is trusted with the copy: holding the words, they could open it, as
@@ -306,7 +307,8 @@ preparer.
          public key, so the receiving server never holds a change in the clear.
       2. Receipts arrive sealed the same way and are written straight into `receipts/`. They
          never wait in the inbox; one that arrives after its change (S11.4) reaches the copy
-         as soon as it is open.
+         as soon as it is open. One whose record in the copy already holds its file counts as
+         arrived, and the file fetched for it is deleted.
       3. The inbox is **applied** in order, in one transaction, as soon as the copy is
          unlocked. Each change's signature is checked first. Where it starts is in its
          registry, which the signature covers and which waits beside it sealed to the copy's
@@ -351,9 +353,11 @@ preparer.
          after a crash, by the one rule every receipts folder has: never while a pull or an
          unlock's apply is under way (their receipts are named only in what they hold, or in
          the inbox, until their rows are written), never a file a delivered or a late receipt
-         waits in, and only once a file is half an hour old. A change whose receipt's file is
-         gone by the time it is applied, whatever took it, keeps that receipt as not arrived,
-         asked for again (S11.4).
+         waits in, and only once a file is half an hour old. The same sweep takes a file a
+         stopped server left on its way in or out: a receipt the peer delivers, written as it
+         streams in, and one of this server's, sealed to the peer before it is sent, once half
+         an hour old. A change whose receipt's file is gone by the time it is applied, whatever
+         took it, keeps that receipt as not arrived, asked for again (S11.4).
       7. This is the AES-GCM-HKDF streaming construction (the one Tink uses), built on the
          `cryptography` library. It needs no further dependency.
    7. **Who can open what.** The owner's shares decide what each user sees (S11.3), and the

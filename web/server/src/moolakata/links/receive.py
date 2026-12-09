@@ -201,6 +201,11 @@ def owner_name(item: dict, none: str = "?") -> str:
     return one_line(str(item.get("ownerName") or ""))[:120] or none
 
 
+# How many shares one Activity line lists: a bound no requirement or screen names (S11.8),
+# so tuning.
+SHARES_LISTED = 20  # pragma: no mutate
+
+
 def shares_of(s, link_id: str, change: dict, here: bool) -> list[str]:
     """Which shares a change carried, for Activity (S11.8): whose item, of what kind, and for
     whom, never its name (*Jane Doe's account for Bart*). `here`: its viewers are this
@@ -213,7 +218,7 @@ def shares_of(s, link_id: str, change: dict, here: bool) -> list[str]:
     )
     names = dict(rows.all())
     out = []
-    for it in (change.get("items") or [])[:20]:
+    for it in (change.get("items") or [])[:SHARES_LISTED]:
         whom = ", ".join(sorted(names.get(v, "someone") for v in it.get("viewers") or []))
         kind = str(it.get("kind") or "item").replace("-", " ")
         out.append(f"{owner_name(it, 'someone')}'s {kind}" + (f" for {whom}" if whom else ""))
@@ -242,7 +247,6 @@ def fetch_files(srv, link_id: str, file_ids: list[str]) -> tuple[dict[str, str],
     hash when they are shown. Nothing is fetched for a copy without its access key: it asks
     for everything once it has one. Returns each fetched file's name, and why each of the rest
     wasn't fetched: one that fails stops none of the others (S11.4)."""
-    import secrets
 
     from . import client, manage, sealed
     from .client import NOT_SHOWN, shown
@@ -258,7 +262,7 @@ def fetch_files(srv, link_id: str, file_ids: list[str]) -> tuple[dict[str, str],
     names: dict[str, str] = {}
     failed: dict[str, str] = {}
     for fid in file_ids:
-        name = secrets.token_hex(12) + ".mkr"
+        name = sealed.random_name(".mkr")
         digest: list[str] = []
         try:
             sealed.write(d / name, client.iter_file(srv, address, peer, fid, digest, pins))
@@ -313,17 +317,20 @@ def fetch_missing(srv, link_id: str, tried: set[str] = frozenset()) -> int:
     return len(fetched)
 
 
-def place_arrived(srv, link_id: str) -> int:
+def place_arrived(srv, link_id: str) -> None:
     """Receipts fetched after their change: put into the open copy, where its rows wait for
-    them as not arrived. A copy that is locked gets them when it is next unlocked."""
+    them as not arrived. One whose record already holds its file counts as placed, and the
+    file fetched for it goes (S11.9.5.2). A copy that is locked gets them when it is next
+    unlocked."""
     from sqlalchemy import update
 
     from . import copydb
+    from .copies import receipt_files
     from .copy import folder
 
     o = srv.copies.get(link_id, for_person=False)
     if o is None:
-        return 0
+        return
     with srv.db.read(unscoped="links.receive: place arrived") as s:
         rows = list(
             s.scalars(
@@ -331,40 +338,48 @@ def place_arrived(srv, link_id: str) -> int:
             )
         )
     if not rows:
-        return 0
+        return
     from .changes import received_type
 
     d = folder(srv.config.data_dir, link_id) / "receipts"
-    placed = []
+    placed, spare = [], []
     with o.engine.begin() as conn:
         for r in rows:
-            done = conn.execute(
-                update(copydb.File)
-                .where(copydb.File.c.id == r.fileId, copydb.File.c.fileName == "")
-                .values(
-                    fileName=r.fileName,
-                    contentType=received_type(srv, o, link_id, r.fileId, d / r.fileName),
+            held = conn.execute(
+                select(copydb.File.c.fileName).where(copydb.File.c.id == r.fileId)
+            ).scalar()
+            if held == "":
+                conn.execute(
+                    update(copydb.File)
+                    .where(copydb.File.c.id == r.fileId)
+                    .values(
+                        fileName=r.fileName,
+                        contentType=received_type(srv, o, link_id, r.fileId, d / r.fileName),
+                    )
                 )
-            ).rowcount
-            if done:
-                placed.append(r.fileId)
+            elif held is None:
+                continue  # no record waits for it yet: it waits for its change
+            elif held != r.fileName:
+                spare.append(r.fileName)
+            placed.append(r.fileId)
     with srv.db.tx(unscoped="links.receive: place arrived") as s:
         for fid in placed:
             row = _missing(s, link_id, fid)
             if row is not None:
                 s.delete(row)
-    return len(placed)
+    store = receipt_files(srv, link_id)
+    for name in spare:
+        store.remove(name)
 
 
 def keep_delivered(srv, link_id: str, chunks) -> str:
     """A receipt the peer delivered with its change, sealed by it: kept as it came under a
     random name until the change that names it arrives."""
-    import secrets
 
     from . import sealed
     from .copy import private
 
     d = private(srv.config.data_dir, link_id, "receipts")
-    name = secrets.token_hex(12) + ".mkr"
+    name = sealed.random_name(".mkr")
     sealed.write(d / name, chunks)
     return name

@@ -56,7 +56,7 @@ class Unlock(Model):
 def _mine(s, user_id: str) -> dict[str, int]:
     out: dict[str, int] = {}
     for row in s.scalars(select(LinkedItem)):
-        if user_id in json.loads(row.viewers or "[]"):
+        if user_id in json.loads(row.viewers):
             out[row.linkId] = out.get(row.linkId, 0) + 1
     return out
 
@@ -77,7 +77,9 @@ def _colours(s, user_id: str, link_ids: list[str]) -> dict[str, str]:
 
     chosen = {
         r.linkId: r.colour
-        for r in s.scalars(select(LinkColour).where(LinkColour.userId == user_id))
+        for r in s.scalars(
+            select(LinkColour).where(LinkColour.userId == user_id, LinkColour.deleted == false())
+        )
     }
     out, used = {}, set(chosen.values())
     for lid in sorted(link_ids):
@@ -89,7 +91,7 @@ def _colours(s, user_id: str, link_ids: list[str]) -> dict[str, str]:
     return out
 
 
-def _household(srv, link: Link, n: int, colour: str = "teal", chosen=None) -> Household:
+def _household(srv, link: Link, n: int, colour: str, chosen=None) -> Household:
     return Household(
         linkId=link.id,
         colour=colour,
@@ -241,6 +243,10 @@ def _colour_read(ctx, record_id: str) -> CopyState:
 def _colour_register() -> None:
     from ..store.entities.links import LinkColour
 
+    # Run only at import (below), so a mutation can't change it in force; what it registers
+    # is tested (test_linked_households.py: a colour choice made, changed, found stale and
+    # taken back through the save).
+    # pragma: no mutate start
     save.register(
         save.Kind(
             prefix="LkCol",
@@ -254,6 +260,7 @@ def _colour_register() -> None:
             read=_colour_read,
         )
     )
+    # pragma: no mutate end
 
 
 _colour_register()
@@ -370,7 +377,7 @@ def _mine_items(conn, user_id: str) -> set[str]:
     return {
         r.id
         for r in conn.execute(select(copydb.Item.c.id, copydb.Item.c.viewers))
-        if user_id in json.loads(r.viewers or "[]")
+        if user_id in json.loads(r.viewers)
     }
 
 

@@ -93,9 +93,9 @@ def private(data_dir: Path, link_id: str, *parts: str) -> Path:
 
 
 def new_name() -> str:
-    import secrets
+    from .sealed import random_name
 
-    return secrets.token_hex(12)
+    return random_name()
 
 
 def new_key() -> tuple[bytes, list[str]]:
@@ -125,6 +125,7 @@ class Copies:
     waiting: dict[tuple[str, str], float] = field(default_factory=dict)
     tries: dict[str, deque] = field(default_factory=lambda: defaultdict(deque))
     lock: threading.RLock = field(default_factory=threading.RLock)
+    applies: dict[str, threading.Lock] = field(default_factory=dict)
 
     def _check_limits(self, link_id: str, user_id: str) -> None:
         now = self.clock()
@@ -167,9 +168,14 @@ class Copies:
             if link_id in self.open:
                 self.open[link_id].used = self.clock()
                 return self.open[link_id]
-            return self._open(data_dir, link_id, key, user_id, at)
+            engine, db_key = self._made(data_dir, link_id, key)
+            o = Open(bytearray(key), engine, user_id, at, self.clock(), db_key)
+            self.open[link_id] = o
+            return o
 
-    def _open(self, data_dir, link_id, key: bytes, user_id: str, at) -> Open:
+    def _made(self, data_dir, link_id, key: bytes) -> tuple[Engine, HeldKey]:
+        """The copy's database opened under its key, made and brought to its revision first
+        when it is new."""
         path = private(data_dir, link_id)
         private(data_dir, link_id, "receipts")
         private(data_dir, link_id, "inbox")
@@ -178,22 +184,26 @@ class Copies:
         db_key = HeldKey(_derive(key, DB_LABEL))
         engine = make_engine(path / "shared.db", db_key)
         copydb.upgrade(engine)
-        o = Open(bytearray(key), engine, user_id, at, self.clock(), db_key)
-        self.open[link_id] = o
-        return o
+        return engine, db_key
 
-    def create(self, data_dir: Path, link_id: str, user_id: str, at) -> tuple[str, list[str], str]:
+    def create(self, data_dir: Path, link_id: str) -> tuple[str, list[str], str]:
         """A new copy key: the copy made empty, in a folder with a new random name, then
-        locked, since its maker may not be someone its shares name. Returns its public key,
+        closed, since its maker may not be someone its shares name. Returns its public key,
         the words, shown once, and the folder's name, for the Link row."""
         key, words = new_key()
         with self.lock:
             self.release(link_id)
             shutil.rmtree(folder(data_dir, link_id), ignore_errors=True)
             NAMES[link_id] = new_name()
-            self._open(data_dir, link_id, key, user_id, at)
-            self.release(link_id)
+            engine, db_key = self._made(data_dir, link_id, key)
+            engine.dispose()
+            db_key.release()
         return public_of(key), words, NAMES[link_id]
+
+    def applying(self, link_id: str) -> threading.Lock:
+        """The lock an apply of this copy's inbox holds: one at a time (S11.9.5.3)."""
+        with self.lock:
+            return self.applies.setdefault(link_id, threading.Lock())
 
     def get(self, link_id: str, for_person: bool = True) -> Open | None:
         with self.lock:
@@ -216,10 +226,11 @@ class Copies:
             return True
 
     def sweep(self, minutes: int) -> list[str]:
-        """Lock every copy unused for longer than this; returns the links locked."""
+        """Lock every copy unused for this long, from its instant on (S11.9.4); returns the links
+        locked."""
         now = self.clock()
         with self.lock:
-            stale = [k for k, o in self.open.items() if now - o.used > minutes * 60]
+            stale = [k for k, o in self.open.items() if now - o.used >= minutes * 60]
         return [k for k in stale if self.release(k)]
 
     def locks_in(self, link_id: str, minutes: int) -> float | None:

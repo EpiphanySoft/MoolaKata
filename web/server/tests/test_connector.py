@@ -245,6 +245,7 @@ def test_pairing_takes_the_code_once_and_records_the_keys(server, admin, client)
     assert view["fingerprint"] == keys.short(out["connectorFingerprint"])
     assert view["sealingKey"] == keys.b64(b"\x11" * 32)
     assert view["connectorVersion"] == "0.1.0-test"
+    assert view["connectorProtocol"] == 1, "kept and shown beside its version (#839)"
     # The code worked once.
     again = FakeConnector(server, client).pair(code)
     assert again.status_code == 403 and again.json()["code"] == "code-used"
@@ -408,7 +409,7 @@ def test_calls_are_signed_and_answers_are_signed_back(server, paired, client):
     signed = signing.sign_request(
         paired.key, "POST", "/connector/v1/report", body, paired.fp, scheme=signing.CONN
     )
-    h = {**signed.headers, "Content-Type": "application/json"}
+    h = {**signed.headers, "Content-Type": "application/json", "MK-Conn-Protocol": "1"}
     # The call names the hash its signature covers (protocol §3.1); without it, unsigned.
     r = client.post("/connector/v1/report", content=body, headers=h)
     assert r.status_code == 403 and r.json()["code"] == "unsigned"
@@ -422,7 +423,8 @@ def test_calls_are_signed_and_answers_are_signed_back(server, paired, client):
     signed = signing.sign_request(
         paired.key, "POST", "/connector/v1/report", b"{}", paired.fp, scheme=signing.CONN
     )
-    h = {**signed.headers, "MK-Conn-Body-SHA256": signed.body_hash}
+    h = {**signed.headers, "MK-Conn-Body-SHA256": signed.body_hash, "MK-Conn-Protocol": "1"}
+    h["Content-Type"] = "application/json"
     r = client.post("/connector/v1/report", content=b'{"locked":false}', headers=h)
     assert r.status_code == 403 and r.json()["code"] == "bad-signature"
 
@@ -454,6 +456,7 @@ def test_a_call_is_refused_before_its_body_is_read(server, paired, client, monke
         **signed.headers,
         "MK-Conn-Key": keys.b64(keys.raw_public(paired.key.public_key())),
         "MK-Conn-Body-SHA256": signed.body_hash,
+        "MK-Conn-Protocol": "1",
         "Content-Type": "multipart/form-data",
     }
     r = client.post(files, content=b"x", headers=h)
@@ -1282,11 +1285,13 @@ def test_a_file_post_is_refused_at_its_parts_in_their_words(server, paired):
 
     meta = json.dumps({"connectionId": cid}).encode()
     mp, end = "multipart/form-data; boundary=b", b"--b--\r\n"
-    not_multipart = "A file post is multipart, with a file part and a meta part."
     not_both = "A file post carries a file part and a meta part."
+    # A post that isn't multipart is refused by the gate before its body is read
+    # (connector-protocol.md §1.4).
+    for ctype in ("application/x-ofx", ""):
+        r = post(OFX, ctype)
+        assert (r.status_code, r.json()["code"]) == (415, "type-unsupported"), ctype
     for body, ctype, words in (
-        (OFX, "application/x-ofx", not_multipart),
-        (OFX, "", not_multipart),
         (part("file", OFX) + part("meta", b"{not json") + end, mp, "The meta part isn't JSON."),
         (part("file", OFX) + end, mp, not_both),
         (part("file", OFX) + part("meta", b"[1]") + end, mp, not_both),

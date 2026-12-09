@@ -66,6 +66,7 @@ class LinkOut(Model):
     address: str | None
     fingerprint: str | None  # four groups of four, to compare
     peerVersion: str | None
+    peerProtocol: int | None = None  # the link protocol it last spoke (link-protocol.md §5.4)
     codeExpiresAt: dt.datetime | None
     lastOkAt: dt.datetime | None
     lastError: str | None
@@ -148,7 +149,7 @@ def _incoming(s, link: Link) -> list[Incoming]:
     for it in s.scalars(
         select(LinkedItem).where(LinkedItem.linkId == link.id).order_by(LinkedItem.sharedAt)
     ):
-        ids_ = json.loads(it.viewers or "[]")
+        ids_ = json.loads(it.viewers)
         names = [u.displayName for u in s.scalars(select(User).where(User.id.in_(ids_)))]
         out.append(
             Incoming(
@@ -163,50 +164,27 @@ def _incoming(s, link: Link) -> list[Incoming]:
 
 
 def _outgoing(srv, link: Link) -> list[Incoming]:
-    """The shares this server sends over the link: one entry per item, with the people there
-    it names. Read as the server reads them to send them, not as the admin may read each
-    item: only its kind, owner and people are shown (S11.7)."""
-    with srv.db.read(unscoped="ui.links: outgoing") as s:
-        return _sent(s, link)
+    """The shares this server sends over the link, by the rule that sends them: one entry per
+    item, with the people there it names, the oldest share first. Read as the server reads them
+    to send them, not as the admin may read each item: only its kind, owner and people are
+    shown (S11.7)."""
+    from ..links import serve
+
+    items, people = serve.shared_items(srv, link.id)
+    names = {u.remoteId: u.displayName for u in people.values()}
+    return [
+        Incoming(
+            kind=it.kind,
+            ownerName=it.ownerName,
+            sharedAt=dt.datetime.fromisoformat(it.sharedAt),
+            names=sorted(names[v] for v in it.viewers),
+            includeReceipts=it.includeReceipts,
+        )
+        for it in items.values()
+    ]
 
 
-def _sent(s, link: Link) -> list[Incoming]:
-    from .. import sharing
-    from ..errors import Problem
-
-    remote = {
-        u.id: u
-        for u in s.scalars(select(User).where(User.linkId == link.id, User.deleted == false()))
-    }
-    if not remote:
-        return []
-    out: dict[tuple[str, str], Incoming] = {}
-    shares = sorted(
-        sharing.every_share(s, lambda e: [e.userId.in_(list(remote))]),
-        key=lambda g: (g.createdAt, g.id),
-    )
-    for g in shares:
-        e = out.get((g.kind, g.targetId))
-        if e is None:
-            try:
-                obj = sharing.item(s, g.kind, g.targetId)
-            except Problem:
-                continue  # gone, deleted among them: not sent, so not listed (S11.7)
-            owner_id = getattr(obj, "ownerId", None)
-            owner = s.get(User, owner_id) if owner_id else None
-            e = out[(g.kind, g.targetId)] = Incoming(
-                kind=g.kind,
-                ownerName=owner.displayName if owner else "",
-                sharedAt=g.createdAt,
-                names=[],
-                includeReceipts=False,
-            )
-        e.names = sorted({*e.names, remote[g.userId].displayName})
-        e.includeReceipts = e.includeReceipts or g.includeReceipts
-    return list(out.values())
-
-
-def _out(s, link: Link, srv=None) -> LinkOut:
+def _out(s, link: Link, srv) -> LinkOut:
     users = s.scalars(
         select(User)
         .where(User.linkId == link.id, User.deleted == false())
@@ -224,6 +202,7 @@ def _out(s, link: Link, srv=None) -> LinkOut:
         if link.peerKey
         else None,
         peerVersion=link.peerVersion,
+        peerProtocol=link.peerProtocol,
         codeExpiresAt=link.codeExpiresAt if link.state == "invited" else None,
         lastOkAt=link.lastOkAt,
         lastError=link.lastError,
@@ -243,9 +222,9 @@ def _out(s, link: Link, srv=None) -> LinkOut:
         certificate=keys.short(link.peerCert) if link.peerCert else None,
         certificateOffered=link.peerCertOffered,
         brokenAt=link.brokenAt,
-        linkedCopy=_copy(s, srv, link) if srv is not None else None,
+        linkedCopy=_copy(s, srv, link),
         incoming=_incoming(s, link),
-        outgoing=_outgoing(srv, link) if srv is not None else [],
+        outgoing=_outgoing(srv, link),
     )
 
 

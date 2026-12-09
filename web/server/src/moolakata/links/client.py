@@ -9,7 +9,7 @@ import time
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from .. import exactjson, net
-from . import PROTOCOL, keys, signing
+from . import PROTOCOL, keys, sealed, signing
 
 log = logging.getLogger("moolakata.links")
 
@@ -45,7 +45,11 @@ def refusal(code: str, status: int, protocols=None) -> str:
                 f"The other server speaks link protocol {spoken}; this one speaks {PROTOCOL}. "
                 "The older server needs updating."
             )
-    if code.startswith("link-"):
+    from .lifecycle import STATES
+
+    # A state of a link's alone: any other `link-` code a peer sends is quoted as a code, never
+    # read into this server's own words (S13.7.9).
+    if code.startswith("link-") and code.removeprefix("link-") in STATES:
         return f"The link is {code.removeprefix('link-')} on the other server."
     return REFUSALS.get(code, f"The other server refused the call ({code}, HTTP {status}).")
 
@@ -240,10 +244,28 @@ def call(
         raise LinkError(e.code, e.message) from None
     if seen is not None and (key := net.presented(r)):
         seen.append(key)
-    out = exactjson.loads(content) if content else {}
+    out = _json(address, r.headers, content)
     if r.status_code >= 400:
         raise _refused(address, path, r.status_code, out)
     return out
+
+
+def _json(address: str, headers, content: bytes):
+    """A signed answer's body: JSON, sent as `application/json`, else the peer doesn't answer
+    as a MoolaKata server does, a refusal like any other, recorded on its link (link-protocol.md
+    §1.4)."""
+    from .gate import JSON, media
+
+    try:
+        if not content:
+            return {}
+        if media(headers) != JSON:
+            raise ValueError("not sent as JSON")
+        return exactjson.loads(content)
+    except ValueError:
+        raise LinkError(
+            "not-moolakata", f"{address} answered with a body that isn't JSON."
+        ) from None
 
 
 def _refused(address: str, path: str, status: int, out) -> LinkError:
@@ -323,7 +345,7 @@ def send_file(srv, address: str, peer_key: bytes, file_id: str, path, digest: st
 
     def body():
         with open(path, "rb") as f:
-            while chunk := f.read(1 << 16):
+            while chunk := f.read(sealed.READ):
                 yield chunk
 
     try:
@@ -339,4 +361,4 @@ def send_file(srv, address: str, peer_key: bytes, file_id: str, path, digest: st
     except signing.Refused as e:
         raise LinkError(e.code, e.message) from None
     if r.status_code >= 400:
-        raise _refused(address, call_path, r.status_code, exactjson.loads(r.content or b"{}"))
+        raise _refused(address, call_path, r.status_code, _json(address, r.headers, r.content))

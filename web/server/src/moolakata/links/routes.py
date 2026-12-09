@@ -14,7 +14,7 @@ from sqlalchemy import false, select
 from .. import clock, ratelimit
 from ..checkpoints import checkpoint
 from ..store.entities.links import Link
-from . import PROTOCOL, SUPPORTED, keys, lifecycle, signing
+from . import PROTOCOL, SUPPORTED, keys, lifecycle, sealed, signing
 from .gate import Call, Gate, Kind, Unsigned
 
 KIND = Kind(
@@ -111,6 +111,7 @@ def ping(call: Call):
         row = s.get(Link, link.id)
         row.lastOkAt = clock.now()
         row.peerVersion = call.header("mk-link-version")
+        row.peerProtocol = call.protocol
     return {"protocol": PROTOCOL, "version": srv.version, "state": link.state}
 
 
@@ -120,7 +121,7 @@ def join(call: Call):
     """A server answering an invitation: signed by its own key, which the code vouches for."""
     from .manage import answer_join
 
-    out = answer_join(call.srv, call.caller.public, call.json())
+    out = answer_join(call.srv, call.caller.public, call.json(), call.protocol)
     if "error" in out:
         raise signing.Refused(*out["error"])
     return {**out, "state": "requested", "version": call.srv.version}
@@ -133,7 +134,9 @@ def exchange(call: Call):
     from .manage import answer_exchange
 
     with answering(call.found.id):
-        return answer_exchange(call.srv, call.found, call.json(), call.header("mk-link-version"))
+        return answer_exchange(
+            call.srv, call.found, call.json(), call.header("mk-link-version"), call.protocol
+        )
 
 
 @router.post("/end")
@@ -205,7 +208,7 @@ def deliver(call: Call):
 
         # Kept, then named for the change to come, the copy's sweep waiting (filestore.py).
         with receipt_files(srv, link.id).busy(), open(call.file, "rb") as f:
-            name = keep_delivered(srv, link.id, iter(lambda: f.read(1 << 16), b""))
+            name = keep_delivered(srv, link.id, iter(lambda: f.read(sealed.READ), b""))
             checkpoint("deliver.kept")
             DELIVERED.put(link.id, fid, name)
         return {"ok": True}

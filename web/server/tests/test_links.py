@@ -65,6 +65,7 @@ def test_a_linked_server_answers_a_signed_call_and_signs_its_answer(pair):
     with b.db.read(unscoped="test") as s:
         row = s.query(Link).one()
         assert row.lastOkAt is not None and row.peerVersion == a.version
+        assert row.peerProtocol == 1, "the protocol its call spoke (link-protocol.md §5.4)"
 
 
 def test_a_call_from_an_unknown_key_or_the_wrong_link_state_is_refused(pair):
@@ -196,6 +197,8 @@ def test_an_invitation_is_joined_approved_and_each_side_sees_the_others_users(ad
         assert s.query(Link).one().peerVersion == a.version, "from the signed join answer"
     req = links_of(ca)["links"][0]
     assert req["state"] == "requested" and req["fingerprint"] == links_of(cb)["fingerprint"]
+    # Each side keeps the protocol the other speaks: the hello's, the join's (§5.4).
+    assert (req["peerProtocol"], links_of(cb)["links"][0]["peerProtocol"]) == (1, 1)
     # Nothing of either household crosses before the approval (S10.10.1).
     assert req["users"] == [] and links_of(cb)["links"][0]["users"] == []
     with a.db.read(unscoped="test") as s:
@@ -316,7 +319,13 @@ def test_a_peers_directory_is_kept_within_its_bounds():
             "household": {"serverName": "doe-parents", "name": "x" * 60},
             "users": [
                 {"id": "u" * 64, "username": "n" * 70, "displayName": "d" * 130, "sex": "other"},
-                {"id": "v", "email": "e" * 254, "sex": "female"},
+                {
+                    "id": "v",
+                    "username": "v",
+                    "displayName": "V",
+                    "email": "e" * 254,
+                    "sex": "female",
+                },
             ],
         }
     )
@@ -329,10 +338,11 @@ def test_a_peers_directory_is_kept_within_its_bounds():
             "email": None,
             "sex": "male",
         },
-        {"id": "v", "username": None, "displayName": None, "email": "e" * 254, "sex": "female"},
+        {"id": "v", "username": "v", "displayName": "V", "email": "e" * 254, "sex": "female"},
     ]
     assert manage._checked({}) == (None, None), "no directory: nothing to keep"
-    _, users = manage._checked({"users": [{"id": f"u{n}"} for n in range(200)]})
+    named = [{"id": f"u{n}", "username": f"u{n}", "displayName": f"U{n}"} for n in range(200)]
+    _, users = manage._checked({"users": named})
     assert len(users) == 200, "200 users are kept"
 
 

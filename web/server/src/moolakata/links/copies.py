@@ -18,7 +18,7 @@ log = logging.getLogger("moolakata.links")
 def named(s, link_id: str, user_id: str) -> bool:
     """Whether any item this link brought in names this user (S11.9.3.2)."""
     for row in s.scalars(select(LinkedItem.viewers).where(LinkedItem.linkId == link_id)):
-        if user_id in json.loads(row or "[]"):
+        if user_id in json.loads(row):
             return True
     return False
 
@@ -35,12 +35,14 @@ def make_key(srv, link_id: str, by: str) -> list[str]:
     with srv.db.read(unscoped="links.copies: make key") as s:
         link = _link(s, link_id)
         if link.state not in ("active", "paused"):
-            raise CopyError("link-not-active", "Only an active link's copy has an access key.")
+            raise CopyError(
+                "link-not-active", "Only an active or paused link's copy has an access key."
+            )
         if link.copyPublicKey:
             raise CopyError(
                 "key-exists", "This copy has its access key. Reset copy makes a new one."
             )
-    public, words, name = srv.copies.create(srv.config.data_dir, link_id, by, clock.now())
+    public, words, name = srv.copies.create(srv.config.data_dir, link_id)
     with srv.db.tx(unscoped="links.copies: make key") as s:
         link = _link(s, link_id)
         link.copyPublicKey, link.copyKeyAt, link.copyKeyById = public, clock.now(), by
@@ -167,9 +169,28 @@ def orphans(srv, link_id: str) -> int:
     return len(receipt_files(srv, link_id).sweep(named, (".mkr", ".tmp")))
 
 
+# The folders a link's sealed files pass through, by the one sweep rule of every receipts
+# folder (filestore.py): `links-in/`, a receipt the peer delivers, as it streams in, and
+# `links-out/`, one of this server's sealed to the peer before it is sent. A file a stopped
+# server left half written, or never sent, is swept once half an hour old (S11.9.6.6).
+PASSING = {"links-in": (".tmp",), "links-out": (".mkr", ".tmp")}
+
+
+def passing(srv) -> int:
+    """Sweep the folders sealed files pass through; how many went."""
+    return sum(
+        len(srv.files.of(srv.config.data_dir / name).sweep(set, suffixes))
+        for name, suffixes in PASSING.items()
+    )
+
+
 def sweep(srv) -> list[str]:
     with srv.db.read(unscoped="links.copies: sweep") as s:
         minutes = settings.get(s, "linkReleaseMinutes")
+    try:
+        passing(srv)
+    except Exception:  # a sweep never stops the locking that follows
+        log.exception("sweeping the links' passing files failed")
     for link_id in list(srv.copies.open):
         try:
             orphans(srv, link_id)
