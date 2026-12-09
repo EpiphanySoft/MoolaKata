@@ -644,3 +644,39 @@ def test_a_read_over_an_owners_accounts_asks_their_prices_once(server):
     assert price_reads(janes[:1]) == 1
     assert price_reads(janes) == 1
     assert price_reads([*janes, *bobs]) == 2
+
+
+def test_a_return_is_shown_as_a_percentage_to_two_places():
+    """S5.2.3: a rate of 0.051249 is 5.12%; a loss keeps its sign; none is none."""
+    assert figures.fmt_rate(D("0.051249")) == "5.12"
+    assert figures.fmt_rate(D("-0.2")) == "-20.00"
+    assert figures.fmt_rate(None) is None
+
+
+def test_net_worth_counts_ones_own_counted_accounts_and_the_shared_ones_ticked(server):
+    """S10.7: a user's totals take their own accounts that count in net worth, and accounts
+    shared with them that they ticked Count in my totals on; never their own left out, nor a
+    shared one not ticked (even had its owner counted it)."""
+    from edits import share
+
+    from moolakata.store.entities.accounts import Account
+
+    make_user(server, "jane")
+    john = make_user(server, "john")
+    jane = sign_in(server, "jane")
+    counted = new_account(jane, name="Counted", mask="1111")["id"]
+    left_out = new_account(jane, name="Left out", mask="2222", countInNetWorth=False)["id"]
+    ticked = new_account(jane, name="Ticked", mask="3333")["id"]
+    unticked = new_account(jane, name="Unticked", mask="4444")["id"]
+    for a in (counted, left_out, ticked, unticked):
+        assert share(jane, "account", a, users={john.id: "read"}).status_code == 200
+    with server.db.read(unscoped="test") as s:
+        jane_id = s.get(Account, counted).ownerId
+
+        def totals(user_id, ticks):
+            return {a.name for a in figures.net_worth_accounts(s, user_id, ticks)}
+
+        # A tick on one's own account changes nothing: only its own setting counts.
+        assert totals(jane_id, {left_out}) == {"Counted", "Ticked", "Unticked"}
+        assert totals(john.id, {ticked, left_out}) == {"Ticked", "Left out"}
+        assert totals(john.id, set()) == set()
