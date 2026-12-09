@@ -101,6 +101,62 @@ def test_ids_made_repeatable_come_from_chance_again_once_turned_off():
     assert len({first, after, again}) == 3
 
 
+def _made_repeatable(when: dt.datetime, prefixes: list[str]) -> list[str]:
+    clock.fix(when)
+    try:
+        ids.repeatable()
+        return [ids.new_id(p) for p in prefixes]
+    finally:
+        clock.fix(None)
+        ids.repeatable(False)
+
+
+def test_ids_made_repeatable_hold_the_clocks_millisecond_and_each_kinds_own_count():
+    """S12.9, schema.md §2: the generated mockup's ids come from its fixed clock and a count per
+    prefix in place of chance, and are still UUIDv7s (RFC 9562's variant) holding the clock's
+    millisecond, which `time_of` reads back, with the kind's count, from 1, in the counter:
+    each kind counts on its own."""
+    when = dt.datetime(2026, 11, 2, 9, 30, 15, 125_000, tzinfo=dt.UTC)
+    made = _made_repeatable(when, ["Acct", "Txn", "Acct", "Txn", "Txn", "Acct", "Acct"])
+    assert len(set(made)) == len(made)
+    counted = []
+    for record_id in made:
+        u = ids.decode(record_id.partition("_")[2])
+        assert u.version == 7 and u.variant == uuid.RFC_4122
+        assert u.int >> 80 == int(when.timestamp()) * 1000 + 125
+        assert ids.time_of(record_id) == when
+        counted.append((ids.prefix_of(record_id), (u.int >> 64) & 0xFFF))
+    assert counted == [
+        ("Acct", 1),
+        ("Txn", 1),
+        ("Acct", 2),
+        ("Txn", 2),
+        ("Txn", 3),
+        ("Acct", 3),
+        ("Acct", 4),
+    ]
+
+
+def test_ids_made_repeatable_spread_their_count_over_all_62_bits_of_chance():
+    """schema.md §2: a repeatable id's last 62 bits stand in for chance, each of them taken
+    (some ids set it, some don't), never touching the variant's two bits above them."""
+    made = _made_repeatable(dt.datetime(2026, 11, 2, tzinfo=dt.UTC), ["Acct"] * 100 + ["Txn"] * 100)
+    low = [ids.decode(i.partition("_")[2]).int & ((1 << 64) - 1) for i in made]
+    assert {n >> 62 for n in low} == {0b10}
+    every, none = 0, (1 << 62) - 1
+    for n in low:
+        every |= n & ((1 << 62) - 1)
+        none &= n
+    assert (every, none) == ((1 << 62) - 1, 0)
+
+
+def test_an_ids_prefix_is_what_comes_before_its_first_underscore():
+    """schema.md §2: a prefix holds no underscore, so the first one ends it, as `is_id` reads it."""
+    assert ids.prefix_of("Acct_01m87csva1frytapg0xjcvx7cw") == "Acct"
+    assert ids.prefix_of("Acct_a_b") == "Acct"
+    assert ids.prefix_of("nothing") == "nothing"
+
+
 def test_amounts_refuse_floats_and_excess_places():
     assert money.parse("1234.50") == Decimal("1234.50")
     for bad in (1.5, True, None, "abc", "NaN", "Infinity"):
