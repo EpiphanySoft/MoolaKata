@@ -186,6 +186,41 @@ def test_a_cash_accounts_transfer_out_is_upcoming_and_the_cards_side_is_not(serv
     assert [(u["payee"], u["amount"]) for u in got] == [("Card payment", "-300.00")]
 
 
+def test_upcoming_finds_a_series_in_the_last_fifteen_months_of_live_transactions(server, jane):
+    """S7.5.1: a series is found in the last 15 months (460 days back, that day counted) of
+    the account's transactions, deleted ones aside. A payment older counts toward nothing,
+    so not toward the usual amount either. Read as the server, where only `_upcoming`'s own
+    filter keeps a deleted transaction out."""
+    from moolakata.store.entities.accounts import Transaction
+    from moolakata.ui import dashboard
+
+    today = T0.date()
+    edge = today - dt.timedelta(days=460)
+    accts = [new_account(jane, name=n, openingBalance="100.00", openingDate="2025-01-01")
+             for n in ("Club", "Gym", "Pool")]  # fmt: skip
+
+    def txn(acct, day, amount, payee, deleted=False):
+        return Transaction(id=ids.new_id("Txn"), accountId=acct["id"], date=day, kind="withdrawal",
+                           amount=Decimal(amount), payee=payee,
+                           deletedAt=T0 if deleted else None)  # fmt: skip
+
+    with server.db.tx(unscoped="test") as s:
+        for acct, oldest in zip(accts, (edge, edge - dt.timedelta(days=1), None), strict=True):
+            payee = acct["name"]
+            # $10, $10 and $12 on the 25th, the usual $10; $14 more makes the usual $11.
+            for m, amount in ((6, "-10"), (7, "-10"), (8, "-12")):
+                s.add(txn(acct, dt.date(2026, m, 25), amount, payee, deleted=oldest is None))
+            if oldest:
+                s.add(txn(acct, oldest, "-14", payee))
+        s.flush()
+        mine = [s.get(Account, a["id"]) for a in accts]
+        got = dashboard._upcoming(s, mine, today)
+    assert [(u.payee, u.date, u.amount) for u in got] == [
+        ("Club", dt.date(2026, 9, 25), Decimal("-11")),  # its oldest on the 460th day back
+        ("Gym", dt.date(2026, 9, 25), Decimal("-10")),  # its oldest a day before that
+    ]  # Pool's, all deleted: none
+
+
 # ---- Giving against its target (S7.9.6) ----
 
 

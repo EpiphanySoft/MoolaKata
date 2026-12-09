@@ -1,6 +1,7 @@
 """The API conventions every route keeps (requirements S13.8), checked on the routes themselves
 so a new route can't drift from them."""
 
+import datetime as dt
 import json
 import re
 
@@ -298,12 +299,14 @@ def test_an_idempotency_key_is_forgotten_after_a_day():
     """S13.8.8: a repeat within 24 hours gets the first answer; after, none."""
     from moolakata.ui.conventions import Idempotency
 
-    now = [0.0]
+    # Kept from an instant past the clock's start, as a monotonic clock's are: the day runs
+    # from when it was kept.
+    now = [1000.0]
     seen = Idempotency(clock=lambda: now[0])
     seen.remember("User_a", "k1", 201, {"id": "x"}, {})
-    now[0] = Idempotency.TTL
+    now[0] = 1000 + Idempotency.TTL
     assert seen.lookup("User_a", "k1") == (201, {"id": "x"}, {})
-    now[0] = Idempotency.TTL + 1
+    now[0] = 1000 + Idempotency.TTL + 1
     assert seen.lookup("User_a", "k1") is None
 
 
@@ -399,3 +402,125 @@ def test_words_written_out_for_a_printed_export():
     assert plain("Rent") == "Rent"
     out = SaidOut(text="{0} left", amounts=[Decimal("5.00")])
     assert plain(out) == out.plain() != out.text
+
+
+def test_a_page_of_a_select_counts_every_row_and_none_is_zero(server):
+    """S13.8.5: a page of a SELECT holds its part of the rows, in order, and how many there
+    are in all; a SELECT with none counts 0."""
+    from conftest import make_user
+    from sqlalchemy import false, select
+
+    from moolakata.store.entities.users import User
+    from moolakata.ui.conventions import Paging
+
+    make_user(server, "jane")
+    make_user(server, "john")
+    with server.db.read(unscoped="test") as s:
+        everyone = s.scalars(select(User).order_by(User.id)).all()
+        q = select(User).order_by(User.id)
+        assert Paging(offset=1, limit=1).query(s, q) == ([everyone[1]], len(everyone))
+        assert Paging(offset=0, limit=5).query(s, q.where(false())) == ([], 0)
+
+
+def test_everything_is_a_whole_list_from_its_first_row():
+    """A list route called by the server itself (MCP, a linked server) takes the whole list."""
+    from moolakata.ui.conventions import MAX_LIMIT, everything
+
+    assert everything().page([1, 2, 3]) == {
+        "items": [1, 2, 3], "total": 3, "offset": 0, "limit": MAX_LIMIT
+    }  # fmt: skip
+
+
+def _if_match(value: str | None) -> int:
+    from starlette.requests import Request
+
+    headers = [] if value is None else [(b"if-match", value.encode())]
+    return if_match(Request({"type": "http", "headers": headers}))
+
+
+def test_if_match_reads_an_entity_tag_strong_or_weak_and_refuses_one_not_a_number():
+    """S13.8.6: If-Match carries the version as an entity tag, quoted as the browser sends it,
+    weak (`W/"3"`) or bare; missing is 428, not a whole number 400."""
+    from moolakata.errors import Problem
+
+    for value, version in (('"3"', 3), ('W/"3"', 3), ("3", 3), (' "12" ', 12), ('"0"', 0)):
+        assert _if_match(value) == version, value
+    for value, status in ((None, 428), ("", 428), ('""', 428), ('"two"', 400), ('w/"3"', 400)):
+        with pytest.raises(Problem) as got:
+            _if_match(value)
+        assert (got.value.status, got.value.code) == (status, "version-required"), value
+
+
+def test_a_stale_change_is_answered_with_the_record_as_it_is_and_its_version():
+    """S13.8.6: a change made against another version is refused 412 `stale-version`, carrying
+    the record as it is now (`current`) and its version; a create (version 0) matches only
+    when there is no record yet."""
+    from types import SimpleNamespace
+
+    from moolakata.errors import Problem
+    from moolakata.ui.conventions import check
+
+    def refused(record, version, current) -> dict:
+        with pytest.raises(Problem) as got:
+            check(record, version, current)
+        assert (got.value.status, got.value.code) == (412, "stale-version")
+        return got.value.extra
+
+    record = SimpleNamespace(version=3)
+    check(record, 3, None)
+    check(None, 0, None)
+    # The record's own version, whatever the answer holds; `current` given or made.
+    assert refused(record, 2, lambda: {"id": "Acct_1"}) == {
+        "current": {"id": "Acct_1"}, "version": 3
+    }  # fmt: skip
+    assert refused(record, 0, "as it is") == {"current": "as it is", "version": 3}
+    # Made against a version where there is no record: none now, at version 0.
+    assert refused(None, 2, None) == {"current": None, "version": 0}
+
+
+def test_a_stale_answer_carries_the_version_given_else_the_records_own():
+    """S13.8.6: `stale` answers with the record as it is now and the version to make the
+    change again against: the one given, else the record's own, else none at all."""
+    from moolakata.ui.conventions import Gone, stale
+
+    def extra(*args) -> dict:
+        p = stale(*args)
+        assert (p.status, p.code) == (412, "stale-version")
+        return p.extra
+
+    assert extra({"id": "Acct_1", "version": 4}) == {
+        "current": {"id": "Acct_1", "version": 4}, "version": 4
+    }  # fmt: skip
+    assert extra({"id": "Acct_1", "version": 4}, 5) == {
+        "current": {"id": "Acct_1", "version": 4}, "version": 5
+    }  # fmt: skip
+    assert extra({"id": "Acct_1"}, 3) == {"current": {"id": "Acct_1"}, "version": 3}
+    assert extra({"id": "Acct_1"}) == {"current": {"id": "Acct_1"}}
+    assert extra(["Acct_1"]) == {"current": ["Acct_1"]}
+    assert extra(Gone(id="Acct_1", version=2)) == {
+        "current": {"id": "Acct_1", "deletedAt": None, "version": 2}, "version": 2
+    }  # fmt: skip
+
+
+def test_the_version_of_records_replaced_together_sums_them_deleted_ones_too(server):
+    """S13.8.6: the version of what is made of many records is the sum of theirs, deleted
+    ones counted though the reader can't see them; of none, 0 (what a create sends)."""
+    from conftest import make_user, sign_in
+    from test_accounts import new_account
+
+    from moolakata.store.entities.accounts import Account
+    from moolakata.ui.conventions import version_of
+
+    jane = make_user(server, "jane")
+    c = sign_in(server, "jane")
+    kept, gone = new_account(c, name="Kept"), new_account(c, name="Gone")
+    with server.db.tx(unscoped="test") as s:
+        s.get(Account, kept["id"]).version = 4
+        s.get(Account, gone["id"]).version = 7
+        s.get(Account, gone["id"]).deletedAt = dt.datetime(2026, 9, 1, tzinfo=dt.UTC)
+    with server.db.read(unscoped="test") as s:
+        versions = [s.get(Account, a["id"]).version for a in (kept, gone)]
+    with server.db.read(user=jane.id) as s:
+        assert s.get(Account, gone["id"]) is None  # not the reader's to see
+        assert version_of(s, Account, Account.ownerId == jane.id) == sum(versions) > versions[0]
+        assert version_of(s, Account, Account.ownerId == "User_nobody") == 0
