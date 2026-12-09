@@ -213,6 +213,15 @@ def test_the_openapi_json_is_sorted_and_ends_with_a_line():
     assert contract.openapi_json({"b": 1, "a": "é"}) == '{\n  "a": "é",\n  "b": 1\n}\n'
 
 
+def test_the_document_names_the_api_as_the_committed_contract_does():
+    # The contract is web/ui/api/openapi.json (R3.9, docs/api.md): the document built from the
+    # routes carries the same title and description, and states the release (S13.8.9). The
+    # whole files are compared by `web/check static`.
+    info = contract.openapi_document()["info"]
+    assert info == json.loads(contract.OPENAPI_FILE.read_text())["info"]
+    assert info["title"] == "MoolaKata" and info["version"] == contract.paths.version()
+
+
 @pytest.fixture
 def generated(tmp_path, monkeypatch):
     """The generator writing to a temporary copy of the repository's layout."""
