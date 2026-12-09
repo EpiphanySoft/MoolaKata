@@ -679,6 +679,20 @@ def test_receipts_under_a_replaced_keyring_of_another_phrase_take_that_phrase(
     assert reencrypt.opens(keyed_config.receipts_dir / "kept.mkr", target.receipts, "kept")
 
 
+def test_receipts_the_restored_key_opens_need_no_other_phrase(keyed_config, master_key):
+    """S15.6.8: receipt files already under the restored data key are left as they are, with
+    nothing asked, even where the keyring the restore replaced is under another phrase."""
+    target = master.unlock_keys(keyed_config, master_key)
+    _sealed(keyed_config, target.keys, "kept")
+    before = (keyed_config.receipts_dir / "kept.mkr").read_bytes()
+    aside = keyed_config.data_dir / "before-restore-20261001-000000"
+    aside.mkdir()
+    ring = master.wrap(os.urandom(16), master.new_data_key(), master.now(), master.now(), ())
+    master.write_keyring(aside / "keyring", ring)
+    assert maintenance._rewrap_restored(keyed_config, aside, master_key, None) == []
+    assert (keyed_config.receipts_dir / "kept.mkr").read_bytes() == before
+
+
 def test_a_restore_puts_back_the_backup_it_names_and_sets_aside_a_private_folder(
     tmp_path, keyed_config, master_key
 ):
@@ -803,13 +817,17 @@ def test_a_backup_whose_manifest_has_no_code_is_not_its_own(keyed_config, master
 def test_the_maintenance_shell_runs_each_statement_and_shows_its_rows(
     store, keyed_config, master_key, monkeypatch, capsys
 ):
-    """S14.7: a statement ends at its semicolon, over as many lines as it takes; a failing one
-    says why and the shell goes on; Ctrl-D ends it."""
+    """S14.7: the shell first names the database and the master key it opened, and how to end;
+    a statement ends at its semicolon, over as many lines as it takes, each line after its
+    first prompted as going on; a failing one says why and the shell goes on; Ctrl-D ends
+    it."""
     store.db.dispose()
     lines = iter(["SELECT 1 AS one,", "NULL AS none;", "CREATE TEMP TABLE t (x);",
                   "SELECT * FROM nothing_here;"])  # fmt: skip
+    prompts = []
 
     def typed(prompt):
+        prompts.append(prompt)
         try:
             return next(lines)
         except StopIteration:
@@ -818,7 +836,10 @@ def test_the_maintenance_shell_runs_each_statement_and_shows_its_rows(
     monkeypatch.setattr("builtins.input", typed)
     assert maintenance.shell(keyed_config, master_key) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[1:] == ["one | none", "1 | ", "error: no such table: nothing_here", ""]
+    opened = f"{keyed_config.db_path} ({master.fingerprint(master.key_id(master_key))})"
+    assert out == [f"{opened}. End with Ctrl-D.", "one | none", "1 | ",
+                   "error: no such table: nothing_here", ""]  # fmt: skip
+    assert prompts == ["sql> ", "...> ", "sql> ", "sql> ", "sql> "]
 
 
 def test_the_maintenance_shell_refuses_a_wrong_phrase_or_a_database_it_cant_open(
@@ -854,6 +875,25 @@ def test_a_rotation_says_what_each_copy_will_meet(store, keyed_config, master_ke
         aside_ring.name: "left",
     }
     store2.db.dispose()
+
+
+def test_a_rotation_keeps_the_running_servers_data_keys_under_the_new_keyring(store, keyed_config):
+    """S15.7.1, S15.7.2: a rotation in the running server records who asked for it in the
+    journal, and the server goes on holding the same data keys, now under the keyring wrapped
+    by the new phrase, until the restart re-encrypts. A second rotation before then is refused,
+    in words an admin reads in Settings › Key Storage."""
+    from moolakata.store import reencrypt
+
+    new_key = os.urandom(16)
+    store2, _ = maintenance.rotate_running(keyed_config, store, new_key, by="usr_admin")
+    assert reencrypt.journal(keyed_config)["by"] == "usr_admin"
+    held = store2.keys
+    assert held.master_id == master.key_id(new_key)
+    assert held.ring == master.read_keyring(keyed_config.keyring_path)
+    assert held.keys is store.keys.keys and held.data_key == store.keys.data_key
+    with pytest.raises(RefuseStart) as refused:
+        maintenance.rotate_running(keyed_config, store2, os.urandom(16))
+    assert str(refused.value) == "a re-encryption is pending: it finishes at the next unlock"
 
 
 # ---------- the re-encryption's journal (S15.7.2) ----------
@@ -1080,6 +1120,53 @@ def test_a_shareable_kind_has_its_own_share_record_equal_only_to_itself():
     assert (made.__name__, made.kind) == ("NoteShare", "note")
     a, b = (made(id="NoteShr_1", targetId="Note_1", accessClassId="read") for _ in range(2))
     assert a != b and len({a, b}) == 2
+
+
+def test_a_records_version_is_its_saves_lock_and_a_soft_deleting_ones_deleted_is_read_only(
+    monkeypatch,
+):
+    """schema.md §2, §4.1: a table written within a person's save is mapped with its `version`
+    as the lock a save is checked against, set by the store's own `_touch` and never by the
+    ORM; a soft-deleting table's `deleted` is generated from `deletedAt`, so the ORM never
+    writes it, and the record reads it, in a query as `deletedAt IS NOT NULL`. The mapping
+    runs once, before any test, so these map classes of their own onto a real soft-deleting
+    table and a real one without soft deletion, in a registry of their own."""
+    from sqlalchemy import inspect, select
+    from sqlalchemy.orm import registry
+
+    from moolakata.store import mapping
+    from moolakata.store.tables import accounts, prices, users
+
+    monkeypatch.setattr(mapping, "mapper_registry", registry())
+
+    class Category:
+        pass
+
+    class Quote:
+        pass
+
+    class Group:
+        pass
+
+    mapping._versioned(Category, accounts.Category)
+    mapping._versioned(Quote, prices.Quote)
+    for cls, table in ((Category, accounts.Category), (Quote, prices.Quote)):
+        m = inspect(cls)
+        assert m.version_id_col is table.c.version and m.version_id_generator is False
+    soft = inspect(Category)
+    assert set(soft.attrs.keys()) == set(accounts.Category.c.keys()) - {"deleted"}
+    row = Category()
+    row.deletedAt = None
+    assert row.deleted is False
+    row.deletedAt = dt.datetime(2026, 10, 1, tzinfo=dt.UTC)
+    assert row.deleted is True
+    query = select(Category.id).where(Category.deleted)
+    assert str(query) == str(select(Category.id).where(accounts.Category.c.deletedAt.is_not(None)))
+    assert set(inspect(Quote).attrs.keys()) == set(prices.Quote.c.keys())
+    assert not hasattr(Quote, "deleted")
+    # Other mapping options go through to the mapper alongside the version.
+    mapping._versioned(Group, users.Group, eager_defaults=True)
+    assert inspect(Group).eager_defaults is True
 
 
 # ---------- the column types (S14.9, R1.9) ----------
