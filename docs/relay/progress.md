@@ -642,3 +642,70 @@ Doubts for the coordinator:
 2. S13.7.8, which `errors.py` and `middleware.py` cite for the error id in the log, is the
    eighth item of S13's seventh (*Errors* ... "Each error carries an id that is also in the
    log"); I read it so, not as a missing section.
+
+## Batch 13
+
+Files: `web/server/tests/test_events_delivery.py` (two tests), `web/server/tests/test_ids_money.py`
+(two), `web/server/tests/test_figures.py` (one), `web/server/tests/test_errors_problem_document.py`
+(one: note 33's log level, carried from batch 12). Note 25: events.py, exactjson.py, figures.py
+and errors.py are the same on MojoKata main as at 849031dd. No stand-ins: the broker tests run on
+a real asyncio loop with real `Subscriber` queues and read through `ui.stream.stream` (as
+`test_core.py`'s stream tests do); a stream that stopped reading is a queue filled to its 256.
+
+Counts (31 + 4 carried = 35): killed 28, standing 0, queued 7, bug 0, still left 0.
+
+Carried in (note 33, #838 item 11): `moolakata.errors.x_problem_body__mutmut_13`, `_14`, `_15`,
+`_16`, queued `equivalent:` in batch 12, now killed by
+`test_a_server_error_is_logged_as_a_warning_and_every_other_problem_as_info` (499 INFO, 500
+WARNING) and proved with this batch; batch 12's queued line for them no longer holds.
+
+Queued:
+- `moolakata.exactjson.x_text__mutmut_7` (`format(d, "F")`): equivalent: a Decimal formats `"f"`
+  and `"F"` alike, NaN and Infinity included (tried: `-0`, `1E+2`, `1E-7`, `NaN`, `Infinity`,
+  `sNaN`).
+- `moolakata.figures.x_step_for__mutmut_3`, `_6`, `_7` (the `days <= 400` branch never taken, or
+  at 399 or 401): remove: `1 if days <= 400 else` restates `max(1, days // 365)`, which is 1 for
+  every span under 730 days; no output can differ.
+- `moolakata.figures.x_step_for__mutmut_4`, `_12`, `_14` (a step of 1 always, at least 2, or
+  `// 366`): mark: how many days apart a long range's points are is a value chosen in code; S5.2
+  names the ranges, not their points (note 14).
+
+Tests: `test_a_users_end_tells_each_of_their_streams_why_and_ends_it` (S13.7.1: the page reads
+`event: session` with the reason and its stream ends; the user's other streams hold the same
+event; another user's none),
+`test_on_stopping_every_stream_ends_even_one_that_stopped_reading` (S13.6: stopping set, every
+stream closed, the reading ones told `closing`, a full one ended untold without raising, one
+begun after says hello only), `test_an_exact_number_is_written_with_a_point_and_a_zero_without_its_sign`
+(S13.8.2), `test_exact_json_is_written_with_the_options_it_is_given`,
+`test_a_charts_points_are_a_whole_number_of_days_apart_and_at_least_one` (spans 0 to 20 years),
+and the log level test.
+
+Also noted (counted killed): `close_all_5`, `_6` (`sub.closed` left False): a second guard
+(note 22): the stream also stops on `broker.stopping`, set just before, so the test asserts each
+subscriber's `closed` directly.
+
+Each change was first tried on a scratch copy of the module tree (notes 1, 30; the unchanged
+copy passed, a broken one failed): the 28 killed, the 7 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:48238372213` (cancelled by the coordinator after its job core.n-3
+had run 3h14m; every other job finished): killed 24 (`end_user` 10, `close_all` 5, `step_for`
+`_8`, `_9`, `_10`, `_11`, `_13`, `problem_body` `_13` to `_16`), survived 6 (`step_for` `_3`,
+`_4`, `_6`, `_7`, `_12`, `_14`: all queued), not run 5 (core.n-3: exactjson's five). Every
+counted kill it ran shows killed. `text_9`, `_10`, `_12` and `dumps_16` count killed (local),
+from the scratch-copy trial (note 23); `text_7` survived the trial and stays queued (the round's
+records show it surviving).
+
+Proof pending: memory (core.n-3, killed on a scratch copy, not yet in CI):
+`moolakata.exactjson.x_text__mutmut_9`, `_10`, `_12`, `moolakata.exactjson.x_dumps__mutmut_16`
+(and `x_text__mutmut_7`, queued, not run there). Every response reaches `dumps`, so the job
+likely ran out of time rather than memory; a per_job=1 run fits them.
+
+Doubts for the coordinator:
+1. `exactjson.text` drops the sign of a zero written `-0`, `-0.0` or `-0E+2`, but writes
+   `Decimal("-0.00")` as `-0.00` (`"-0.00"` is not in its list). Money goes through
+   `money_str` first (no sign, pinned in `test_an_amount_that_rounds_to_zero_...`), so only a
+   raw Decimal marked elsewhere (`marked`, a free-form dict) can carry it. Not this batch's
+   change; the owner may want every negative zero written without its sign (a test of `-0.00`
+   would then be an xfail `bug:`).
+2. `step_for`'s `days <= 400` branch is dead (queued `remove:`): if the step is meant to change
+   at 400 days, the code says otherwise, as `max(1, days // 365)` is 1 up to 729 days.
