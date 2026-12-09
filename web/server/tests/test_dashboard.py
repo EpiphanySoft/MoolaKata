@@ -8,7 +8,7 @@ from decimal import Decimal
 
 import pytest
 from conftest import make_user, sign_in
-from edits import giving_plan, make, plain, saved
+from edits import giving_plan, make, plain, saved, share
 from test_accounts import add, new_account
 
 from moolakata import clock, ids
@@ -221,6 +221,243 @@ def test_upcoming_finds_a_series_in_the_last_fifteen_months_of_live_transactions
     ]  # Pool's, all deleted: none
 
 
+# ---- To categorise and lots without a basis (S12.2.1) ----
+
+
+def _kinds(c, *kinds: str) -> list[dict]:
+    return [a for a in dash(c)["attention"] if a["kind"] in kinds]
+
+
+def test_to_categorise_counts_each_money_in_or_out_left_without_a_category(server, jane):
+    """S12.2.1: what needs a category is each deposit or withdrawal in an account the reader
+    may change, with no category, not a transfer and not split into categorised parts; one
+    the reader may only read is another's to categorise."""
+    from test_budgets import cats
+
+    make_user(server, "john", sex="male")
+    john = sign_in(server, "john")
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    theirs = new_account(john, name="John's")
+    add(john, theirs["id"], "-5.00", "2026-09-02", payee="Corner shop")
+    share(john, "account", theirs["id"], users={jane_id: "read"})
+    bank = new_account(jane, openingBalance="1000.00", openingDate="2026-01-01")
+    savings = new_account(jane, name="Savings", type="savings")
+    cat = cats(jane)
+    add(
+        jane, bank["id"], "-40.00", "2026-09-01", payee="Grocer", categoryId=cat["Food › Groceries"]
+    )
+    add(jane, bank["id"], "-300.00", "2026-09-03", payee="To savings")
+    moved = add(jane, savings["id"], "300.00", "2026-09-03", kind="deposit", payee="From checking")
+    assert moved["transferId"], "the two sides of a move between her accounts, paired"
+    add(jane, bank["id"], "-175.00", "2026-09-04", payee="City Utilities",
+        splits=[{"amount": "-100.00", "categoryId": cat["Food › Dining out"]},
+                {"amount": "-75.00", "categoryId": cat["Food › Groceries"]}])  # fmt: skip
+    assert _kinds(jane, "uncategorised") == []
+    add(jane, bank["id"], "-12.00", "2026-09-05", payee="Kiosk")
+    assert _kinds(jane, "uncategorised") == [
+        {"kind": "uncategorised", "count": 1, "text": "1 transaction to categorise",
+         "link": "/ui/transactions?category=none"},
+    ]  # fmt: skip
+    add(jane, bank["id"], "25.00", "2026-09-06", kind="deposit", payee="Refund")
+    assert _kinds(jane, "uncategorised") == [
+        {"kind": "uncategorised", "count": 2, "text": "2 transactions to categorise",
+         "link": "/ui/transactions?category=none"},
+    ]  # fmt: skip
+
+
+def _listed_to_categorise(c) -> list[str]:
+    r = c.get("/ui/api/transactions", params={"category": "none"})
+    assert r.status_code == 200, r.text
+    return sorted(t["payee"] for t in r.json()["items"])
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: To categorise counts only deposits and withdrawals, while the list "
+    "it links to (S7.3.1) holds interest and every other kind left without a category",
+)
+def test_to_categorise_counts_interest_left_without_a_category_as_its_list_does(jane):
+    """S7.3.1, S12.2.1: the Dashboard's count is of what its link lists: interest left
+    without a category is to categorise as a withdrawal is."""
+    bank = new_account(jane, openingBalance="1000.00", openingDate="2026-01-01")
+    add(jane, bank["id"], "1.25", "2026-09-01", kind="interest", payee="Interest paid")
+    assert _listed_to_categorise(jane) == ["Interest paid"]
+    assert [a["count"] for a in _kinds(jane, "uncategorised")] == [1]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: To categorise leaves out a split transaction with a part without a "
+    "category, which the list it links to holds (S7.3.1)",
+)
+def test_to_categorise_counts_a_split_with_a_part_left_without_a_category(jane):
+    """S7.3.1: a transaction is uncategorised while a split of it has no category."""
+    from test_budgets import cats
+
+    bank = new_account(jane, openingBalance="1000.00", openingDate="2026-01-01")
+    cat = cats(jane)
+    add(jane, bank["id"], "-175.00", "2026-09-04", payee="City Utilities",
+        splits=[{"amount": "-100.00", "categoryId": cat["Food › Dining out"]},
+                {"amount": "-75.00"}])  # fmt: skip
+    assert _listed_to_categorise(jane) == ["City Utilities"]
+    assert [a["count"] for a in _kinds(jane, "uncategorised")] == [1]
+
+
+def test_to_categorise_and_a_missing_basis_leave_out_what_was_deleted(server, jane):
+    """What needs a category or a basis counts nothing deleted: a deleted transaction, a
+    deleted lot; and a transaction whose parts were all deleted needs its category again.
+    Read as the server, where only `_attention`'s own filters keep deleted rows out and an
+    account the reader may only read is left to its writers; a cash line holding an
+    instrument is never to categorise, whatever its kind."""
+    from types import SimpleNamespace
+
+    from moolakata.store.entities.accounts import Lot, Split, Transaction
+    from moolakata.ui import dashboard
+
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    bank = new_account(jane, openingBalance="1000.00", openingDate="2026-01-01")
+    other = new_account(jane, name="Read only", openingBalance="0.00", openingDate="2026-01-01")
+    gone = dt.datetime(2026, 9, 10, tzinfo=dt.UTC)
+
+    def txn(day, acct=bank, **kw):
+        return Transaction(id=ids.new_id("Txn"), accountId=acct["id"], payee="Shop",
+                           date=dt.date(2026, 9, day), kind="withdrawal", amount=Decimal("-10"),
+                           **kw)  # fmt: skip
+
+    def lot(held, **kw):
+        return Lot(id=ids.new_id("Lot"), accountId=held.accountId, instrumentId=held.instrumentId,
+                   acquiredOn=held.date, quantity=Decimal(1), transactionId=held.id,
+                   basisMissing=True, **kw)  # fmt: skip
+
+    with server.db.tx(unscoped="test") as s:
+        fund = Instrument(id=ids.new_id("Instr"), symbol="XDASHZ", instrumentClass="mutual-fund")
+        s.add(fund)
+        s.flush()
+        live, deleted, unsplit = txn(1), txn(2, deletedAt=gone), txn(3)
+        held, elsewhere = txn(4, instrumentId=fund.id), txn(5, other, instrumentId=fund.id)
+        s.add_all([live, deleted, unsplit, held, elsewhere])
+        s.flush()
+        s.add(Split(id=ids.new_id("Split"), transactionId=unsplit.id, amount=Decimal("-10"),
+                    deletedAt=gone))  # fmt: skip
+        s.add_all([lot(held), lot(held, deletedAt=gone), lot(elsewhere)])
+        s.flush()
+        caller = SimpleNamespace(id=jane_id, admin=False)
+        got = dashboard._attention(s, caller, [], [bank["id"]], T0.date(), False)
+    assert [(a.kind, a.count) for a in got if a.kind in ("uncategorised", "basis-missing")] == [
+        ("uncategorised", 2),  # `live` and `unsplit`
+        ("basis-missing", 1),  # `held`'s live one
+    ]
+
+
+# ---- Reconciled accounts (S1.11, S1.9.4) ----
+
+
+def test_each_open_checked_account_out_of_step_needs_its_reconcile_tab(server, jane):
+    """S1.11.3, S1.11.7.3: an open account whose balance is checked, read by name, needs
+    attention once a balance it reported disagrees, or else once its next statement is
+    overdue; one closed needs nothing, and doesn't stop those after it."""
+    from moolakata.store.entities.accounts import Import
+
+    def made(name, **kw):
+        a = new_account(jane, name=name, openingBalance="100.00", openingDate="2026-01-01", **kw)
+        return a["id"]
+
+    closed, off, late = made("A Closed"), made("B Off"), made("C Late")
+    for aid in (closed, off):  # the bank says 150.00 where MoolaKata has 100.00
+        assert (
+            make(jane, "Anchr", accountId=aid, date="2026-09-01", balance="150.00").status_code
+            == 200
+        )
+    jane_id = jane.get("/ui/api/session").json()["user"]["id"]
+    with server.db.tx(unscoped="test") as s:
+        s.get(Account, closed).closedOn = dt.date(2026, 9, 10)
+        s.get(Account, late).keptBy = '["file"]'
+        # Its last statement ended Jul 25: August's was due Aug 25, overdue from Sep 9.
+        s.add(Import(id=ids.new_id("Imprt"), accountId=late, userId=jane_id, format="ofx",
+                     fileName="jul.ofx", fileHash="x", coveredFrom=dt.date(2026, 6, 26),
+                     coveredTo=dt.date(2026, 7, 25)))  # fmt: skip
+    assert _kinds(jane, "mismatch", "anchor") == [
+        {"kind": "mismatch", "count": 1, "text": "B Off: a reported balance doesn't match",
+         "link": f"/ui/accounts/{off}/reconcile"},
+        {"kind": "anchor", "count": 1, "text": "C Late: the August statement is overdue",
+         "link": f"/ui/accounts/{late}/reconcile"},
+    ]  # fmt: skip
+
+
+# ---- Occasions coming up (S7.7.3) ----
+
+
+def test_an_occasion_inside_its_reminder_with_nothing_bought_needs_a_gift(jane):
+    """S7.7.3: an occasion inside its plan's reminder time needs attention until something
+    for it is bought: an idea isn't enough; one further off needs nothing yet."""
+
+    def person(name, sex, day, month=9):
+        r = make(jane, "GfPln", name=name, sex=sex, birthMonth=month, birthDay=day)
+        assert r.status_code == 200, r.text
+        return r.json()["personId"]
+
+    def gift(pid, **kw):
+        r = make(jane, "Gift", description="Book", people=[pid], occasion="birthday",
+                 occasionYear=2026, **kw)  # fmt: skip
+        assert r.status_code == 200, r.text
+
+    person("Lisa Doe", "female", 29)
+    gift(person("Ann Roe", "female", 27))
+    gift(person("Cy Lee", "male", 28), status="bought", cost="35")
+    person("Bob Ray", "male", 1, month=11)  # 42 days off: not yet
+    assert _kinds(jane, "occasion") == [
+        {"kind": "occasion", "count": 1, "text": f"{who}'s birthday in {n} days, {missing}",
+         "link": "/ui/gifts"}
+        for who, n, missing in (("Ann Roe", 7, "1 idea, nothing bought"),
+                                ("Lisa Doe", 9, "no gift yet"))
+    ]  # fmt: skip
+
+
+# ---- Tax returns (S8.15) ----
+
+
+def test_a_return_past_its_due_date_and_gains_changed_after_filing_need_the_books_writer(
+    server, jane
+):
+    """S8.15: each return of a book the reader may change that is past its due date, not
+    filed, needs attention, named by its place (Federal, or its state's), and so does a year
+    whose realized gains changed after its federal return was filed; a book shared to read is
+    another's to settle, and doesn't stop those after it (books newest first)."""
+    from edits import change
+
+    make_user(server, "john", sex="male")
+    john = sign_in(server, "john")
+    me = jane.get("/ui/api/session").json()["user"]["id"]
+    him = john.get("/ui/api/session").json()["user"]["id"]
+    theirs = make(john, "TaxBk", year=2026, filers=[him]).json()
+    assert share(john, "tax-book", theirs["id"], users={me: "read"}).status_code == 200
+    brk = new_account(jane, name="Brokerage", type="brokerage")
+    add(jane, brk["id"], "10000.00", "2024-01-02", kind="deposit")
+    add(jane, brk["id"], "-1000.00", "2024-01-05", kind="buy", symbol="VTI", quantity="10",
+        price="100")  # fmt: skip
+    sale = add(jane, brk["id"], "1500.00", "2025-03-03", kind="sell", symbol="VTI",
+               quantity="10", price="150")  # fmt: skip
+    older = make(jane, "TaxBk", year=2024, filers=[me]).json()
+    assert make(jane, "Filng", bookId=older["id"], form="Form 1040").status_code == 200
+    book = make(jane, "TaxBk", year=2025, filers=[me]).json()
+    filed = make(jane, "Filng", bookId=book["id"], jurisdiction="federal", form="1040",
+                 progress="filed", filedOn="2026-04-10")  # fmt: skip
+    assert filed.status_code == 200, filed.text
+    state = make(jane, "Filng", bookId=book["id"], jurisdiction="state", place="Ohio",
+                 form="IT 1040", dueDate="2026-04-15")  # fmt: skip
+    assert state.status_code == 200, state.text
+    assert change(jane, "Txn", sale, confirm=True, amount="1600.00").status_code == 200
+    assert _kinds(jane, "filing-overdue", "changed-after-filing") == [
+        {"kind": "filing-overdue", "count": 1,
+         "text": "Ohio return for 2025 is past its due date", "link": "/ui/taxes/filings"},
+        {"kind": "changed-after-filing", "count": 1,
+         "text": "2025's realized gains changed after the federal return was filed",
+         "link": "/ui/taxes/issues"},
+        {"kind": "filing-overdue", "count": 1,
+         "text": "Federal return for 2024 is past its due date", "link": "/ui/taxes/filings"},
+    ]  # fmt: skip
+
+
 # ---- Giving against its target (S7.9.6) ----
 
 
@@ -290,6 +527,61 @@ def test_items_valued_over_a_year_ago_need_their_owner(jane):
     (a,) = attention(jane, "valuation-old")
     assert a["text"] == "Collectables: 2 valuations over a year old" and a["count"] == 2
     assert a["link"] == f"/ui/accounts/{coll['id']}/items"
+
+
+# ---- Stale prices (S12.5) ----
+
+
+def _held_from_an_old_statement(server, c, symbol: str) -> None:
+    acct = new_account(c, name="Kept", type="brokerage")
+    with server.db.tx(unscoped="test") as s:
+        s.get(Account, acct["id"]).statementInterval = "none"
+        fund = Instrument(id=ids.new_id("Instr"), symbol=symbol, instrumentClass="mutual-fund")
+        s.add(fund)
+        s.flush()
+        s.add(Holding(id=ids.new_id("Hold"), accountId=acct["id"], instrumentId=fund.id,
+                      asOf=dt.date(2025, 7, 1), quantity=10, marketValue=1000))  # fmt: skip
+
+
+def test_stale_prices_of_what_the_reader_holds_lead_an_admin_to_prices_and_others_to_accounts(
+    server, admin_client, jane
+):
+    """S12.5: a price stale among what the reader holds needs attention once: an admin, who
+    keeps the price sources, is led to them; anyone else to their accounts."""
+    assert _kinds(jane, "stale-prices") == [] and _kinds(admin_client, "stale-prices") == []
+    _held_from_an_old_statement(server, jane, "XJANEZ")
+    assert _kinds(jane, "stale-prices") == [
+        {"kind": "stale-prices", "count": 1, "text": "Some prices are stale",
+         "link": "/ui/accounts"}
+    ]  # fmt: skip
+    assert _kinds(admin_client, "stale-prices") == [], "the admin holds none of it"
+    _held_from_an_old_statement(server, admin_client, "XADMINZ")
+    assert _kinds(admin_client, "stale-prices") == [
+        {"kind": "stale-prices", "count": 1, "text": "Some prices are stale",
+         "link": "/ui/settings/prices"}
+    ]  # fmt: skip
+
+
+def test_a_failing_dev_only_source_needs_the_admins_of_a_dev_server(server, admin_client, frozen):
+    """S16.16: a dev server's own price source (the stub) failing past the threshold needs the
+    admins as any source does; a server not in dev mode doesn't run it."""
+    from types import SimpleNamespace
+
+    from moolakata.ui import dashboard
+
+    admin_id = admin_client.get("/ui/api/session").json()["user"]["id"]
+    with server.db.tx(unscoped="test") as s:
+        ok = clock.now() - dt.timedelta(days=3)
+        s.add(PriceSource(id=ids.new_id("Src"), name="stub", enabled=True, lastOkAt=ok,
+                          lastError="refused"))  # fmt: skip
+    with server.db.read(user=admin_id) as s:
+        admin = SimpleNamespace(id=admin_id, admin=True)
+        got = {
+            dev: [(a.kind, a.text) for a in dashboard._attention(s, admin, [], [], T0.date(), dev)
+                  if a.kind == "source-failing"]
+            for dev in (True, False)
+        }  # fmt: skip
+    assert got == {True: [("source-failing", "Dev stub is failing")], False: []}
 
 
 # ---- Sources that need attention (S18.5.3, S16.16) ----
