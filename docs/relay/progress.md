@@ -1002,6 +1002,6 @@ Proof pending: memory (killed (local), to prove one per job):
 
 Doubts for the coordinator:
 1. Only `new_id_7` (in `new_id`) is reached by every test. `_counted` runs only with
-   `repeatable()` on (two tests in `test_ids_money.py`) and `prefix_of` only in
+   `repeatable()` on (three tests in `test_ids_money.py`) and `prefix_of` only in
    `test_small_edges.py` and here, so with tests chosen by changed line their 28 kills would
    likely prove in an ordinary run; I left them out as note 41 says ("its changes").
