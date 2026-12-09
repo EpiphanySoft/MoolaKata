@@ -577,8 +577,11 @@ def test_a_backups_time_comes_from_its_manifest(keyed_config):
     (b / "manifest.json").write_text(json.dumps(manifest))
     renamed = b.with_name("moolakata-latest")
     b.rename(renamed)
-    with pytest.raises(RefuseStart, match="not when its name says"):
+    with pytest.raises(RefuseStart) as refused:
         maintenance.made_of(renamed)
+    assert str(refused.value) == (
+        "moolakata-latest was made 2026-10-01 00:00:00 UTC, not when its name says: it was renamed"
+    )
     # A folder not named as a backup (one a restore set aside) goes by its manifest alone.
     aside = renamed.rename(keyed_config.data_dir / "before-restore-20261001-000000")
     assert maintenance.made_of(aside).isoformat() == "2026-10-01T00:00:00+00:00"
@@ -674,6 +677,127 @@ def test_receipts_under_a_replaced_keyring_of_another_phrase_take_that_phrase(
     assert asked == [f"the replaced keyring's phrase ({master.fingerprint(other)}): "]
     target = master.DataKeys.derive(master.unlock_keys(keyed_config, master_key).data_key)
     assert reencrypt.opens(keyed_config.receipts_dir / "kept.mkr", target.receipts, "kept")
+
+
+def test_a_restore_puts_back_the_backup_it_names_and_sets_aside_a_private_folder(
+    tmp_path, keyed_config, master_key
+):
+    """S15.6.8, S14.2: `db restore` checks and puts back the backup it is given, wherever the
+    host keeps it and whatever it is named (a folder is a backup, only a `.db` file a
+    pre-upgrade copy); what it replaces goes into a 0700 folder named for the restore's time,
+    the restored database and keyring are 0600, and the next unlock is left what it needs."""
+    st = _tiny_store(keyed_config, master_key)
+    try:
+        b = maintenance.backup(keyed_config, st, dt.datetime(2026, 10, 1, tzinfo=dt.UTC))
+    finally:
+        st.db.dispose()
+    kept = tmp_path / "usb" / "kept.db"  # the host's own copy, none left in the backup folder
+    kept.parent.mkdir()
+    shutil.move(b, kept)
+    umask = os.umask(0o022)
+    try:
+        aside = maintenance.restore(
+            keyed_config, kept, master_key, dt.datetime(2026, 10, 2, 8, 15, 30, tzinfo=dt.UTC)
+        )
+    finally:
+        os.umask(umask)
+    assert aside == keyed_config.data_dir / "before-restore-20261002-081530"
+    assert sorted(p.name for p in aside.iterdir()) == ["keyring", "moolakata.db"]
+    modes = {
+        p: os.stat(p).st_mode & 0o777
+        for p in (aside, keyed_config.db_path, keyed_config.keyring_path)
+    }
+    assert modes == {aside: 0o700, keyed_config.db_path: 0o600, keyed_config.keyring_path: 0o600}
+    assert json.loads((keyed_config.data_dir / maintenance.RESTORED_MARK).read_text()) == {
+        "aside": aside.name,
+        "source": "kept.db",
+        "receiptsSetAside": [],
+        "at": "2026-10-02T08:15:30+00:00",
+    }
+    assert not (keyed_config.data_dir / maintenance.RESTORE_JOURNAL).exists()
+
+
+def test_a_restore_stopped_at_the_receipts_is_finished_by_the_next_with_the_phrase_asked(
+    keyed_config, master_key
+):
+    """S15.6.8: a restore that stops after copying in (here at receipts under the replaced
+    keyring's other phrase, with no way to ask it) keeps a journal naming its folder and
+    source; the next restore finishes it into that folder, asking for the phrase."""
+    from moolakata.store import reencrypt
+
+    st = _tiny_store(keyed_config, master_key)
+    try:
+        b = maintenance.backup(keyed_config, st, dt.datetime(2026, 10, 1, tzinfo=dt.UTC))
+    finally:
+        st.db.dispose()
+    other, data = os.urandom(16), master.new_data_key()
+    master.write_keyring(
+        keyed_config.keyring_path, master.wrap(other, data, master.now(), master.now(), ())
+    )
+    _sealed(keyed_config, master.DataKeys.derive(data), "kept")
+    now = dt.datetime(2026, 10, 2, tzinfo=dt.UTC)
+    with pytest.raises(RefuseStart, match="its phrase is needed to re-wrap them"):
+        maintenance.restore(keyed_config, b, master_key, now, confirm=lambda q: True)
+    journal = keyed_config.data_dir / maintenance.RESTORE_JOURNAL
+    aside = keyed_config.data_dir / "before-restore-20261002-000000"
+    assert json.loads(journal.read_text()) == {"aside": aside.name, "source": b.name}
+    assert maintenance.restore(keyed_config, b, master_key, now, ask=lambda q: other) == aside
+    assert not journal.exists()
+    target = master.DataKeys.derive(master.unlock_keys(keyed_config, master_key).data_key)
+    assert reencrypt.opens(keyed_config.receipts_dir / "kept.mkr", target.receipts, "kept")
+
+
+def test_a_restore_refused_says_why_in_full(keyed_config, master_key):
+    """S15.6.8: the words `db restore` prints when it refuses: the server still running, a
+    backup from a newer release, and the current phrase kept when its question is declined."""
+    st = _tiny_store(keyed_config, master_key)
+    try:
+        b = maintenance.backup(keyed_config, st, dt.datetime(2026, 10, 1, tzinfo=dt.UTC))
+    finally:
+        st.db.dispose()
+    held = maintenance.lock_data_dir(keyed_config, "a test holds it")
+    try:
+        with pytest.raises(RefuseStart) as refused:
+            maintenance.restore(keyed_config, b, master_key)
+    finally:
+        held.close()
+    assert str(refused.value) == (
+        f"{keyed_config.data_dir} is in use by a running MoolaKata; stop the server before "
+        "restoring"
+    )
+    manifest = json.loads((b / "manifest.json").read_text())
+    newer = {**manifest, "revision": "9999"}
+    maintenance.write_manifest(b / "manifest.json", newer, st.keys.data_key)
+    with pytest.raises(RefuseStart) as refused:
+        maintenance.restore(keyed_config, b, master_key)
+    assert str(refused.value) == (
+        f"{b.name} is at revision 9999, from a newer MoolaKata than this one; restore it with "
+        "that release or a later one"
+    )
+    maintenance.write_manifest(b / "manifest.json", manifest, st.keys.data_key)
+    other = os.urandom(16)
+    master.write_keyring(
+        keyed_config.keyring_path,
+        master.wrap(other, master.new_data_key(), master.now(), master.now(), ()),
+    )
+    with pytest.raises(RefuseStart) as refused:
+        maintenance.restore(keyed_config, b, master_key, confirm=lambda q: False)
+    assert str(refused.value) == "nothing was restored: the current phrase stays"
+
+
+def test_a_backup_whose_manifest_has_no_code_is_not_its_own(keyed_config, master_key):
+    """S14.6: a manifest with its code taken out is refused like one rewritten."""
+    st = _tiny_store(keyed_config, master_key)
+    try:
+        b = maintenance.backup(keyed_config, st, dt.datetime(2026, 10, 1, tzinfo=dt.UTC))
+    finally:
+        st.db.dispose()
+    manifest = json.loads((b / "manifest.json").read_text())
+    del manifest["mac"]
+    (b / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(RuntimeError) as refused:
+        maintenance.check_backup(b, master_key)
+    assert str(refused.value) == f"the manifest of {b.name} is not the one its backup wrote"
 
 
 def test_the_maintenance_shell_runs_each_statement_and_shows_its_rows(
@@ -866,7 +990,8 @@ def test_each_copy_is_rewritten_left_or_named_by_what_its_keyring_holds(
             "rekeyed",
             marks=pytest.mark.xfail(
                 strict=True,
-                reason="walk: a copy set aside mid-rotation still opens after re-encryption (#841)",
+                reason="walk: a copy set aside mid-rotation still opens after re-encryption "
+                "(#841, #844)",
             ),
         ),
         "keyring",
