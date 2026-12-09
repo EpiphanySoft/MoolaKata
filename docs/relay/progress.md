@@ -709,3 +709,71 @@ Doubts for the coordinator:
    would then be an xfail `bug:`).
 2. `step_for`'s `days <= 400` branch is dead (queued `remove:`): if the step is meant to change
    at 400 days, the code says otherwise, as `max(1, days // 365)` is 1 up to 729 days.
+
+## Batch 14
+
+Files: `web/server/tests/test_figures.py` (five tests), `web/server/tests/test_ids_money.py`
+(#851's xfail, outside the counts). Note 25: figures.py is the same on MojoKata main (45edfe7c)
+as at 849031dd. No stand-ins: the accounts, transactions and closings are made through the
+saves and `figures.combine` / `earliest` are called on the rows as the server reads them; the
+benchmark's instruments come from `repo.instrument` (a coin sharing a ticker, S2.1) with one
+hand-made deletion (`mark_deleted`) and hand-made Price rows, as the 60/40 test makes them.
+
+Counts (33): killed 20, standing 0, queued 13, bug 0, still left 0.
+
+Queued:
+- `moolakata.figures.x_combine__mutmut_11`, `_12`, `_15`, `_16` (`price_ahead` asked for one day
+  or from the last day): equivalent: `price_ahead` only fills the read's price cache; `series`
+  asks `price_points` for its own `(owner, first, last)` and computes what the cache lacks, so
+  only the number of reads differs, never a value.
+- `moolakata.figures.x_combine__mutmut_53` (`getattr(a, "closedOn")` without a default): remove:
+  every `Account` has `closedOn` (S1.2; None while open) and `combine` is given only Accounts, so
+  the default restates the field's own None (`a.closedOn` says the same).
+- `moolakata.figures.x_combine__mutmut_77` (`first < gone`): remove: `first <=` restates
+  `before`: a series begins on `first`, so a non-empty `before` (days before `gone`) already
+  means `gone > first`.
+- `moolakata.figures.x_combine__mutmut_81` (`flows.get(None, ZERO)`): remove: `flows` was just
+  cut to days before `gone`, so it holds nothing on `gone`; `flows[gone] = -before[-1][1]` says
+  the same.
+- `moolakata.figures.x_earliest__mutmut_6` (`transactions[:2]`): equivalent: a ledger's
+  transactions load oldest first (`order_by(Transaction.date, ...)`), so a second is never
+  earlier than the first.
+- `moolakata.figures.x_contributions__mutmut_17` (`sum(...)` from int 0): equivalent: `total`
+  is already a Decimal, and adding int 0 or a Decimal sum gives the same Decimal, places kept.
+- `moolakata.figures.x_benchmark_index__mutmut_18`, `_20` (`.get(inst.id, None)` / no default):
+  remove: `market_points` answers every id it is asked (`{i: [] ...}`), so the default is never
+  read.
+- `moolakata.figures.x_benchmark_index__mutmut_29`, `_32` (a close exactly 7 days before the
+  range dropped, or one 8 days before kept): mark: how far back a benchmark may take its
+  starting close is a value chosen in code; S5.2.1 names the benchmarks, not the week (note 14).
+
+Tests: `test_a_closed_account_counts_to_its_closing_day_and_then_leaves_as_money_out` (S1.2,
+R3.10: closed mid-range with money in on its closing day and a deposit the day after, on the
+range's first day, the day before it, the day before its last, on its last, and emptied
+before closing; each account's whole series and flow),
+`test_a_ranges_points_are_its_step_apart_and_end_on_its_last_day`,
+`test_all_begins_on_the_first_day_any_of_the_accounts_has_a_transaction`,
+`test_contributions_start_at_the_first_value_and_add_each_steps_money_in_and_out`,
+`test_a_benchmark_is_its_listed_funds_closes_never_a_coins_or_a_deleted_ones` (SPY's closes;
+VT with only a coin and a deleted fund of that ticker gives no line).
+
+Outside the counts: `test_every_negative_zero_is_written_without_its_sign` in
+`test_ids_money.py`, `xfail(strict=True, reason="a negative zero with places, -0.00, is written
+with its sign (#851)")` (batch 13's doubt 1); it fails on today's code at `-0.00`.
+
+Each change was first tried on a scratch copy of the module tree (notes 1, 30, 37; the unchanged
+copy passed, a broken one failed): the 20 killed, the 13 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:48274260621` (success): killed 20, survived 13 (the queued).
+Every counted kill shows killed. No change here is reached by every test; nothing pending on
+memory.
+
+Doubts for the coordinator:
+1. A transaction dated after an account's closing day is taken by the save (only a closing day
+   after today is refused, `closed-in-future`), and every figure leaves it out
+   (`combine` cuts flows and values at the day after closing). The owner may want such a
+   transaction refused at its date, or the closing refused while one exists; today it is
+   silently ignored in figures while still in the register.
+2. `combine_11` to `_16`: if the read-count saving of `price_ahead` is meant as a rule (one read
+   per owner over many accounts), a test counting queries would kill them; I took it as
+   performance, not behaviour.
