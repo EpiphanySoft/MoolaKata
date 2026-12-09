@@ -47,6 +47,8 @@ def _org_values(ctx, body: OrgIn) -> dict:
         ctx.ask("test-ask", "Name it Ask?")
     if body.name == "Verify":
         ctx.verify("test-verify", lambda: AFTER.append("verify"))
+    if body.name == "Verify and ask":
+        ctx.verify("test-verify-ask", lambda: ctx.ask("test-ask", "Asked across records?"))
     return {"name": body.name, "notes": body.notes, "causes": json.dumps(body.causes)}
 
 
@@ -283,6 +285,18 @@ def test_questions_are_asked_together_and_confirmed_by_name(admin_client):
     assert r.status_code == 200, r.text
 
 
+def test_a_check_across_records_asks_for_the_record_that_asked_for_it(admin_client):
+    """S13.8.11.5: a question a check that spans records raises is named by the record whose op
+    asked for the check, not by whichever op went in last, and is confirmed by that name."""
+    asker, last = new("Orgzn"), new("Orgzn")
+    ops = [create("Orgzn", asker, name="Verify and ask"), create("Orgzn", last, name="Plain")]
+    r = post(admin_client, ops)
+    assert r.status_code == 409, r.text
+    assert [(x["code"], x["id"]) for x in r.json()["asks"]] == [("test-ask", asker)]
+    r = post(admin_client, ops, confirm=[{"code": "test-ask", "id": asker}])
+    assert r.status_code == 200, r.text
+
+
 def test_ids_made_in_the_browser_are_checked(admin_client):
     """S13.8.11.2: each refusal of a browser-made id at the id, with the words it shows."""
 
@@ -356,12 +370,20 @@ def test_a_repeat_with_the_same_key_gets_the_first_answer(admin_client, server):
     assert count(server, Organisation) == 1
 
 
-def test_a_delete_answers_what_went(admin_client, server):
+def test_a_delete_answers_what_went(admin_client, server, monkeypatch):
+    """S13.8.11.7, S13.8.1.1: a delete answers what went: its id, when it went and the version
+    it went at, and no record."""
+    at = clock.now()
+    monkeypatch.setattr(clock, "_fixed", at)
     org = new("Orgzn")
     assert post(admin_client, [create("Orgzn", org, name="Gone soon")]).is_success
     r = post(admin_client, [{"op": "delete", "entity": "Orgzn", "id": org, "version": 1}])
     assert r.status_code == 200, r.text
-    assert r.json()["saved"][0]["deleted"]["id"] == org
+    (went,) = r.json()["saved"]
+    gone = went.pop("deleted")
+    assert went == {"entity": "Orgzn", "id": org, "version": None, "record": None}
+    assert (gone["id"], gone["version"]) == (org, 2)
+    assert dt.datetime.fromisoformat(gone["deletedAt"]) == at
     assert count(server, Organisation) == 0
 
 
@@ -403,6 +425,26 @@ def test_one_change_per_record_and_known_kinds_only(admin_client):
     assert r.status_code == 422, r.text
     assert refusals(r) == [
         ("entity", "entity-unknown", "Not a kind of record a dialog saves.", "Xyz_x")
+    ]
+
+
+def test_a_refusal_before_the_ops_checks_leaves_the_ops_after_it_checked(admin_client):
+    """S13.8.11.4: every op is checked and every refusal gathered: a kind no dialog saves and a
+    second change to one record are refused each on its own, and the ops after them are still
+    checked."""
+    org, blank = new("Orgzn"), new("Orgzn")
+    ops = [
+        create("Xyz", "Xyz_x", name="?"),
+        create("Orgzn", org, name="A"),
+        create("Orgzn", org, name="B"),
+        create("Orgzn", blank, name=" "),
+    ]
+    r = post(admin_client, ops)
+    assert r.status_code == 422, r.text
+    assert [(e["field"], e["code"], e["id"]) for e in r.json()["errors"]] == [
+        ("entity", "entity-unknown", "Xyz_x"),
+        ("id", "id-repeated", org),
+        ("name", "name-required", blank),
     ]
 
 
@@ -514,10 +556,20 @@ def test_a_change_names_its_record_by_its_id_and_version(admin_client):
 
 
 def test_a_save_holds_at_most_a_thousand_changes(admin_client):
+    """S13.8.11.1: a save holds at most 1000 ops: a thousand are taken, one more is not."""
     ops = [create("Orgzn", new("Orgzn"), name=f"O{i}") for i in range(save.MAX_OPS + 1)]
     r = post(admin_client, ops)
     assert r.status_code == 413 and r.json()["code"] == "too-many-ops"
     assert r.json()["detail"] == "A save holds at most 1000 changes."
+    # Exactly a thousand go in, each refused only for its own kind; changes of a kind no dialog
+    # saves stop at their kind, so the thousand cost no records.
+    ops = [
+        {"op": "update", "entity": "Xyz", "id": f"Xyz_{i}", "version": 1, "fields": {}}
+        for i in range(save.MAX_OPS)
+    ]
+    r = post(admin_client, ops)
+    assert r.status_code == 422, r.text
+    assert [e["code"] for e in r.json()["errors"]] == ["entity-unknown"] * save.MAX_OPS
 
 
 def test_a_filed_years_check_that_fails_otherwise_fails_the_save(admin_client, monkeypatch):
