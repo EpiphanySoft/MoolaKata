@@ -213,13 +213,47 @@ def test_the_openapi_json_is_sorted_and_ends_with_a_line():
     assert contract.openapi_json({"b": 1, "a": "é"}) == '{\n  "a": "é",\n  "b": 1\n}\n'
 
 
-def test_the_document_names_the_api_as_the_committed_contract_does():
+@pytest.fixture(scope="module")
+def document() -> dict:
+    """The document built from the routes, once: building it is most of these tests' time."""
+    return contract.openapi_document()
+
+
+def test_the_document_names_the_api_as_the_committed_contract_does(document):
     # The contract is web/ui/api/openapi.json (R3.9, docs/api.md): the document built from the
     # routes carries the same title and description, and states the release (S13.8.9). The
     # whole files are compared by `web/check static`.
-    info = contract.openapi_document()["info"]
+    info = document["info"]
     assert info == json.loads(contract.OPENAPI_FILE.read_text())["info"]
     assert info["title"] == "MoolaKata" and info["version"] == contract.paths.version()
+
+
+def test_a_refusal_is_the_problem_document_the_committed_contract_describes(document):
+    # S13.8.3 (RFC 9457): every refusal, a request's refused fields included, is the problem
+    # document the contract (web/ui/api/openapi.json, R3.9) describes, its codes those the
+    # server names; FastAPI's own validation shapes are never described.
+    doc = document
+    committed = json.loads(contract.OPENAPI_FILE.read_text())["components"]
+    schemas = doc["components"]["schemas"]
+    # The codes are read from the source as it is, so they're compared as such; the rest of
+    # each schema is the committed one's.
+    codes = contract.problem_codes()
+    assert schemas["Problem"]["properties"]["code"]["enum"] == codes
+    assert schemas["ProblemFieldError"]["properties"]["code"]["anyOf"][0]["enum"] == codes
+    want = committed["schemas"]
+    want["Problem"]["properties"]["code"]["enum"] = codes
+    want["ProblemFieldError"]["properties"]["code"]["anyOf"][0]["enum"] = codes
+    assert schemas["Problem"] == want["Problem"]
+    assert schemas["ProblemFieldError"] == want["ProblemFieldError"]
+    assert doc["components"]["responses"] == committed["responses"]
+    assert {"HTTPValidationError", "ValidationError"}.isdisjoint(schemas)
+
+
+def test_the_problems_fill_a_document_with_no_schemas_or_paths_yet():
+    doc: dict = {}
+    contract._problems(doc)
+    assert set(doc["components"]["schemas"]) == {"Problem", "ProblemFieldError"}
+    assert set(doc["components"]["responses"]) == {"Problem"}
 
 
 def test_the_problem_codes_are_every_code_its_calls_and_error_classes_name(tmp_path, monkeypatch):
