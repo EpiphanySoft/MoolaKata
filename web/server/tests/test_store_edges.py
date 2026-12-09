@@ -394,27 +394,175 @@ def test_a_reencryption_already_scheduled_runs_as_scheduled(store, keyed_config,
 
 
 def test_a_host_event_goes_to_the_queue_the_server_hasnt_taken(keyed_config, monkeypatch):
-    """S15.7.4: a line is written to the file at the queue's name; one removed or taken while
-    it waited for the lock is opened again. Root's queue is given to the server's account."""
+    """S15.7.4: a line is written to the file at the queue's name; a queue the server took
+    while the line waited for the lock is left as taken, and the line starts a new one. Root's
+    queue is given to the server's account, user and group."""
     real_stat, gone = os.stat, []
     queue = keyed_config.data_dir / maintenance.HOST_EVENTS
+    taking = queue.with_name(queue.name + ".taking")
 
     def stat(path, *a, **k):
-        if path == queue and not gone:
+        if path == queue and not gone:  # the server takes the queue as the lock is granted
             gone.append(path)
-            raise FileNotFoundError(path)
+            os.replace(queue, taking)
         return real_stat(path, *a, **k)
 
     given = []
     monkeypatch.setattr(os, "stat", stat)
     monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(os, "chown", lambda path, uid, gid: given.append((path, uid)))
+    monkeypatch.setattr(os, "chown", lambda path, uid, gid: given.append((path, uid, gid)))
     maintenance.queue_host_event(keyed_config, "db.shell", {})
     monkeypatch.undo()
-    assert gone == [queue] and given == [(queue, 10001)]
+    assert gone == [queue] and given == [(queue, 10001, 10001)]
+    assert taking.read_text() == ""
+    assert [json.loads(line)["kind"] for line in queue.read_text().splitlines()] == ["db.shell"]
+    assert maintenance.take_host_events(keyed_config) == []  # the taken queue goes first
+    maintenance.host_events_taken(keyed_config)
+    # A line that can't be read is passed over; the lines after it are still taken.
     with open(queue, "a") as f:
         f.write("not json\n")
-    assert [e["kind"] for e in maintenance.take_host_events(keyed_config)] == ["db.shell"]
+    maintenance.queue_host_event(keyed_config, "db.backup", {})
+    kinds = [e["kind"] for e in maintenance.take_host_events(keyed_config)]
+    assert kinds == ["db.shell", "db.backup"]
+
+
+def test_a_host_event_on_a_host_with_no_data_directory_makes_it_private(tmp_path, keyed_config):
+    """S14.2: a host command that ends before anything else made the data directory (an
+    unlock refused for want of a keyring) still queues its event, in a directory made 0700
+    whatever the umask, with any folder above it that's missing."""
+    config = dataclasses.replace(keyed_config, data_dir=tmp_path / "srv" / "moolakata" / "data")
+    umask = os.umask(0o022)
+    try:
+        maintenance.queue_host_event(config, "key.unlock-refused", {})
+    finally:
+        os.umask(umask)
+    assert os.stat(config.data_dir).st_mode & 0o777 == 0o700
+    assert [e["kind"] for e in maintenance.take_host_events(config)] == ["key.unlock-refused"]
+
+
+def _tiny_store(config, master_key) -> maintenance.Store:
+    """A store on a small database under the data key, at the newest revision: backing it up
+    takes no time, where a whole store's takes seconds."""
+    from moolakata.store import migrate
+    from moolakata.store.db import Database, connect, make_engine
+
+    unlocked = master.unlock_keys(config, master_key)
+    key = unlocked.keys.sqlcipher_key
+    _tiny(config.db_path, key)
+    conn = connect(config.db_path, key)
+    conn.execute(f'CREATE TABLE "{migrate.VERSION_TABLE}" (version_num TEXT PRIMARY KEY)')
+    conn.execute(f'INSERT INTO "{migrate.VERSION_TABLE}" VALUES (?)', (migrate.head(),))
+    conn.close()
+    return maintenance.Store(Database(make_engine(config.db_path, key)), unlocked)
+
+
+def test_a_backup_is_a_private_folder_of_the_database_and_keyring_its_manifest_names(
+    tmp_path, keyed_config, master_key
+):
+    """S14.6, S14.2: the first backup makes the backup directory, 0700 whatever the umask,
+    with any folder above it that's missing; a backup is a 0700 folder of the database and a
+    0600 keyring, with a manifest naming its format, when it was made, the server, the master
+    key, the revision and each file's size and hash, signed under the data key."""
+    from moolakata.store import migrate
+
+    config = dataclasses.replace(keyed_config, backup_dir=tmp_path / "host" / "backups" / "mk")
+    st = _tiny_store(config, master_key)
+    umask = os.umask(0o022)
+    try:
+        path = maintenance.backup(config, st, dt.datetime(2026, 10, 1, 12, 30, 5, tzinfo=dt.UTC))
+    finally:
+        os.umask(umask)
+        st.db.dispose()
+    assert path == config.backup_dir / "moolakata-20261001-123005"
+    assert maintenance.backups(config) == [path]
+    modes = {p: os.stat(p).st_mode & 0o777 for p in (config.backup_dir, path, path / "keyring")}
+    assert modes == {config.backup_dir: 0o700, path: 0o700, path / "keyring": 0o600}
+    files = {
+        name: {
+            "bytes": (path / name).stat().st_size,
+            "sha256": hashlib.sha256((path / name).read_bytes()).hexdigest(),
+        }
+        for name in ("keyring", "moolakata.db")
+    }
+    manifest = json.loads((path / "manifest.json").read_text())
+    assert manifest == {
+        "format": "moolakata-backup-1",
+        "made": "2026-10-01T12:30:05+00:00",
+        "server": "test",
+        "masterKey": master.fingerprint(master_key),
+        "revision": migrate.head(),
+        "files": files,
+        "mac": maintenance.manifest_mac(manifest, st.keys.data_key),
+    }
+    maintenance.check_backup(path, master_key)
+
+
+def test_a_backup_cut_off_part_way_is_never_listed_and_the_next_one_clears_it(
+    keyed_config, master_key, monkeypatch
+):
+    """S14.6: a backup stopped part-way (here by a full disk as its keyring is copied) is no
+    backup: it is never listed, and the next backup removes what it left."""
+    import errno
+
+    def full(*a, **k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    st = _tiny_store(keyed_config, master_key)
+    made = dt.datetime(2026, 10, 1, tzinfo=dt.UTC)
+    try:
+        monkeypatch.setattr(shutil, "copy2", full)
+        with pytest.raises(OSError, match="No space left on device"):
+            maintenance.backup(keyed_config, st, made)
+        monkeypatch.undo()
+        assert len(list(keyed_config.backup_dir.iterdir())) == 1  # what it left
+        assert maintenance.backups(keyed_config) == []
+        path = maintenance.backup(keyed_config, st, made)
+    finally:
+        st.db.dispose()
+    assert list(keyed_config.backup_dir.iterdir()) == [path]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root removes any folder")
+def test_a_cut_off_backup_that_cant_be_removed_stops_nothing(keyed_config):
+    """S14.6: what a cut-off backup left, when the server's account can't remove it (a
+    `db backup` run as root left it), doesn't stop the server's start or the next backup,
+    which clear such leftovers first; it is still never listed."""
+    part = keyed_config.backup_dir / "moolakata-20261001-000000.part"
+    part.mkdir(parents=True)
+    (part / "moolakata.db").write_bytes(b"part of a database")
+    part.chmod(0o500)
+    try:
+        maintenance.clear_parts(keyed_config)
+        assert maintenance.backups(keyed_config) == []
+    finally:
+        part.chmod(0o700)
+    assert (part / "moolakata.db").exists()  # it really couldn't be removed
+
+
+def test_only_a_finished_backups_folder_is_a_backup(keyed_config):
+    """S14.6: the backups are the folders named as one: not a cut-off backup's `.part`
+    folder, a folder of another name, or a file of a backup's name."""
+    done = _folder_copy(keyed_config, "moolakata-20261001-000000")
+    (keyed_config.backup_dir / "moolakata-20261002-000000.part").mkdir()
+    (keyed_config.backup_dir / "photos").mkdir()
+    (keyed_config.backup_dir / "moolakata-20261003-000000").write_text("")
+    assert maintenance.backups(keyed_config) == [done]
+
+
+def test_a_manifests_code_is_the_same_in_every_release():
+    """S14.6, S15.6.8: a backup an earlier release made is checked and restored by a later
+    one, so its manifest's code is fixed: HMAC-SHA256 under HKDF-SHA256 of the data key,
+    labelled `moolakata backup manifest`, over the manifest less its code as JSON with its
+    keys sorted, whatever order the manifest holds them in."""
+    manifest = {
+        "mac": "an earlier code, left out",
+        "server": "home",
+        "format": "moolakata-backup-1",
+        "files": {"moolakata.db": {"sha256": "ab", "bytes": 2}, "keyring": {"sha256": "cd"}},
+    }
+    assert maintenance.manifest_mac(manifest, bytes(range(32))) == (
+        "eb8d331589ef2a2b29e4b868f07e1cd2cf8f7da65ef2ca66b69cf340c8b1bec9"
+    )
 
 
 def test_a_backups_time_comes_from_its_manifest(keyed_config):
@@ -708,6 +856,58 @@ def test_each_copy_is_rewritten_left_or_named_by_what_its_keyring_holds(
         made["0002"]: f"left: needs the phrase of {master.fingerprint(other)}",
         unread.name: "left: its keyring cannot be read",
     }
+
+
+@pytest.mark.parametrize(
+    "stopped_after",
+    [
+        "next",
+        pytest.param(
+            "rekeyed",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="walk: a copy set aside mid-rotation still opens after re-encryption (#841)",
+            ),
+        ),
+        "keyring",
+    ],
+)
+def test_a_copy_set_aside_mid_reencryption_still_opens_after_the_next_one(
+    store, keyed_config, master_key, stopped_after
+):
+    """S15.7.2, S15.6.8: a restore while a re-encryption was pending sets the replaced files
+    aside with the run's own (`keyring.next`, `keyring.old`, its journal), at whichever step it
+    stopped: its new data key made, the database re-keyed under it, or the keyring put in
+    place. A later re-encryption leaves that copy opening with this phrase under the data key
+    its keyring holds."""
+    from moolakata.store import reencrypt as journaled
+
+    old_ring = master.read_keyring(keyed_config.keyring_path)
+    new = master.new_data_key()
+    new_ring = master.wrap(
+        master_key, new, old_ring.master_created, master.now(), old_ring.previous
+    )
+    steps = {"backup": None, "next": new_ring.data_key_id}
+    if stopped_after != "next":
+        steps.update(rekeyed=True, secrets=[], receipts=[])
+    if stopped_after == "keyring":
+        steps["keyring"] = True
+    aside = keyed_config.data_dir / "before-restore-20261001-000000"
+    aside.mkdir(mode=0o700)
+    under = store.keys.data_key if stopped_after == "next" else new
+    _tiny(aside / "moolakata.db", master.DataKeys.derive(under).sqlcipher_key)
+    if stopped_after == "keyring":
+        master.write_keyring(aside / "keyring", new_ring)
+        master.write_keyring(aside / journaled.OLD, old_ring)
+    else:
+        master.write_keyring(aside / "keyring", old_ring)
+        master.write_keyring(aside / "keyring.next", new_ring)
+    (aside / journaled.JOURNAL).write_text(json.dumps({"why": "settings", "steps": steps}))
+    store.db.dispose()
+    _journal(keyed_config, {"backup": None})
+    journaled.at_once(keyed_config, master_key, {}, "host")
+    held = master.unwrap(master_key, master.read_keyring(aside / "keyring"))
+    copy.verify(aside / "moolakata.db", master.DataKeys.derive(held).sqlcipher_key)
 
 
 def test_a_run_stopped_among_the_copies_redoes_none_already_done(
