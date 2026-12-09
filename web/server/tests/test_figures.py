@@ -529,3 +529,118 @@ def test_a_benchmark_is_its_listed_funds_closes_never_a_coins_or_a_deleted_ones(
             (days[1], D(11)),
         ]
         assert figures.benchmark_index(s, "VT", days[0], days[-1]) == []
+
+
+def test_the_benchmarks_are_made_once_as_their_funds(server):
+    """S5.2.1, S4: VT, SPY and BND are made at start as the funds they are, named for them (a
+    holding of one shows that name), and a second start makes none again."""
+    from sqlalchemy import false, select
+
+    from moolakata.store.entities.accounts import Instrument
+
+    with server.db.tx(unscoped="test") as s:
+        figures.ensure_benchmarks(s)
+        figures.ensure_benchmarks(s)
+        made = [
+            (i.symbol, i.name, i.instrumentClass)
+            for i in s.scalars(select(Instrument).where(Instrument.deleted == false()))
+        ]
+    assert sorted(made) == [
+        ("BND", "Vanguard Total Bond Market ETF", "etf"),
+        ("SPY", "SPDR S&P 500 ETF Trust", "etf"),
+        ("VT", "Vanguard Total World Stock ETF", "etf"),
+    ]
+
+
+def _weekly_to(today, value):
+    """The points the Returns table reads (S5.2.3): every 7 days over five years, the first on
+    5Y's first day and the last on today, worth `value(i)` at the i-th."""
+    days = [today - dt.timedelta(days=1827 - 7 * i) for i in range(262)]
+    assert days[0] == figures.first_day("5Y", today, None)
+    return [(x, value(i)) for i, x in enumerate(days)]
+
+
+def test_a_periods_return_is_time_weighted_from_its_first_point_and_a_year_for_3y_and_5y():
+    """S5.2.2, S5.2.3: each period's return runs from its first point on or after its first
+    day (5Y's is that very day) to today; 3Y and 5Y are a year's rate over the days between
+    those points. Worth $1,000 five years ago and $4 more each week since, to $2,044."""
+    today = d(2026, 10, 13)
+    got = figures.period_returns(_weekly_to(today, lambda i: D(1000 + 4 * i)), {}, today)
+    exact = D("1E-20")
+    assert {k: got[k].quantize(exact) for k in ("1M", "3M", "YTD", "1Y")} == {
+        "1M": (D(2044) / D(2028) - 1).quantize(exact),  # from Sep 15, 2026
+        "3M": (D(2044) / D(1992) - 1).quantize(exact),  # from Jul 14, 2026
+        "YTD": (D(2044) / D(1884) - 1).quantize(exact),  # from Jan 6, 2026
+        "1Y": (D(2044) / D(1836) - 1).quantize(exact),  # from Oct 14, 2025
+    }
+    a_year = D("1E-10")
+    # (2044 / 1420) ^ (365.25 / 1092) - 1, from Oct 17, 2023; (2044 / 1000) ^ (365.25 / 1827)
+    # - 1, from Oct 12, 2021.
+    assert got["3Y"].quantize(a_year) == D("0.1295668287")
+    assert got["5Y"].quantize(a_year) == D("0.1536410131")
+
+
+def test_a_history_begun_on_a_periods_second_point_is_a_dash_and_none_has_no_returns():
+    """S5.2.2: a history whose first value comes even one point into a period has no return
+    over it. With no points, or one worth nothing, every period is a dash."""
+    today = d(2026, 10, 13)
+    # 1M's first point is the 257th (Sep 15); the money comes on the next.
+    late = _weekly_to(today, lambda i: D(0) if i <= 257 else D(1000 + i))
+    dashes = dict.fromkeys(("1M", "3M", "YTD", "1Y", "3Y", "5Y"))
+    assert figures.period_returns(late, {}, today) == dashes
+    assert figures.period_returns([], {}, today) == dashes
+    assert figures.period_returns([(today, D(0))], {}, today) == dashes
+
+
+def test_a_read_over_an_owners_accounts_asks_their_prices_once(server):
+    """S5.2 (`valuation.price_ahead`): a portfolio's series reads its owner's prices once for
+    all their accounts, never once an account; another owner's accounts in it are a read of
+    their own."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    from moolakata import ids
+    from moolakata.store.entities.accounts import Lot, Transaction
+    from moolakata.store.entities.prices import TypedPrice
+    from moolakata.store.repos import ledger as repo
+
+    def brokerages(who, n):
+        c = sign_in(server, who)
+        return [make(c, "Acct", name=f"Brokerage {k}", type="brokerage", openingBalance="500.00",
+                     openingDate="2026-06-30").json()["id"]
+                for k in range(n)]  # fmt: skip
+
+    make_user(server, "jane")
+    make_user(server, "bob")
+    janes, bobs = brokerages("jane", 3), brokerages("bob", 1)
+    with server.db.tx(unscoped="test: trades") as s:
+        for a, symbol in zip([*janes, *bobs], ("VTI", "AAPL", "KO", "MSFT"), strict=True):
+            inst = repo.instrument(s, symbol, None, "equity")
+            buy = Transaction(id=ids.new_id("Txn"), accountId=a, date=d(2026, 7, 1), kind="buy",
+                              amount=D(-500), instrumentId=inst.id, quantity=D(5),
+                              price=D(100))  # fmt: skip
+            s.add(buy)
+            s.flush()
+            s.add(Lot(id=ids.new_id("Lot"), accountId=a, instrumentId=inst.id,
+                      transactionId=buy.id, acquiredOn=buy.date, quantity=D(5),
+                      costBasis=D(500)))  # fmt: skip
+    typed = TypedPrice.__table__.name
+
+    def price_reads(accounts):
+        n = [0]
+
+        def count(_conn, _cursor, statement, *_):
+            n[0] += f'FROM "{typed}"' in statement
+
+        event.listen(Engine, "before_cursor_execute", count)
+        try:
+            got = _combined(server, accounts, d(2026, 8, 1), d(2026, 8, 10))
+        finally:
+            event.remove(Engine, "before_cursor_execute", count)
+        # Each holds its $500 as 5 shares, priced at the trade's $100.
+        assert got.values[-1][1] == D(500) * len(accounts)
+        return n[0]
+
+    assert price_reads(janes[:1]) == 1
+    assert price_reads(janes) == 1
+    assert price_reads([*janes, *bobs]) == 2
