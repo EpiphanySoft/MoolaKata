@@ -1005,7 +1005,3 @@ Doubts for the coordinator:
    `repeatable()` on (two tests in `test_ids_money.py`) and `prefix_of` only in
    `test_small_edges.py` and here, so with tests chosen by changed line their 28 kills would
    likely prove in an ordinary run; I left them out as note 41 says ("its changes").
-2. `_counted` reads the clock as `int(timestamp() * 1000)`, which truncates: a fixed clock at
-   .123 s may give millisecond 122 through float rounding, so `time_of` of a repeatable id can
-   read a millisecond early. The mockup's build only (its clock is fixed to the second, so it
-   doesn't show); the test uses .125 s, exact in binary.
