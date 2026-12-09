@@ -1169,6 +1169,100 @@ def test_a_stage_without_counts_shows_none():
     assert progress.as_dict() == {"stage": "done", "done": 0, "total": 0}
 
 
+def _receipt(folder, keys: master.DataKeys, name: str) -> None:
+    files.write(folder / f"{name}.mkr", [b"a receipt"], keys.receipts.public_key(), name)
+
+
+def test_each_receipt_is_left_rewritten_or_set_aside_privately(tmp_path):
+    """S15.7.2, S14.2: a receipt already under the new key is left, one under the old key is
+    rewritten under the new, and one under neither goes to a private `receipts-set-aside/`;
+    the run goes on past each."""
+    from moolakata.store import reencrypt as journaled
+
+    old, new = (master.DataKeys.derive(master.new_data_key()) for _ in range(2))
+    folder = tmp_path / "receipts"
+    folder.mkdir()
+    _receipt(folder, new, "a")
+    _receipt(folder, old, "b")
+    _receipt(folder, old, "c")
+    _receipt(folder, master.DataKeys.derive(master.new_data_key()), "d")
+    (folder / "e.mkr").write_bytes(b"not sealed at all")
+    umask = os.umask(0o022)
+    try:
+        aside = journaled.rewrap_files(folder, old.receipts, new.receipts)
+    finally:
+        os.umask(umask)
+    assert aside == ["d.mkr", "e.mkr"]
+    assert sorted(p.name for p in folder.iterdir()) == ["a.mkr", "b.mkr", "c.mkr"]
+    for name in "abc":
+        assert journaled.opens(folder / f"{name}.mkr", new.receipts, name)
+    target = tmp_path / journaled.SET_ASIDE
+    assert sorted(p.name for p in target.iterdir()) == ["d.mkr", "e.mkr"]
+    assert target.stat().st_mode & 0o777 == 0o700
+
+
+def test_the_receipts_stage_counts_from_none_done_to_all_of_them(tmp_path):
+    """S15.7.2: the locked screen shows "Receipt files" with how many of how many are done:
+    none as the stage begins, a count that moves while it runs, and all of them at its end.
+    How often the count moves is the run's own choice; only that it does is asserted."""
+    from moolakata.store import reencrypt as journaled
+
+    class Seen(journaled.Progress):
+        def set(self, *a, **k):
+            super().set(*a, **k)
+            seen.append(self.as_dict())
+
+    keys = master.DataKeys.derive(master.new_data_key())
+    folder = tmp_path / "receipts"
+    folder.mkdir()
+    for n in range(100):
+        _receipt(folder, keys, f"r{n:03}")
+    seen: list[dict] = []
+    journaled.rewrap_files(folder, keys.receipts, keys.receipts, Seen())
+    assert seen[0] == {"stage": "receipts", "done": 0, "total": 100}
+    assert seen[-1] == {"stage": "receipts", "done": 100, "total": 100}
+    assert all(p["stage"] == "receipts" and p["total"] == 100 for p in seen)
+    counts = [p["done"] for p in seen]
+    assert counts == sorted(counts)
+    assert any(0 < c < 100 for c in counts)
+
+
+def test_each_secret_is_left_rewrapped_or_named_and_the_run_goes_on_past_each(store):
+    """S15.7.2: a secret already under the new key is left, one under the old key gets a fresh
+    data key and nonce under the new, and one that opens under neither is named and left as
+    it is. They come in an order that has one of each kind before one under the old key either
+    way the rows are read."""
+    from moolakata.store import reencrypt as journaled
+    from moolakata.store.entities.core import Secret
+    from moolakata.store.repos import secrets as secret_repo
+
+    old = store.keys.keys.secrets
+    new = master.DataKeys.derive(master.new_data_key()).secrets
+    made = (("o1", old), ("n", new), ("o2", old), ("x", old), ("o3", old))
+    with store.db.tx(unscoped="test") as s:
+        for name, key in made:
+            secret_repo.put(s, key, "Smtp", "Smtp_x", name, f"value {name}", None)
+        broken = s.query(Secret).filter_by(field="x").one()
+        broken.nonce = bytes(len(broken.nonce))  # a secret that opens under no key
+    before = {name: _secret_row(store, name) for name, _ in made}
+    assert journaled._rewrap_secrets(store.db, old, new) == ["Smtp/Smtp_x/x"]
+    with store.db.read(unscoped="test") as s:
+        for name in ("o1", "n", "o2", "o3"):
+            assert secret_repo.use(s, new, "Smtp", "Smtp_x", name) == f"value {name}"
+    after = {name: _secret_row(store, name) for name, _ in made}
+    assert after["n"] == before["n"] and after["x"] == before["x"]
+    for name in ("o1", "o2", "o3"):
+        assert after[name][1] != before[name][1] and after[name][2] != before[name][2]
+
+
+def _secret_row(store, field: str) -> tuple:
+    from moolakata.store.entities.core import Secret
+
+    with store.db.read(unscoped="test") as s:
+        row = s.query(Secret).filter_by(field=field).one()
+        return row.ciphertext, row.nonce, row.wrappedKey
+
+
 # ---------- the records (S10.3, S14.1.2) ----------
 
 
