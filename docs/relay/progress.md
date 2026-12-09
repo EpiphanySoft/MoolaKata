@@ -700,6 +700,9 @@ Proof pending: memory (core.n-3, killed on a scratch copy, not yet in CI):
 (and `x_text__mutmut_7`, queued, not run there). Every response reaches `dumps`, so the job
 likely ran out of time rather than memory; a per_job=1 run fits them.
 
+Proof (per_job=1): EpiphanySoft/MoolaKata:48328602601, killed (`text_9`, `_10`, `_12`,
+`dumps_16`).
+
 Doubts for the coordinator:
 1. `exactjson.text` drops the sign of a zero written `-0`, `-0.0` or `-0E+2`, but writes
    `Decimal("-0.00")` as `-0.00` (`"-0.00"` is not in its list). Money goes through
@@ -952,6 +955,8 @@ Proof pending: memory (killed (local), to prove one per job):
 - `moolakata.ids.x_decode__mutmut_4`
 - `moolakata.ids.x_repeatable__mutmut_4`
 
+Proof (per_job=1): EpiphanySoft/MoolaKata:48328602601, killed (all six above).
+
 Doubts for the coordinator:
 1. `uuid7_20` is queued `mark:`; if the owner reads the counter's chance seed as a rule (ids
    made by two servers in one millisecond less alike), a test with a seed byte of 0xFF (counter
@@ -1048,3 +1053,39 @@ Doubts for the coordinator:
 2. The 10 are counted killed as the published contract's wording (docs/api.md names
    `openapi.json` as the contract). If the owner reads its title and description as text nobody
    reads, they're `equivalent:` ("unread text") instead.
+
+Rulings (coordinator, Dec 9): doubt 1, the 1.5 s test stays (it costs what its peers cost, as
+the owner ruled for the store command tests); doubt 2, the document's title and description are
+the published contract's: pinned, killed.
+
+## Batch 72
+
+Files: `web/server/tests/test_contract.py` (two tests and a `kinds` fixture). From the re-run
+of the stale modules at 849031dd (not the round's records). Note 25: contract.py is the same on
+MojoKata main (8cce9cdc) as at 849031dd. No stand-ins: the kinds are those the app registers
+when `create_app` imports its routes (on the `config` fixture), and `creates_json` reads the
+real tables' declarations.
+
+Counts (37): killed 37, standing 0, queued 0, bug 0, still left 0.
+
+Also (notes 3): `x__saved__mutmut_3`, `_5`, `_7`, `_9` (the `{}` defaults of
+`setdefault("components", ...)` and `setdefault("schemas", ...)` dropped or None) are killed by
+the direct test on a document with no components, which `_saved` fills all the same; and
+remove: in `openapi_document`, `_problems` runs first and always makes `components.schemas`, so
+there the defaults restate what is already there (`doc["components"]["schemas"]` says the same).
+
+Tests: `test_each_kind_the_save_takes_is_a_schema_marked_with_its_prefix_and_who_may_make_one`
+(S13.8.11, S17.3.9.2: every kind's fields schema under `components.schemas`, marked `x-entity`
+with its prefix and `x-creates` with its rule, no `$defs` left inside it, and what it refers to,
+such as `TransferLot`, a schema beside it at `#/components/schemas/<name>`),
+`test_who_may_make_a_record_is_its_rule_as_the_browser_reads_it` (schema.md §7.9: `Acct`
+anyone, `Setng` admin, `Txn` via its account, `RcLnk` all of a receipt's and its item's by
+kind, in the keys `draft.canAdd` reads).
+
+Each change was tried on a scratch copy of the module tree (notes 1, 30, 37; the unchanged copy
+passed, a broken one failed, and the copy's path showed in the failures): the 37 killed.
+
+Proof: `EpiphanySoft/MoolaKata:48360539078` (success): killed 37. Every counted kill shows
+killed. Nothing here is reached by every test; nothing pending on memory.
+
+Doubts for the coordinator: none.
