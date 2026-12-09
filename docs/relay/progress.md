@@ -280,3 +280,29 @@ Notes 36: no decision in #838–#842 or #755 changes what the touched tests stat
 Doubts for the coordinator:
 - `revise` 1 and 7 had a side effect beyond the tests: in my first scratch trial, `test_a_revision_is_generated_with_the_next_number` (no chdir then) left a database named `None` in `web/server/` (removed). That's the same file `copies.reencrypt_with` 25 once opened in batch 13. Under mutmut those two changes leave such a file in the run's working folder for later tests. Both revision tests now run from folders of their own.
 - Settings' `_copies_choices` and `schedule` each refuse a choice outside the three. The API's check is the one a user meets, so `schedule`'s ValueError is a second guard whose message nobody reads. Its message is queued; the guard itself had no survivor.
+
+## Batch 21
+
+Files: `web/server/tests/test_store_edges.py`. In *the re-encryption's journal*: three tests added, with a `_receipt` and a `_secret_row` helper.
+
+Counts (36): killed 28, standing 0, queued 8, bug 0, still left 0.
+
+Tests (each under 0.3 s; the secrets test's 1 s is the `store` fixture's setup):
+- `test_each_receipt_is_left_rewritten_or_set_aside_privately`: S15.7.2, S14.2. `rewrap_files` called directly (notes 2) on five receipts in name order: one already under the new key, two under the old, one under a third key, one not sealed. With umask 022: the set-aside list is the last two, the first three open under the new key, `receipts-set-aside/` holds the two and is 0700 (`rewrap_files` 30, 54: a `break` after the one left or the first rewritten leaves the next unrewritten; 61, 63, 65: the second set-aside file meets the folder; 62, 64: its mode).
+- `test_the_receipts_stage_counts_from_none_done_to_all_of_them`: S15.7.2 (the locked screen's "Receipt files", done of total). A `Progress` subclass of the test's own records each state. With 100 receipts: the first is receipts 0 of 100, the last 100 of 100, every one is receipts of 100, the counts never go back, and one lies between 0 and 100. How often the count moves isn't pinned (notes 14), only that it moves (`rewrap_files` 11, 13–22, 81–88).
+- `test_each_secret_is_left_rewrapped_or_named_and_the_run_goes_on_past_each`: S15.7.2. `_rewrap_secrets` called directly on five real secrets made in the order old, new, old, neither, old, so a `break` skips one whichever way the rows are read (forward or reversed). The one under neither is named, the four others open under the new key, the new and the broken one are unchanged, and each old one has a new nonce and wrapped key (`_rewrap_secrets` 23, 38).
+
+Queued:
+- `moolakata.store.reencrypt.x_rewrap_files__mutmut_12`: mark: the count moves every 25 receipts, not 26: an update interval no requirement names (notes 14).
+- `moolakata.store.reencrypt.x_rewrap_files__mutmut_31`, `_32`, `_33`, `_55`, `_56`, `_57`: equivalent: unread text (notes 4). `why` goes only into the log line "receipt file … set aside"; the report lists names alone.
+- `moolakata.store.reencrypt.x__rewrap_secrets__mutmut_2`: equivalent: unread text (notes 4). `unscoped=None` leaves the session with no stated reason. `Secret` is an exception table no access view guards, so it is read the same.
+
+Every change was tried first on a scratch copy of the module (notes 1, 30; the unchanged copy passed, a broken one failed): the 28 killed, the 8 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:48287518524` (all 36 names), killed 28, survived 8 (the queued ones). Every change counted killed shows killed. No memory stops, so nothing carries over to batch 22's names.
+
+Notes 36: no decision in #838–#842 or #755 changes what the touched tests state.
+
+Doubts for the coordinator:
+- `rewrap_files` 11 (`i / 25 == 0`: the count set only at the first receipt) is killed by asserting the count moves at least once during 100 receipts. That pins no interval below 100, but it does say the stage shows progress while it runs, not only at its ends. If you'd rather count that as tuning too, queue 11 `mark:` with 12 and drop the `any(0 < c < 100 …)` assert.
+- 13 and 14 (the first count set at the second receipt) are killed by "the stage starts at 0 of N", i.e. the screen says "Receipt files" before the first one is read, not one receipt late. Same question if you see that as tuning.
