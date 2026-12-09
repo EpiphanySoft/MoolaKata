@@ -560,3 +560,18 @@ Proof pending: memory (the lane's whole list, 19, each killed in a scratch-copy 
 
 Doubts for the coordinator:
 1. `ordered` (`x_ordered__mutmut_15`) is queued `remove:` rather than killed by a test of its docstring's rule (each view after what it reads): SQLite, the judge, ignores the order (notes 18). `views.ordered` (the Effective views, lane 26's module) has the same shape and may want the same look.
+
+## Batch 34
+
+`moolakata/store/cli.py` `register` (29) and `_shell` (11), from the re-run at 242f5840 (pguerrant 47450032123); the module's code is the same on the branch (`git diff 242f5840 HEAD` empty for `src/`).
+
+Files: `web/server/tests/test_store_cli_help.py` (new: `db --help`, `db verify-backup --help` and `db restore --help` through `main.parser()`, whitespace-normalized with `NO_COLOR`, as `test_keys_help_says_what_each_command_and_switch_does` does for `keys`); `web/server/tests/test_store_cli_shell.py` (new: `_shell` on a real config file given as `--config`, run as the container's first process: y, " Y ", yes, YES go on with the asked question's text pinned, the shell opened on that config with the phrase, `db.shell` queued; "", n, no, yy stop with 1, nothing opened or queued). Stubs: `maintenance.shell` (the interactive SQL prompt), `read_phrase` (the terminal), `os.getpid` and `input`; `configured` is real (not stubbed, unlike `test_store_cli.py`'s fixture), so `configured(None)` and `shell(None, …)` are told apart.
+
+Counts (40): killed 40, standing 0, queued 0, bug 0, still left 0.
+
+Killed (40): `register` 3, 5, 8, 9, 15, 17, 20–22, 25, 27, 30, 31, 34, 36, 39, 40, 43, 46, 50, 51, 55, 57, 60, 61, 63, 65, 68, 69 (every command's and path's help text, as the operator reads it); `_shell` 2 (the config `--config` names), 6–12 (the question asked before going on, its `[y/N]` default included), 15, 16 (`y` goes on), 28 (the shell opened on that config).
+
+Proof: `EpiphanySoft/MoolaKata:48238750178`: killed 40. A scratch-copy trial (unchanged copy passes, a broken copy fails) also showed all 40 killed.
+
+Doubts for the coordinator:
+1. The help strings are pinned as what the host's operator reads (S15.4.7 names the commands), following `keys`' merged help test and lane 1x's `main` help test; if help text is ruled unread, `test_store_cli_help.py` goes and its 28 become `equivalent:` ("unread text").
