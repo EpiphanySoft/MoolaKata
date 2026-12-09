@@ -993,6 +993,9 @@ passed, a broken one failed) against `test_ids_money.py`: the 29 killed, the 4 q
 Proof: none. Every change is ids.py's, which note 41 leaves out of proof names; the 29 kills are
 "killed (local)" and the 4 queued survive in the round's records.
 
+Proof: EpiphanySoft/MoolaKata:48329514878 (coordinator), killed 28; x_new_id__mutmut_7 still
+pending (per_job=1).
+
 Proof pending: memory (killed (local), to prove one per job):
 - `moolakata.ids.x__counted__mutmut_3`, `_4`, `_8`, `_9`, `_12`, `_13`, `_15`, `_19`, `_20`,
   `_21`, `_22`, `_23`, `_25`, `_26`, `_27`, `_28`, `_29`, `_30`, `_31`, `_32`, `_33`, `_35`,
@@ -1005,3 +1008,43 @@ Doubts for the coordinator:
    `repeatable()` on (three tests in `test_ids_money.py`) and `prefix_of` only in
    `test_small_edges.py` and here, so with tests chosen by changed line their 28 kills would
    likely prove in an ordinary run; I left them out as note 41 says ("its changes").
+
+## Batch 71
+
+Files: `web/server/tests/test_contract.py` (one test). From the re-run of the stale modules at
+849031dd (not the round's records). Note 25: contract.py is the same on MojoKata main (8cce9cdc)
+as at 849031dd. No stand-ins: the document is built from the real routes by
+`contract.openapi_document` and compared with the committed `web/ui/api/openapi.json`.
+
+Counts (22): killed 10, standing 0, queued 12, bug 0, still left 0.
+
+Queued:
+- `moolakata.contract.x_openapi_document__mutmut_2`, `_10`, `_11` (the stand-in Config's name
+  None, `XXcontractXX`, `CONTRACT`), `_3`, `_12`, `_13` (its mode None, `XXproxyXX`, `PROXY`),
+  `_4`, `_15`, `_16` (its data folder None or another path), `_5`, `_18`, `_19` (its backup
+  folder None or another path): equivalent: the document comes from the routes alone; the app
+  built to read them never opens its folders or names its server in a route, and its mode only
+  sets middleware (anything but `tls` acts as `proxy`), which the document doesn't show. Tried:
+  each gives a byte-identical `openapi.json` (so `types.js` and `fields.js` too).
+
+Test: `test_the_document_names_the_api_as_the_committed_contract_does` (R3.9, S13.8.9,
+docs/api.md: the document's `info` equals the committed contract's, its title `MoolaKata` and its
+version the release). It kills `_27`, `_31` (no description), `_32`, `_33`, `_34` (the title
+reworded or recased), `_35` to `_39` (the description's two halves reworded or recased). It
+compares only `info`; `web/check static` compares the whole files, and a pytest of the whole
+document would likely be dropped in a mutation run (tests reading source fail in `mutants/`).
+
+Each change was tried on a scratch copy of the module tree (notes 1, 30, 37; the unchanged copy
+passed, a broken one failed): the 10 killed, the 12 queued survived with an identical document.
+
+Proof: `EpiphanySoft/MoolaKata:48349001161` (success): killed 10, survived 12 (the queued).
+Every counted kill shows killed. Nothing here is reached by every test; nothing pending on
+memory.
+
+Doubts for the coordinator:
+1. The test takes about 1.5 s (2.1 s cold): building the document is most of it, as for each of
+   `test_conventions.py`'s document tests (1.4-1.5 s each). If that counts as slow, the 10 move to
+   `slow:` and the test goes.
+2. The 10 are counted killed as the published contract's wording (docs/api.md names
+   `openapi.json` as the contract). If the owner reads its title and description as text nobody
+   reads, they're `equivalent:` ("unread text") instead.
