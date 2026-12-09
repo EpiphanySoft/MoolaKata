@@ -232,3 +232,30 @@ Proof: `EpiphanySoft/MoolaKata:48239642073`, success: killed 24, survived 14, no
 Doubts:
 1. The three save-wide details (412, save-refused, confirm-needed: 12 changes) are on the wire, in each Problem's `detail` (S13.8.3), but S13.8.11 names only their codes and no screen shows them; queued as unread text like batch 12's "Some fields were not accepted.". If a Problem's detail is a rule wherever it is sent, one test pinning the three kills all 12.
 2. The proof reports 95 "not run" though the verify loop runs in every save whose op asks for a check across records (the file's "Verify" tests); it is queued either way (as batches 5 and 13's).
+
+Ruling (the coordinator's, after the batch): the save's three overall answers stay unread text, as batch 12 ruled; 95 queued stands; 86 is kept as `Ctx.verify`'s documented rule, counted killed (as `_fields`' `record_id`). Batch 14 stands at killed 24, standing 0, queued 15, bug 0, still left 0 (39).
+
+## Batch 28
+
+From the re-run of the stale modules on main 849031dd (`ui/conventions.py`), not the round's records. `ui/conventions.py` is the same at 849031dd and MojoKata main 45edfe7c (note 25): nothing stale.
+
+Files: `web/server/tests/test_conventions.py` (four tests added). `Quantity` and `IdOf` read through pydantic's `TypeAdapter`; `ExactRoute` given a router of its own, made in the test with four list routes, included in a bare FastAPI app and called through its test client; `plain` called directly (note 2). Nothing stubbed. Each runs `IdOf`, `ExactRoute.__init__` and `_paged` inside the test, so a change takes force there, though the app's own routes run them at import. Also, for note 36 (walk decisions reaching this lane's earlier tests, #840): `web/server/tests/test_deps_caller.py` and `web/server/tests/test_save.py` (below).
+
+Counts: killed 33, standing 0, queued 7, bug 0, still left 0 (40).
+
+- killed: a quantity keeps 18 places and refuses a 19th, at its words (`_quantity_in` 7, 9); a GET answering a list is paged, its page and the path's own parameters kept, a route added with no methods named counting as a GET, and a list answered to a POST is answered whole (`_paged` 12, 13, 15, 16; `ExactRoute.__init__` 1-4, 6, 9-17, 20); an id field's schema is a string, its pattern taking its table's ids and refusing another table's, a first digit past 7, a letter ids never spell, one short and one long, and it names the prefix in `x-prefix` and nothing else (`IdOf` 7-16, 18); words with no amount are written out as they are (`plain` 1).
+- Killed (local), proof pending: memory (notes 23, 28): `ExactRoute.__init__` 1, 2, 3, 4, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17 (lines 156-157 run for every route of every app a test makes: `include_router` builds each route again with `ExactRoute`). Left out of the proof's names; a scratch-copy trial showed each killed. 20 (line 159, reached only by the new test) is in the proof.
+- x__money_in__mutmut_1, _2, _3, x__quantity_in__mutmut_2: equivalent: unread text: the float refusal's words: no request brings a float (`ExactRequest` reads every number of a body as `Sent`, and no route outside `ExactRoute` takes `Money` or `Quantity`), so only server code that broke R1.9 would read them (note 4). The refusal itself is pinned already (`test_a_quantity_or_a_rate_is_never_taken_through_a_float`).
+- x__paged__mutmut_7, _11: equivalent: the `paging` parameter's annotation, None or none at all, is never read: FastAPI takes the dependency from `Depends(Paging)`.
+- x__paged__mutmut_14: equivalent: `Depends(None)` makes FastAPI take the dependency from the annotation, `Paging`, the same class.
+
+Walk decisions reaching earlier tests (note 36, #840):
+- Item 1 (batch 5): `test_a_session_ended_by_another_request_meanwhile_is_not_brought_back` now states the request is answered as begun (200, not "200 or 401"), the next refused (401). The code does so already: no xfail.
+- Item 2 (batch 12): `test_a_field_not_accepted_is_refused_at_its_path_in_the_models_words` is restated as `test_a_field_not_accepted_is_refused_at_its_path_with_words` (field, code and record pinned, and words given, not the model's own), beside a new `test_a_field_not_accepted_is_refused_in_moolakatas_words_never_the_models`, `xfail(strict=True, reason="walk: ... (#840)")`. Batch 12's kills through the old words become:
+  - x__fields__mutmut_42, _43, _45, _47, _48: remove: under #840 item 2 the model's own words (`err["msg"]`, its default "invalid") are never sent; the area PR's per-kind words take their place. (35, 36, 39, 40 stay killed by the restated test: words given, at the record.)
+
+Proof: `EpiphanySoft/MoolaKata:48255809616`, success, on the 26 names left after the 14 memory-pending (scratch `lane-21-b28-proof.names`): killed 19, survived 7 (the 7 queued).
+
+Doubts:
+1. 42, 43, 45, 47 and 48 turn the new xfail test XPASS (their words, "None" or "invalid", are not the model's), so a proof would show them killed; they are `remove:` all the same, as the decision does away with the line.
+2. The 14 memory-pending changes: the fresh re-run gave them "survived", so a job did run every test reaching them; if your per_job=1 proof is not needed for them, they can go in my next proof's names.
