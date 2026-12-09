@@ -213,3 +213,41 @@ Notes 36: no decision in #838–#842 or #755 changes what the touched tests stat
 Doubts for the coordinator:
 - The shell's banner and prompts are pinned as text the person at the host's terminal reads (which database, which key's fingerprint, how to end, and that a statement is going on). If you'd rather treat the prompts' wording as unread text, queue `shell` 21–27 (and 15) `equivalent:` and drop the two new asserts.
 - The mapping test monkeypatches the module's registry (a fresh real one, not a stub of behaviour) so its classes stay out of the server's mapping. Say if notes 6 should count that as stubbing an internal.
+
+## Batch 19
+
+Files: `web/server/tests/test_store_edges.py`. In *the records*: one test added. In *migrations*: four tests added, and a `_schema_at` helper.
+
+Counts (33): killed 21 (16 of them killed (local), below), standing 0, queued 12, bug 0, still left 0.
+
+Tests (each under half a second):
+- `test_a_record_written_in_the_background_is_counted_and_reads_its_count_back`: schema.md §2. `_counted` maps a class of the test's own onto prices' real `Price` table, in a fresh `registry()` and a fresh `COUNTED` set (both monkeypatched, as batch 18's ruling allows). The class is in `COUNTED`, its mapper reads defaults back with the save (`eager_defaults is True`), its version locks nothing, and options passed go through to the mapper (`_counted` 1, 4, 7, 8, 9).
+- `test_a_database_from_a_newer_release_is_refused_in_full`: S13.6, S14.1.3. A database at an unknown revision is refused with the whole text, and no copy is made (`upgrade` 7, 8, 9).
+- `test_a_database_at_this_releases_revision_is_neither_copied_nor_migrated`: `upgrade` returns False and makes no copy (`upgrade` 13).
+- `test_the_copies_before_a_migration_are_the_three_newest_each_with_its_keyring`: S14.1.3, S15.7. The copy is named `moolakata-before-<head>-<UTC stamp>.db`; the stamp is checked between the UTC moments before and after, with the host's TZ set to America/Chicago so local time differs. Its keyring is beside it, 0600 from a 0644 source. Of three older copies, whose name order differs from their modified-time order, the oldest by time goes with its keyring (`upgrade` 17, 19, 20, 21, 51, 59, 61, 70). Alembic's `command.upgrade` is stubbed (the library's run of the revisions, as the earlier migration tests do) by one that creates this release's tables, its result. So the database copied is a small one: copying even empty tables takes 2 s.
+- `test_a_new_revision_is_numbered_and_named_for_its_message_wherever_moolakata_is_installed`: the alembic folder is copied under `tmp_path/"Moola Kata"/store` and `migrate.HERE` points there. `head()` and `known()` match the installed ones. A real `revise("the next change")` writes `00NN_the_next_change.py` beside them, with `command.upgrade` stubbed by `create_all` plus alembic's real `stamp` (`alembic_config` 6: without `path_separator` alembic splits the versions path at the space; 39: alembic refuses a non-boolean `revision_environment` when revising; 47, 48: the file's name).
+
+Queued:
+- `moolakata.store.migrate.x_alembic_config__mutmut_24`, `_25`: equivalent: without `version_locations` alembic reads `<script_location>/versions`, the same folder; the line restates the default and could go.
+- `moolakata.store.migrate.x_alembic_config__mutmut_37`, `_38`: equivalent: `revision_environment` defaults to false, and only `revise` reads it.
+- `moolakata.store.migrate.x_alembic_config__mutmut_45`, `_46`: equivalent: alembic's default `file_template` is `%%(rev)s_%%(slug)s`, the same value.
+- `moolakata.store.migrate.x_upgrade__mutmut_83`, `_84`, `_95`, `_96`, `_102`, `_103`: equivalent: pragma names and values (`foreign_keys`, `off`, `on`, `foreign_key_check`) in another case; SQLite reads them alike.
+
+Also noted (counted killed, notes 3):
+- remove: `_counted`'s `**kw`: no caller passes options (`map_all` gives an entity and a table), so `_counted` 8 is killed only by the direct test's `batch=False`.
+- remove: `upgrade`'s return value: its one caller, `maintenance.open_store`, ignores it, so `upgrade` 13 is killed only by the direct test of the docstring's rule ("Returns whether anything changed").
+
+Every change was tried first on a scratch copy of the module (notes 1, 30; the unchanged copy passed, a broken one failed). The 21 failed on the tests' assertions (39 on alembic's own refusal of the value), and the 12 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:48258864043` (all 33 names), cancelled by the coordinator after 98 minutes. Job `store.n-2` held `migrate`'s changes, which every test that opens a database reaches (notes 38). As the run stands: killed 18, not run 15. Those are the 5 `_counted` changes (proved), `alembic_config` 6, and `upgrade` 7, 8, 9, 13, 17, 19, 20, 21, 51, 59, 61, 70. The 15 not run are `alembic_config` 24, 25, 37, 38, 39, 45–48 and `upgrade` 83, 84, 95, 96, 102, 103. Of those, 12 are queued, so the records' survival stands (notes 20).
+
+Proof pending: memory (notes 38; `migrate`'s 28 changes):
+- killed (local), and also killed in the cancelled run: `moolakata.store.migrate.x_alembic_config__mutmut_6`; `moolakata.store.migrate.x_upgrade__mutmut_7`, `_8`, `_9`, `_13`, `_17`, `_19`, `_20`, `_21`, `_51`, `_59`, `_61`, `_70`.
+- killed (local), not run: `moolakata.store.migrate.x_alembic_config__mutmut_39`, `_47`, `_48`.
+- queued, as they stand (not run): `moolakata.store.migrate.x_alembic_config__mutmut_24`, `_25`, `_37`, `_38`, `_45`, `_46`; `moolakata.store.migrate.x_upgrade__mutmut_83`, `_84`, `_95`, `_96`, `_102`, `_103`.
+
+Notes 36: no decision in #838–#842 or #755 changes what the touched tests state.
+
+Doubts for the coordinator:
+- `alembic_config` 6 is killed by a path with a space in it, where the line's job is to make alembic split paths on `os.pathsep`. A server's image installs at a fixed path without spaces, but a developer's checkout may have them. Say if you'd rather queue it `equivalent:` for the server.
+- The revision test runs a real `revise` (autogenerate against a database stamped at head) into a copied alembic folder. It's 0.5 s, and it filters autogenerate's two warnings about the expression index it can't compare.
