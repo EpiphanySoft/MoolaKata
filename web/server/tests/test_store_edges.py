@@ -1085,17 +1085,22 @@ def test_a_run_stopped_among_the_copies_redoes_none_already_done(
     first = _folder_copy(keyed_config, "moolakata-20261001-000000")
     second = _folder_copy(keyed_config, "moolakata-20261002-000000")
     store.db.dispose()
-    real, calls = journaled._copy, []
+    real, calls, stopped = journaled._copy, [], []
+
+    class Stopped(Exception):
+        """The run's stop, its own, so a run that wrongly goes on past it fails the test
+        rather than stopping the session."""
 
     def once(c, *a):
         calls.append(c.name)
-        if len(calls) == 2:
-            raise KeyboardInterrupt
+        if len(calls) == 2 and not stopped:
+            stopped.append(c.name)
+            raise Stopped
         return real(c, *a)
 
     monkeypatch.setattr(journaled, "_copy", once)
     _journal(keyed_config, {"backup": None}, copies={first.name: "leave", second.name: "leave"})
-    with pytest.raises(KeyboardInterrupt):
+    with pytest.raises(Stopped):
         journaled.run(keyed_config, master_key)
     calls.clear()
     done = journaled.run(keyed_config, master_key)
@@ -1261,6 +1266,237 @@ def _secret_row(store, field: str) -> tuple:
     with store.db.read(unscoped="test") as s:
         row = s.query(Secret).filter_by(field=field).one()
         return row.ciphertext, row.nonce, row.wrappedKey
+
+
+class _Seen:
+    """A run's progress as the locked screen polls it: each state it is set to, in order."""
+
+    def __init__(self):
+        from moolakata.store import reencrypt as journaled
+
+        seen = self.seen = []
+
+        class Recorded(journaled.Progress):
+            def set(self, *a, **k):
+                super().set(*a, **k)
+                d = self.as_dict()
+                seen.append((d["stage"], d["done"], d["total"]))
+
+        self.progress = Recorded()
+
+
+def _fixed_clock(monkeypatch) -> dt.datetime:
+    from moolakata import clock
+
+    at = dt.datetime(2026, 10, 2, 8, 15, 30, tzinfo=dt.UTC)
+    monkeypatch.setattr(clock, "_fixed", at)
+    return at
+
+
+def _other_phrase_copy(config, name: str):
+    folder = config.backup_dir / name
+    folder.mkdir(parents=True)
+    other = os.urandom(16)
+    master.write_keyring(
+        folder / "keyring",
+        master.wrap(other, master.new_data_key(), master.now(), master.now(), ()),
+    )
+    return folder
+
+
+def test_a_run_shows_each_stage_on_the_locked_screen_and_reports_in_full(
+    tmp_path, keyed_config, master_key, monkeypatch
+):
+    """S15.7.2: the locked screen shows each stage as the run takes it (the verified backup,
+    the database, the secrets, the receipt files and the copies, the last two with how many
+    of how many), then done. The run's own backup is made under the data key being replaced
+    and goes last among the copies; a copy the choices don't name and that holds another
+    phrase's key is left. The report says why, when it finished, the backup, what was set
+    aside and each copy's outcome, in the order taken. The old keyring kept for a resume is
+    the server's alone (S14.2)."""
+    from moolakata.store import migrate
+    from moolakata.store import reencrypt as journaled
+    from moolakata.store.tables.core import Secret
+
+    _fixed_clock(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    st = _tiny_store(keyed_config, master_key)
+    Secret.create(st.db.engine)
+    st.db.dispose()
+    keyed_config.receipts_dir.mkdir(parents=True)
+    for name in ("r1", "r2"):
+        _receipt(keyed_config.receipts_dir, st.keys.keys, name)
+    other = _other_phrase_copy(keyed_config, "moolakata-20261001-000000")
+    later = _folder_copy(keyed_config, "moolakata-20261231-000000")
+    own = "moolakata-20261002-081530"
+    os.chmod(keyed_config.keyring_path, 0o644)
+    journaled.schedule(keyed_config, {later.name: "leave", own: "leave"}, "Usr-admin", "settings")
+    seen = _Seen()
+    done = journaled.run(keyed_config, master_key, seen.progress)
+    assert seen.seen == [
+        ("backup", 0, 0),
+        ("database", 0, 0),
+        ("secrets", 0, 0),
+        ("receipts", 0, 2),
+        ("receipts", 2, 2),
+        ("copies", 0, 3),
+        ("copies", 1, 3),
+        ("copies", 2, 3),
+        ("copies", 3, 3),
+        ("done", 0, 0),
+    ]
+    assert done == {
+        "why": "settings",
+        "finishedAt": "2026-10-02T08:15:30+00:00",
+        "backup": own,
+        "receiptsSetAside": [],
+        "secretsSetAside": [],
+        "copies": {other.name: "left", later.name: "left", own: "left"},
+    }
+    assert list(done["copies"]) == [other.name, later.name, own]
+    assert json.loads((keyed_config.data_dir / journaled.REPORT).read_text()) == done
+    made = keyed_config.backup_dir / own
+    maintenance.check_backup(made, master_key)
+    assert json.loads((made / "manifest.json").read_text())["revision"] == migrate.head()
+    assert (keyed_config.data_dir / journaled.OLD).stat().st_mode & 0o777 == 0o600
+
+
+def test_a_new_servers_run_changes_its_key_and_makes_no_database(keyed_config, master_key):
+    """S15.7.2: before the welcome made the database, the run goes straight to the copies:
+    no backup, database or secrets stage, and no database is made."""
+    from moolakata.store import reencrypt as journaled
+
+    journaled.schedule(keyed_config, {}, None, "host")
+    seen = _Seen()
+    journaled.run(keyed_config, master_key, seen.progress)
+    assert seen.seen == [("copies", 0, 0), ("done", 0, 0)]
+    assert not keyed_config.db_path.exists()
+
+
+def test_a_resumed_run_redoes_no_stage_the_journal_names_and_keeps_what_they_set_aside(
+    keyed_config, master_key
+):
+    """S15.7.2: a run stopped after the receipts carries on from the journal: it takes no
+    stage again (the database, the receipts), and its report keeps the receipts the stopped
+    run set aside."""
+    from moolakata.store import reencrypt as journaled
+
+    old_ring = master.read_keyring(keyed_config.keyring_path)
+    new = master.new_data_key()
+    new_ring = master.wrap(
+        master_key, new, old_ring.master_created, master.now(), old_ring.previous
+    )
+    master.write_keyring(journaled.next_keyring(keyed_config), new_ring)
+    keyed_config.receipts_dir.mkdir(parents=True)
+    _receipt(keyed_config.receipts_dir, master.DataKeys.derive(new), "r1")
+    steps = {"backup": "moolakata-20261001-000000", "next": new_ring.data_key_id,
+             "rekeyed": True, "secrets": [], "receipts": ["lost.mkr"]}  # fmt: skip
+    _journal(keyed_config, steps)
+    seen = _Seen()
+    done = journaled.run(keyed_config, master_key, seen.progress)
+    assert seen.seen == [("copies", 0, 0), ("done", 0, 0)]
+    assert done["receiptsSetAside"] == ["lost.mkr"]
+    assert master.read_keyring(keyed_config.keyring_path).data_key_id == new_ring.data_key_id
+
+
+def test_a_rotation_whose_keyring_reached_the_new_phrase_reports_it_finished(
+    keyed_config, master_key
+):
+    """S15.7.2: only a rotation whose keyring kept the old phrase says it didn't finish."""
+    from moolakata.store import reencrypt as journaled
+
+    _journal(keyed_config, {}, why="rotation", to=master.key_id(master_key))
+    done = journaled.run(keyed_config, master_key)
+    assert "rotationUnfinished" not in done
+
+
+def test_a_keyring_next_nothing_explains_is_set_aside_under_when_it_was_found(
+    keyed_config, master_key, monkeypatch
+):
+    """S15.7.2, S15.7: set aside, never deleted, and listed among the copies by its name,
+    which says when."""
+    from moolakata.store import reencrypt as journaled
+
+    _fixed_clock(monkeypatch)
+    nxt = journaled.next_keyring(keyed_config)
+    shutil.copy2(keyed_config.keyring_path, nxt)
+    assert journaled.run(keyed_config, master_key) is None
+    assert [c.name for c in copies.copies(keyed_config)] == [
+        "keyring.next.set-aside-20261002-081530"
+    ]
+
+
+def test_a_new_keyring_made_as_root_is_given_to_the_servers_account(
+    keyed_config, master_key, monkeypatch
+):
+    """S14.2: `keys reencrypt` run as root leaves the new keyring to the server's account."""
+    from moolakata.store import reencrypt as journaled
+
+    given = []
+    journaled.schedule(keyed_config, {}, None, "host")
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "chown", lambda path, uid, gid: given.append((path, uid, gid)))
+    journaled.run(keyed_config, master_key)
+    assert (journaled.next_keyring(keyed_config), 10001, 10001) in given
+
+
+def test_a_run_refused_says_why_in_full(keyed_config, master_key):
+    """S15.7.2: what the unlock shows when a pending run can't go on: the way back names the
+    run's backup, or the one made before it when the journal names none."""
+    from moolakata.store import reencrypt as journaled
+
+    ring = master.read_keyring(keyed_config.keyring_path)
+    nxt = journaled.next_keyring(keyed_config)
+
+    def refused(phrase=master_key) -> str:
+        with pytest.raises((RefuseStart, master.WrongPhrase)) as e:
+            journaled.run(keyed_config, phrase)
+        return str(e.value)
+
+    _journal(keyed_config, {"backup": None, "next": ring.data_key_id})
+    assert refused() == (
+        f"{keyed_config.keyring_path} holds the re-encryption's new data key but keyring.old "
+        "is missing: set reencrypt.json aside and restore the backup made before it"
+    )
+    for backup, named in ((None, "made before it"), ("moolakata-20261001-000000",) * 2):
+        _journal(keyed_config, {"backup": backup, "next": "dk-another"})
+        assert refused() == (
+            "the re-encryption's new keyring keyring.next is missing, and reencrypt.json names "
+            f"its data key: set reencrypt.json aside and restore the backup {named}"
+        )
+    _journal(keyed_config, {})
+    assert refused(os.urandom(16)) == "those words are not this server's key"
+    other = os.urandom(16)
+    master.write_keyring(nxt, master.wrap(other, master.new_data_key(), ring.master_created,
+                                          master.now(), ring.previous))  # fmt: skip
+    assert refused() == (
+        f"a re-encryption is pending under {master.fingerprint(master.key_id(other))}: unlock "
+        "with that phrase so it can finish"
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="mutation bug: a run whose journal has its keyring in place but keyring.old gone "
+    "gives a new server's missing-keyring refusal, not the way back through the backup",
+)
+def test_a_run_whose_keyring_is_in_place_but_lost_its_old_one_names_the_backup(
+    keyed_config, master_key
+):
+    """S15.7.2: with the new keyring in place, `keyring.old` holds the only wrap of the data
+    key the database may still be under; without it the way back is the run's backup, as
+    when the journal hadn't yet recorded the keyring."""
+    from moolakata.store import reencrypt as journaled
+
+    ring = master.read_keyring(keyed_config.keyring_path)
+    _journal(keyed_config, {"backup": "moolakata-20261001-000000", "next": ring.data_key_id,
+                            "keyring": True})  # fmt: skip
+    with pytest.raises(RefuseStart) as e:
+        journaled.run(keyed_config, master_key)
+    assert str(e.value) == (
+        f"{keyed_config.keyring_path} holds the re-encryption's new data key but keyring.old "
+        "is missing: set reencrypt.json aside and restore the backup moolakata-20261001-000000"
+    )
 
 
 # ---------- the records (S10.3, S14.1.2) ----------
