@@ -719,13 +719,10 @@ saves and `figures.combine` / `earliest` are called on the rows as the server re
 benchmark's instruments come from `repo.instrument` (a coin sharing a ticker, S2.1) with one
 hand-made deletion (`mark_deleted`) and hand-made Price rows, as the 60/40 test makes them.
 
-Counts (33): killed 20, standing 0, queued 13, bug 0, still left 0.
+Counts (33): killed 24, standing 0, queued 9, bug 0, still left 0 (`combine_11`, `_12`, `_15`,
+`_16` moved from queued to killed by the coordinator's ruling on doubt 2, proved in batch 15).
 
 Queued:
-- `moolakata.figures.x_combine__mutmut_11`, `_12`, `_15`, `_16` (`price_ahead` asked for one day
-  or from the last day): equivalent: `price_ahead` only fills the read's price cache; `series`
-  asks `price_points` for its own `(owner, first, last)` and computes what the cache lacks, so
-  only the number of reads differs, never a value.
 - `moolakata.figures.x_combine__mutmut_53` (`getattr(a, "closedOn")` without a default): remove:
   every `Account` has `closedOn` (S1.2; None while open) and `combine` is given only Accounts, so
   the default restates the field's own None (`a.closedOn` says the same).
@@ -757,6 +754,12 @@ before closing; each account's whole series and flow),
 `test_a_benchmark_is_its_listed_funds_closes_never_a_coins_or_a_deleted_ones` (SPY's closes;
 VT with only a coin and a deleted fund of that ticker gives no line).
 
+Killed by ruling (batch 14's doubt 2: one price read per owner across many accounts is a
+rule, as the Dec 4 ruling on prices asked once per owner made it):
+`moolakata.figures.x_combine__mutmut_11`, `_12`, `_15`, `_16` (`price_ahead` asked for one day
+or from the last day), by batch 15's `test_a_read_over_an_owners_accounts_asks_their_prices_once`
+and proved with batch 15.
+
 Outside the counts: `test_every_negative_zero_is_written_without_its_sign` in
 `test_ids_money.py`, `xfail(strict=True, reason="a negative zero with places, -0.00, is written
 with its sign (#851)")` (batch 13's doubt 1); it fails on today's code at `-0.00`.
@@ -777,3 +780,52 @@ Doubts for the coordinator:
 2. `combine_11` to `_16`: if the read-count saving of `price_ahead` is meant as a rule (one read
    per owner over many accounts), a test counting queries would kill them; I took it as
    performance, not behaviour.
+
+## Batch 15
+
+Files: `web/server/tests/test_figures.py` (four tests). Note 25: figures.py is the same on
+MojoKata main as at 849031dd. No stand-ins: the benchmarks are made by `ensure_benchmarks` in a
+`server` store; `period_returns` is given plain weekly points shaped as the Returns route reads
+them (every 7 days from 5Y's first day to today); the price-read test makes brokerage accounts
+through the API (opening balance) and writes its buys and lots straight to the store, as
+`test_figures_speed.py` does, then counts the SQL statements reading `TypedPrice` (one per
+`_tiers` read) while `figures.combine` runs in a read session.
+
+Counts (39): killed 36, standing 0, queued 3, bug 0, still left 0.
+
+Carried in (the coordinator's ruling on batch 14's doubt 2): `moolakata.figures.x_combine__mutmut_11`,
+`_12`, `_15`, `_16`, killed by `test_a_read_over_an_owners_accounts_asks_their_prices_once`
+and proved here; counted in batch 14 (its entry updated), not in this batch's 39.
+
+Queued:
+- `moolakata.figures.x_ensure_benchmarks__mutmut_2`, `_7`, `_12` (`"vt"`, `"spy"`, `"bnd"`):
+  equivalent: `repo.instrument` looks a symbol up upper-cased and makes it upper-cased, so a
+  lower-case benchmark symbol makes and finds the same `VT`, `SPY`, `BND`.
+
+Tests: `test_the_benchmarks_are_made_once_as_their_funds` (S5.2.1, S4: VT, SPY and BND, each
+with its fund's name and class `etf`, once after two starts; the name is what a holding of one
+shows), `test_a_periods_return_is_time_weighted_from_its_first_point_and_a_year_for_3y_and_5y`
+(S5.2.2, S5.2.3: 1M, 3M, YTD, 1Y exactly `last / first - 1` from each period's first point,
+5Y's on its very first day; 3Y and 5Y annualised over the days between their points, to ten
+places), `test_a_history_begun_on_a_periods_second_point_is_a_dash_and_none_has_no_returns`
+(S5.2.2: money first on 1M's second point gives a dash for every period; no points, or one worth
+nothing, every period a dash, all six named), and
+`test_a_read_over_an_owners_accounts_asks_their_prices_once` (one owner's one or three
+accounts: one price read; with another owner's account: two).
+
+Each change was first tried on a scratch copy of the module tree (notes 1, 30, 37; the unchanged
+copy passed, a broken one failed): the 36 and the four carried killed, the 3 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:48283550154` (success): killed 40 (this batch's 36 and
+`combine_11`, `_12`, `_15`, `_16`), survived 3 (`ensure_benchmarks_2`, `_7`, `_12`: queued).
+Every counted kill shows killed. No change here is reached by every test; nothing pending on
+memory.
+
+Doubts for the coordinator:
+1. A history that never held anything (every point 0, more than one) gets 0.00% for every
+   period today (`started` falls back to the first point, and `twr` skips steps from 0). The
+   owner may want a dash there, as for a history begun inside the period (S5.2.2 doesn't say);
+   `period_returns_21` is killed by the one-point case alone, so the many-point answer isn't
+   pinned either way.
+2. The price-read test tells reads apart by SQL text (`FROM "TypedPrice"`, read once by each
+   `_tiers`); a change that read typed prices another way would need it restated.
