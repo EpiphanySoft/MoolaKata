@@ -9,7 +9,7 @@ H1.29 (#644), the hardening sweep's mutation round. The round's full run left su
 to the server's code that no test notices (`docs/mutation-testing.md`; the `mutation` skill,
 *Settling a survivor*, read it). Lanes 24 to 27 settle the rest round's survivors of store
 (24 to 26) and of importers, auth and keys (27), side by side with lanes 14 to 23; questions
-wait for the owner's walk. This lane: store (`moolakata/store/access_views.py`; the area's batches are numbered across lanes 24 to 26), branch `h1-29-lane-24`, proofs on `EpiphanySoft/MoolaKata`.
+wait for the owner's walk. This lane: store (`moolakata/store/access_views.py`, batches 1 to 11, done; then the re-run stale modules `store/cli.py` and `store/tables/accounts.py`, batches 34 to 36, and `store/repos/ledger.py` from 37 once gathered; the area's batches are numbered across lanes 24 to 26), branch `h1-29-lane-24`, proofs on `EpiphanySoft/MoolaKata`.
 
 Batches are whole functions, about 40 survivors each, a function with more being a batch of its
 own. Your batch is `docs/relay/batch-N.txt` (one survivor a line: name, module, function, line,
