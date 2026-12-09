@@ -343,7 +343,7 @@ Queued:
 
 Every change was tried first on a scratch copy of the module (notes 1, 30; the unchanged copy passed, a broken one failed). Each of the 77 failed on the test named for it above, the 3 bug changes on the xfail's strict pass, and the 10 queued survived.
 
-Proof: `EpiphanySoft/MoolaKata:48295744701` (all 90 names), killed 80 (the 77 and the 3 bug changes, by the strict xfail), survived 10 (the queued ones). Every change counted killed shows killed, the seven exit-2 changes included. No memory stops; this was the lane's last batch (23 is not in this lane's batch files so far).
+Proof: `EpiphanySoft/MoolaKata:48295744701` (all 90 names), killed 80 (the 77 and the 3 bug changes, by the strict xfail), survived 10 (the queued ones). Every change counted killed shows killed, the seven exit-2 changes included. No memory stops, so nothing carries over to batch 23's names.
 
 Notes 36: no decision in #838–#842 or #755 changes what the touched tests state.
 
