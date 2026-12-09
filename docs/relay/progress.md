@@ -154,3 +154,33 @@ Doubts for the coordinator:
 - `clear_parts`'s `ignore_errors=True` is pinned as a rule (a leftover the server can't remove stops neither its start nor a backup). Its log line still says "removed" when nothing was. Such a leftover also stays for good: never listed, so Settings can't remove it. Say if you'd rather queue these three changes.
 - The mid-rotation copy is already wrong before any re-encryption. `copies` lists it by its `keyring`, so a rotation shows it as holding the current data key, but its database only opens under the key in its `keyring.next`. A fix probably has `reencrypt_with` (and the listing) take the folder's `keyring.next` when the database opens only under it, and never write over it.
 - This lane's agents share the coordinator-side scratchpad with others: a scratch folder named `trial` vanished mid-trial (another lane cleaned it), so mine now carry the lane and batch in their names.
+
+## Batch 17
+
+Files: `web/server/tests/test_store_edges.py`. In *opening, host events, backups and restores*: four tests added, and `test_a_backups_time_comes_from_its_manifest` now pins the renamed refusal's whole text. In *the re-encryption's journal*: the mid-rotation xfail's reason now cites #844 beside #841 (coordinator).
+
+Counts (39): killed 28, standing 0, queued 11, bug 0, still left 0.
+
+Tests (each on `_tiny_store`'s small database, under 0.2 s):
+- `test_a_backups_time_comes_from_its_manifest` (changed): the renamed backup's refusal, whole: "… was made 2026-10-01 00:00:00 UTC, not when its name says: it was renamed" (`made_of` 31, 32).
+- `test_a_restore_puts_back_the_backup_it_names_and_sets_aside_a_private_folder`: S15.6.8, S14.2. A backup moved out of the backup directory into a folder named `kept.db` (the host's own copy) is restored. The aside folder is named for the given time, `before-restore-20261002-081530`, and is 0700 under umask 022. It holds only the database and keyring. The restored database and keyring are 0600, and `restored.json`, which the unlock's restore check reads, matches whole (`restore` 20, 28–31, 35–37, 49, 50; `_copy_in` 6, 9, 57, 60, 61, 66, 86; `_source` 1).
+- `test_a_restore_stopped_at_the_receipts_is_finished_by_the_next_with_the_phrase_asked`: the restore stops at receipts under the replaced keyring's other phrase (no `ask`), and its journal names the folder and source. The next restore, given `ask`, finishes into the same folder, and the receipt opens under the restored key (`restore` 33, 41, 28, 29).
+- `test_a_restore_refused_says_why_in_full`: three refusals, each with its whole text: the server holding the lock, a backup at a newer revision (re-signed), and the current phrase kept when its question is declined. The tests' `match=` passed the XX texts (`restore` 6; `_copy_in` 18, 19, 55).
+- `test_a_backup_whose_manifest_has_no_code_is_not_its_own`: a manifest without `mac` is refused with the manifest's own error, not a TypeError (`check_backup` 30, 32).
+
+Queued:
+- `moolakata.store.maintenance.x_write_manifest__mutmut_3`, `_4`: equivalent: an old `mac` kept in the copied dict is overwritten by the new one, and `manifest_mac` leaves it out anyway. Only the `mac` key's place in the file can differ, and every reader parses the JSON.
+- `moolakata.store.maintenance.x_write_manifest__mutmut_15`, `_17`, `_18`: equivalent: the manifest file's layout (one line, or indented 3), which no requirement names; every reader parses the JSON.
+- `moolakata.store.maintenance.x_check_backup__mutmut_35`: equivalent: the default for a missing `mac` as "XXXX" for "" (notes 13b). A code is hex, so it never equals either, and a missing one is refused the same way.
+- `moolakata.store.maintenance.x_check_backup__mutmut_44`, `_45`; `moolakata.store.maintenance.x__copy_in__mutmut_31`, `_32`: equivalent: the name of the scratch copy, in a temporary folder of its own that nothing else reads.
+- `moolakata.store.maintenance.x__copy_in__mutmut_4`: equivalent: `verify_backup` reads `config` only when no path is given, and `_copy_in` always gives one.
+
+Every change was tried first on a scratch copy of the module (notes 1, 30; the unchanged copy passed, a broken one failed): the 28 killed, the 11 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:48246724392` (all 39 names), killed 28, survived 11 (the queued ones): every change counted killed shows killed. No memory stops; nothing carries over to batch 18's names.
+
+Notes 36: none of #838–#842 or #755 changes what this lane's earlier tests state (#838 item 6, a backup cut off by a stop is cleared and made again, agrees with batch 16's cut-off test), so nothing was restated.
+
+Doubts for the coordinator:
+- `_source` 1 is killed by a restore from a backup folder named `kept.db`. Folders named that way are rare, but the rule (a folder is a backup whatever its name; only a `.db` file is a pre-upgrade copy) is what `_source` states. Say if you'd rather queue it `shape:`.
+- `restore` given a file that is neither a `.db` nor a folder (the keyring, a manifest) ends in a raw `NotADirectoryError` rather than a refusal naming the path. No survivor names this, so there's no test; possibly worth a line in the store PR.
