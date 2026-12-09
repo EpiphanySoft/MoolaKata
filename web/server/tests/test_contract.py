@@ -213,26 +213,22 @@ def test_the_openapi_json_is_sorted_and_ends_with_a_line():
     assert contract.openapi_json({"b": 1, "a": "é"}) == '{\n  "a": "é",\n  "b": 1\n}\n'
 
 
-@pytest.fixture(scope="module")
-def document() -> dict:
-    """The document built from the routes, once: building it is most of these tests' time."""
-    return contract.openapi_document()
-
-
-def test_the_document_names_the_api_as_the_committed_contract_does(document):
+def test_the_document_names_the_api_as_the_committed_contract_does():
     # The contract is web/ui/api/openapi.json (R3.9, docs/api.md): the document built from the
     # routes carries the same title and description, and states the release (S13.8.9). The
     # whole files are compared by `web/check static`.
-    info = document["info"]
+    info = contract.openapi_document()["info"]
     assert info == json.loads(contract.OPENAPI_FILE.read_text())["info"]
     assert info["title"] == "MoolaKata" and info["version"] == contract.paths.version()
 
 
-def test_a_refusal_is_the_problem_document_the_committed_contract_describes(document):
+def test_a_refusal_is_the_problem_document_the_committed_contract_describes():
     # S13.8.3 (RFC 9457): every refusal, a request's refused fields included, is the problem
     # document the contract (web/ui/api/openapi.json, R3.9) describes, its codes those the
     # server names; FastAPI's own validation shapes are never described.
-    doc = document
+    # Built within the test, never by a shared fixture: a mutation run maps a change to
+    # the tests that reach its function, and a fixture made once is reached by one alone.
+    doc = contract.openapi_document()
     committed = json.loads(contract.OPENAPI_FILE.read_text())["components"]
     schemas = doc["components"]["schemas"]
     # The codes are read from the source as it is, so they're compared as such; the rest of

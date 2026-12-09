@@ -56,7 +56,9 @@ def _from_a_thread(publish) -> tuple[Broker, list, list, list]:
         h3 = _streams(broker, "User_b", "h3")
         publish(broker)
         assert _told(h1 + h2 + h3) == [0] * (3 * MANY), "handed to the loop, not delivered"
-        loop.run_until_complete(asyncio.sleep(0))
+        # One turn of the loop runs what was handed to it, and nothing waits for time.
+        loop.call_soon(loop.stop)
+        loop.run_forever()
     finally:
         loop.close()
     return broker, _told(h1), _told(h2), _told(h3)
