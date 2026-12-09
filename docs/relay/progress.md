@@ -575,3 +575,29 @@ Proof: `EpiphanySoft/MoolaKata:48238750178`: killed 40. A scratch-copy trial (un
 
 Doubts for the coordinator:
 1. The help strings are pinned as what the host's operator reads (S15.4.7 names the commands), following `keys`' merged help test and lane 1x's `main` help test; if help text is ruled unread, `test_store_cli_help.py` goes and its 28 become `equivalent:` ("unread text").
+
+## Batch 35
+
+`moolakata/store/cli.py` `_backup` (9), `_verify_backup` (6) and `_restore` (13), from the re-run at 242f5840 (pguerrant 47450032123); the module's code is the same on the branch.
+
+Files: `web/server/tests/test_store_cli_stopped.py` (new: four tests, each on a real config file given as `--config` and the `store` fixture's data folder; `configured` real). Stubs: `read_phrase` only (the terminal; a prompt naming the replaced keyring is answered with that keyring's phrase) and `input`. Backups, the rotation, its re-encryption at the unlock and the restore are all real.
+
+Counts (28): killed 22, standing 0, queued 6, bug 0, still left 0.
+
+Killed (22):
+- `_backup` 2 (the config `--config` names), 27 (the refusal beside a server holding the folder, its whole text), 32, 35, 36 (read only: a re-encryption a rotation left pending is refused, not run, and no backup is made);
+- `_verify_backup` 2, 6, 9, 10 (the folder named is the one checked: a backup moved off the backup folder, which is left empty, verifies and is named);
+- `_restore` 2, 4, 6, 7, 8, 12, 13, 14, 17, 18, 42, 43, 44 (a backup from before a rotation and its re-encryption, restored under its own phrase: the question's whole prompt with ` [y/N] `, " Yes " goes on, the replaced keyring's phrase asked with its prompt, the keyring and the receipts back under the backup's keys, both printed lines, `db.restore` queued).
+
+Queued (6):
+- `x__backup__mutmut_4`: mark: `host.client`'s `timeout=600` for a backup through the running server is a wait chosen in code, named by no requirement (notes 14); `None` waits without end.
+- `x__backup__mutmut_6`: mark: as 4 (the client's default 30 s).
+- `x__backup__mutmut_7`: mark: as 4 (601 s).
+- `x__backup__mutmut_42`: equivalent: unread text: the `unscoped=` reason; `None` leaves the session unscoped, and `settings.get` marks its own statement unscoped, so the read is the same.
+- `x__verify_backup__mutmut_27`: remove: `made` is never None here: `verify_backup` has already run `check_backup`, which reads the folder's `manifest.json`, so `made_of` either returns its time or refuses; `if made else ""` (the no-manifest case, a pre-upgrade `.db`) is never reached. `when` could be the f-string alone.
+- `x__verify_backup__mutmut_28`: remove: as 27 (the `else ""` branch).
+
+Proof: `EpiphanySoft/MoolaKata:48246509889`: killed 22, survived 6 (the six queued). A scratch-copy trial (unchanged copy passes, a broken copy fails) showed the same.
+
+Doubts for the coordinator:
+1. Speed: the backup test that refuses runs in about 0.1 s and the pending-re-encryption one under a second, but the verify test takes about 2.3 s and the restore test about 4.7 s (`--durations`, one worker). The floor is sqlcipher: a backup's export and verify is about 1 s, a restore re-verifies it, and the restore test's re-encryption (needed for the replaced keyring's phrase to be asked, `_restore` 14) about 2 s more. The existing `test_store_cli.py` verify test (2.3 s) and `test_store.py`'s re-encryption restore (4.9 s) cost the same. I counted them killed; if over a second rules them `slow:`, the verify test's 4 and the restore test's 13 move to `slow:` (a cheaper restore without the re-encryption would still kill 12 of the 13, all but 14).
