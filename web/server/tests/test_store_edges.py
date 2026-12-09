@@ -1103,6 +1103,72 @@ def test_a_run_stopped_among_the_copies_redoes_none_already_done(
     assert done["copies"] == {first.name: "left", second.name: "left"}
 
 
+def test_a_scheduled_reencryption_is_journaled_privately_with_when_who_and_each_copys_choice(
+    keyed_config, monkeypatch
+):
+    """S15.7.2, S14.2: the journal names why, when and who (schema.md §2: the one who asked),
+    each copy's choice and, for a rotation, the new master key; it is the server's alone, and
+    Settings › Key Storage reads when it was scheduled."""
+    from moolakata import clock
+    from moolakata.store import reencrypt as journaled
+
+    at = dt.datetime(2026, 10, 2, 8, 15, 30, tzinfo=dt.UTC)
+    monkeypatch.setattr(clock, "_fixed", at)
+    old = os.umask(0o022)
+    try:
+        j = journaled.schedule(
+            keyed_config, {"moolakata-20261001-000000": "delete"}, "Usr-admin", "rotation", "mk-2"
+        )
+    finally:
+        os.umask(old)
+    path = keyed_config.data_dir / journaled.JOURNAL
+    assert j == {
+        "why": "rotation",
+        "scheduledAt": "2026-10-02T08:15:30+00:00",
+        "by": "Usr-admin",
+        "copies": {"moolakata-20261001-000000": "delete"},
+        "steps": {},
+        "to": "mk-2",
+    }
+    assert json.loads(path.read_text()) == j
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert journaled.started_at(keyed_config) == at
+
+
+def test_a_journal_written_as_root_is_given_to_the_servers_account(keyed_config, monkeypatch):
+    """S14.2: `keys reencrypt` run as root leaves the journal to the server's own account."""
+    from moolakata.store import reencrypt as journaled
+
+    given = []
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "chown", lambda path, uid, gid: given.append((path, uid, gid)))
+    journaled.schedule(keyed_config, {}, None, "host")
+    assert given == [(keyed_config.data_dir / journaled.JOURNAL, 10001, 10001)]
+
+
+def test_a_reencryption_already_pending_is_never_replaced(keyed_config):
+    """S15.7.2: once scheduled it is not withdrawn or replaced; Settings shows the refusal's
+    text (409 `reencrypt-pending`)."""
+    from moolakata.store import reencrypt as journaled
+
+    first = journaled.schedule(keyed_config, {}, "Usr-admin", "settings")
+    with pytest.raises(RefuseStart) as refused:
+        journaled.schedule(keyed_config, {}, "Usr-other", "rotation")
+    assert str(refused.value) == "a re-encryption is pending: it finishes at the next unlock"
+    assert journaled.journal(keyed_config) == first
+
+
+def test_a_stage_without_counts_shows_none():
+    """S15.7.2: the locked screen shows a count only for a stage that has one (the receipts,
+    the copies); the stages after it show none left over."""
+    from moolakata.store import reencrypt as journaled
+
+    progress = journaled.Progress()
+    progress.set("copies", 2, 3)
+    progress.set("done")
+    assert progress.as_dict() == {"stage": "done", "done": 0, "total": 0}
+
+
 # ---------- the records (S10.3, S14.1.2) ----------
 
 
@@ -1628,7 +1694,7 @@ def test_the_copy_a_failed_migration_names_is_under_the_data_key(
         connect(made, None)
 
 
-def test_a_revision_is_generated_with_the_next_number(monkeypatch):
+def test_a_revision_is_generated_with_the_next_number(tmp_path, monkeypatch):
     """`python -m moolakata.store.migrate revise <message>`: the next revision, numbered on from
     the last, from the tables' difference with a database at head."""
     import runpy
@@ -1641,6 +1707,9 @@ def test_a_revision_is_generated_with_the_next_number(monkeypatch):
     made = []
     monkeypatch.setattr(command, "upgrade", lambda cfg, target: None)
     monkeypatch.setattr(command, "revision", lambda cfg, **kw: made.append(kw))
+    # Run from a folder of its own, so a change that misplaces the throwaway database leaves
+    # nothing where other tests would open it.
+    monkeypatch.chdir(tmp_path)
     migrate.revise("the next change")
     number = f"{len(migrate.known()) + 1:04d}"
     assert made == [{"message": "the next change", "autogenerate": True, "rev_id": number}]
@@ -1774,7 +1843,8 @@ def test_a_new_revision_is_numbered_and_named_for_its_message_wherever_moolakata
     tmp_path, monkeypatch
 ):
     """S14.1.3: the revisions are found, and a new one is written as `<number>_<message>.py`
-    beside them, from a folder whose path has a space in it too (a host's install path)."""
+    beside them, from a folder whose path has a space in it too (a host's install path). The
+    database it compares against is a throwaway one: nothing is left where it is run."""
     from alembic import command
 
     from moolakata.store import migrate
@@ -1793,7 +1863,11 @@ def test_a_new_revision_is_numbered_and_named_for_its_message_wherever_moolakata
         command.stamp(cfg, target)
 
     monkeypatch.setattr(command, "upgrade", at_head)
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
     migrate.revise("the next change")
+    assert list(work.iterdir()) == []
     made = {p.name for p in (here / "alembic" / "versions").glob("*.py")}
     assert f"{count + 1:04d}_the_next_change.py" in made
     assert len(made) == count + 1
