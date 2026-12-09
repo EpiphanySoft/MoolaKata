@@ -1,9 +1,11 @@
+import datetime as dt
 import uuid
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
-from moolakata import exactjson, ids, money
+from moolakata import clock, exactjson, ids, money
 
 
 def test_ids_have_the_schema_form_and_sort_by_time():
@@ -37,6 +39,66 @@ def test_encoding_matches_the_schema_example():
 def test_each_id_has_exactly_one_spelling(bad):
     with pytest.raises(ValueError):
         ids.decode(bad)
+
+
+def test_the_largest_id_decodes_whatever_its_digits_after_the_first():
+    """schema.md §2: only the first digit is held to 0-7 (26 × 5 = 130 bits); every other
+    digit takes the whole alphabet."""
+    top = "7" + "z" * 25
+    assert ids.decode(top) == uuid.UUID(int=(1 << 128) - 1)
+    assert ids.encode(uuid.UUID(int=(1 << 128) - 1)) == top
+    assert ids.is_id(f"Txn_{top}", "Txn")
+
+
+# The clock and the system's chance are the id's outside inputs, given here so its bits can be
+# read exactly; `_last` starts before them, as on a fresh start.
+def _made_at(monkeypatch, ns: int, chance: int) -> None:
+    monkeypatch.setattr(ids, "time", SimpleNamespace(time_ns=lambda: ns))
+    monkeypatch.setattr(ids, "os", SimpleNamespace(urandom=lambda n: bytes([chance]) * n))
+    monkeypatch.setattr(ids, "_last", (0, 0))
+
+
+def test_an_id_holds_the_millisecond_it_was_made_and_62_bits_of_chance(monkeypatch):
+    """schema.md §2: a UUIDv7 (RFC 9562) whose first 48 bits are the millisecond it was made in
+    (what `time_of` reads, S13.8.11.2) and whose last 62 are chance, every one of them."""
+    ms = 1_765_000_000_123
+    _made_at(monkeypatch, ms * 1_000_000 + 999_999, 0xFF)
+    u = ids.uuid7()
+    assert u.int >> 80 == ms
+    assert u.version == 7 and u.variant == uuid.RFC_4122
+    assert u.int & ((1 << 62) - 1) == (1 << 62) - 1
+
+
+def test_ids_made_in_one_millisecond_count_up_by_one_through_every_counter_value(monkeypatch):
+    """schema.md §2: ids sort by when they were made. Made faster than the clock moves, each
+    takes the next of the 12-bit counter's 4,096 values and keeps the millisecond it was made
+    in until the counter is spent; only then does the next take the next millisecond."""
+    ms = 1_765_000_000_123
+    _made_at(monkeypatch, ms * 1_000_000, 0)  # chance of 0: the counter starts at 0
+    made = [ids.uuid7() for _ in range(4097)]
+    assert [(u.int >> 80, (u.int >> 64) & 0xFFF) for u in made] == [
+        *((ms, n) for n in range(4096)),
+        (ms + 1, 0),
+    ]
+
+
+def test_ids_made_repeatable_come_from_chance_again_once_turned_off():
+    """S12.9: the generated mockup's build makes the same ids for the same records on its fixed
+    clock; turned off, the same record made twice takes two ids."""
+    clock.fix(dt.datetime(2026, 11, 2, 9, 30, tzinfo=dt.UTC))
+    try:
+        ids.repeatable()
+        first = ids.new_id("Acct")
+        ids.repeatable()
+        assert ids.new_id("Acct") == first
+        ids.repeatable(False)
+        after = ids.new_id("Acct")
+        ids.repeatable(False)
+        again = ids.new_id("Acct")
+    finally:
+        clock.fix(None)
+        ids.repeatable(False)
+    assert len({first, after, again}) == 3
 
 
 def test_amounts_refuse_floats_and_excess_places():
