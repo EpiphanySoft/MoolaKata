@@ -325,19 +325,36 @@ def _model_words(model, values) -> dict[str, str]:
     return {".".join(str(x) for x in err["loc"]): err["msg"] for err in e.value.errors()}
 
 
-def test_a_field_not_accepted_is_refused_at_its_path_in_the_models_words(admin_client):
+def test_a_field_not_accepted_is_refused_at_its_path_with_words(admin_client):
     """R3.7: a value the request model refuses is refused at its field, a list's item at the
-    item (`causes.1`), coded by the refusal's kind and in the model's own words."""
+    item (`causes.1`), coded by the refusal's kind, with words to show there."""
+    org = new("Orgzn")
+    r = post(admin_client, [create("Orgzn", org, name=5, causes=["a", 7])])
+    assert r.status_code == 422, r.text
+    errors = r.json()["errors"]
+    assert [(e["id"], e["field"], e["code"]) for e in errors] == [
+        (org, "name", "invalid-string-type"),
+        (org, "causes.1", "invalid-string-type"),
+    ]
+    assert all(isinstance(e["message"], str) and e["message"] for e in errors)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="walk: a refused field gets MoolaKata's fixed words for its kind of refusal, else "
+    "'Not accepted.', never the model's own (#840)",
+)
+def test_a_field_not_accepted_is_refused_in_moolakatas_words_never_the_models(admin_client):
+    """R3.7 (#840 item 2): a field the request model refuses is said in MoolaKata's words, the
+    same for every refusal of its kind, never in the words of the library that checks it."""
     org = new("Orgzn")
     values = {"name": 5, "causes": ["a", 7]}
     words = _model_words(OrgIn, values)
     r = post(admin_client, [create("Orgzn", org, **values)])
     assert r.status_code == 422, r.text
-    got = [(e["id"], e["field"], e["code"], e["message"]) for e in r.json()["errors"]]
-    assert got == [
-        (org, "name", "invalid-string-type", words["name"]),
-        (org, "causes.1", "invalid-string-type", words["causes.1"]),
-    ]
+    said = {e["field"]: e["message"] for e in r.json()["errors"]}
+    assert set(said) == {"name", "causes.1"}
+    assert all(said[f] != words[f] for f in said), said
 
 
 def test_a_models_refusals_are_each_named_by_their_record():

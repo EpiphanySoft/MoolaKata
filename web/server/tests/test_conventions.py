@@ -305,3 +305,97 @@ def test_an_idempotency_key_is_forgotten_after_a_day():
     assert seen.lookup("User_a", "k1") == (201, {"id": "x"}, {})
     now[0] = Idempotency.TTL + 1
     assert seen.lookup("User_a", "k1") is None
+
+
+def test_a_quantity_keeps_up_to_eighteen_places():
+    """S13.8.2: a quantity (shares, coins) is exact to 18 places; one more is refused."""
+    from decimal import Decimal
+
+    from pydantic import TypeAdapter, ValidationError
+
+    from moolakata.ui.conventions import Quantity
+
+    t = TypeAdapter(Quantity)
+    assert t.validate_python("0.000000000000000001") == Decimal("1e-18")
+    with pytest.raises(ValidationError, match="at most 18 decimal places"):
+        t.validate_python("0.0000000000000000001")
+
+
+def test_an_id_field_documents_its_table_and_its_one_spelling():
+    """schema.md §2, S17.3.9.2: an id field's schema is a string of its table's prefix and an
+    id's one spelling, and names the prefix (`x-prefix`) for the browser's fields."""
+    from pydantic import TypeAdapter
+
+    from moolakata import ids
+    from moolakata.ui.conventions import IdOf
+
+    schema = TypeAdapter(IdOf("Orgzn")).json_schema()
+    assert set(schema) == {"type", "pattern", "x-prefix"}
+    assert (schema["type"], schema["x-prefix"]) == ("string", "Orgzn")
+    good = ids.new_id("Orgzn")
+    assert re.fullmatch(schema["pattern"], good)
+    tail = good.split("_", 1)[1]
+    for wrong in (
+        ids.new_id("Dnatn"),  # another table's
+        f"Orgzn_8{tail[1:]}",  # more than 128 bits
+        f"Orgzn_{tail[:-1]}u",  # a letter an id never spells
+        f"Orgzn_{tail[:-1]}",  # one short
+        f"Orgzn_{tail}0",  # one long
+    ):
+        assert not re.fullmatch(schema["pattern"], wrong), wrong
+
+
+def test_a_list_answered_to_a_get_is_paged_and_no_other_list_is():
+    """S13.8.5: every GET that answers a list takes ?offset= and ?limit= and answers a Page,
+    a path's own parameters kept; a list answered to anything but a GET is answered whole."""
+    from fastapi import APIRouter, FastAPI
+    from fastapi.testclient import TestClient
+
+    from moolakata.ui.conventions import ExactRoute, Page
+
+    router = APIRouter(route_class=ExactRoute)
+
+    @router.get("/rows", response_model=list[int])
+    def rows():
+        return [1, 2, 3]
+
+    @router.get("/upto/{n}", response_model=list[int])
+    def upto(n: int):
+        return list(range(n))
+
+    @router.post("/rows", response_model=list[int])
+    def made():
+        return [1, 2, 3]
+
+    def plain():
+        return [4, 5]
+
+    # A route added with no methods named is a GET.
+    router.add_api_route("/plain", plain, response_model=list[int])
+    app = FastAPI()
+    app.include_router(router)
+    models = {(r.path, *sorted(r.methods)): r.response_model for r in router.routes}
+    assert models == {
+        ("/rows", "GET"): Page[int],
+        ("/upto/{n}", "GET"): Page[int],
+        ("/rows", "POST"): list[int],
+        ("/plain", "GET"): Page[int],
+    }
+    c = TestClient(app)
+    page = {"items": [2], "total": 3, "offset": 1, "limit": 1}
+    assert c.get("/rows", params={"offset": 1, "limit": 1}).json() == page
+    assert c.get("/upto/4", params={"offset": 2}).json()["items"] == [2, 3]
+    assert c.get("/plain").json()["items"] == [4, 5]
+    assert c.post("/rows").json() == [1, 2, 3]
+
+
+def test_words_written_out_for_a_printed_export():
+    """S12.3: words that name no amount are written out as they are; words that name amounts
+    with the amounts written in."""
+    from decimal import Decimal
+
+    from moolakata.ui.conventions import SaidOut, plain
+
+    assert plain("Rent") == "Rent"
+    out = SaidOut(text="{0} left", amounts=[Decimal("5.00")])
+    assert plain(out) == out.plain() != out.text

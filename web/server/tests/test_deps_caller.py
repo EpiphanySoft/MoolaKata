@@ -144,7 +144,8 @@ def test_a_deleted_user_is_disabled_though_still_active(server):
 
 def test_a_session_ended_by_another_request_meanwhile_is_not_brought_back(server, at, monkeypatch):
     # Signed out elsewhere between this request's read of its session and its write noting
-    # the use: the write finds no session, notes nothing and fails nothing.
+    # the use: the request is answered as begun, the write finds no session and notes nothing,
+    # and the next request is refused (#840 item 1).
     make_user(server, "jane")
     c = sign_in(server, "jane")
     at(T0 + dt.timedelta(minutes=5))
@@ -160,7 +161,7 @@ def test_a_session_ended_by_another_request_meanwhile_is_not_brought_back(server
 
     monkeypatch.setattr(server.db, "tx", racing)
     r = c.get("/ui/api/session")
-    assert raced and r.status_code in (200, 401), r.text
+    assert raced and r.status_code == 200, r.text
     monkeypatch.undo()
     assert _sessions(server) == 0
     assert c.get("/ui/api/session").status_code == 401
