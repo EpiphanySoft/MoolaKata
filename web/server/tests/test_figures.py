@@ -6,7 +6,7 @@ from edits import change, edit, make, new_id, remove, saved
 from sqlalchemy import text
 from test_accounts import add, new_account
 
-from moolakata import clock
+from moolakata import clock, figures
 from moolakata.ledger import performance as perf
 
 d = dt.date
@@ -384,3 +384,12 @@ def test_an_option_without_a_mark_is_worth_what_exercising_it_would_be(server):
         "MSFT 18DEC26 520 P": (20, 2000, "intrinsic"),
         "MSFT 18DEC26 550 C": (0, 0, "intrinsic"),
     }
+
+
+def test_a_charts_points_are_a_whole_number_of_days_apart_and_at_least_one():
+    """S5.2: a long range's series is taken every so many days (how many is the server's
+    choice); the step is always whole days, one or more, whatever the span."""
+    first = d(2020, 1, 1)
+    for days in (0, 31, 400, 401, 729, 730, 1827, 3 * 366, 20 * 365):
+        step = figures.step_for(first, first + dt.timedelta(days=days))
+        assert type(step) is int and step >= 1, days

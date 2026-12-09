@@ -5,6 +5,7 @@ background task's thread."""
 import asyncio
 
 from moolakata.events import Broker, Event
+from moolakata.ui.stream import stream
 
 # Streams in numbers on each side: a set's order is its own, so a stream skipped is as likely
 # before as after one told, and an event that stops at the first one skipped is seen to.
@@ -90,3 +91,58 @@ def test_an_event_published_as_the_loop_closes_goes_nowhere_and_raises_nothing()
     sub = broker.subscribe("User_a", "h1")
     broker.publish("prices")
     assert sub.queue.empty()
+
+
+async def _ok() -> None:
+    return None
+
+
+async def _read(broker: Broker, sub) -> list[str]:
+    """What a page reads on its stream, bounded so a stream that doesn't end can't hold the
+    test: one that should end does so at once."""
+    return [c.decode() async for c in stream(broker, sub, {}, _ok, seconds=1)]
+
+
+def test_a_users_end_tells_each_of_their_streams_why_and_ends_it():
+    """S13.7.1: a user disabled or their password changed: each stream of theirs is told its
+    session ended and why, and ends; another user's streams are told nothing."""
+
+    async def scenario():
+        broker = Broker()
+        broker.bind(asyncio.get_running_loop())
+        first, *rest = _streams(broker, "User_a", "h1", 3)
+        other = _streams(broker, "User_b", "h2", 3)
+        broker.end_user("User_a", "disabled")
+        read = await _read(broker, first)
+        return read, [s.queue.get_nowait() for s in rest], _told(other)
+
+    read, rest, other = asyncio.run(scenario())
+    assert read[2:] == ['event: session\ndata: {"state": "disabled"}\n\n']
+    assert rest == [Event("session", {"state": "disabled"})] * 2
+    assert other == [0] * 3
+
+
+def test_on_stopping_every_stream_ends_even_one_that_stopped_reading():
+    """S13.6: as the server stops, every stream is told it is closing and ends, so requests
+    in flight can finish; a page that stopped reading (its queue full) is ended without
+    being told, and the rest are still told. A stream begun after says hello only."""
+
+    async def scenario():
+        broker = Broker()
+        broker.bind(asyncio.get_running_loop())
+        reading = _streams(broker, "User_a", "h1", 2)
+        full = broker.subscribe("User_a", "h2")
+        while not full.queue.full():
+            full.queue.put_nowait(Event("prices"))
+        await broker.close_all()
+        told = [s.queue.get_nowait() for s in reading]
+        late = broker.subscribe("User_a", "h3")
+        broker.publish("prices", session_hash="h3")
+        return broker, [*reading, full], told, await _read(broker, late)
+
+    broker, subs, told, late = asyncio.run(scenario())
+    assert broker.stopping is True
+    assert [s.closed for s in subs] == [True] * 3
+    assert told == [Event("closing")] * 2
+    assert subs[2].queue.full()
+    assert [c.split("\n")[0] for c in late] == ["retry: 3000", "event: hello"]

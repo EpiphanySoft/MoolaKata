@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from moolakata import ids, money
+from moolakata import exactjson, ids, money
 
 
 def test_ids_have_the_schema_form_and_sort_by_time():
@@ -86,3 +86,17 @@ def test_a_written_amount_keeps_its_sign_and_groups_its_thousands():
     assert money.money_str(Decimal("-0.006")) == "-0.01"
     assert money.grouped(Decimal("-1234.5")) == "-1,234.50"
     assert money.grouped(Decimal("1234567.891")) == "1,234,567.89"
+
+
+def test_an_exact_number_is_written_with_a_point_and_a_zero_without_its_sign():
+    """S13.8.2: a decimal is a number with its own digits and always a decimal point, so a
+    reader tells it from an integer; a negative zero is written as zero."""
+    values = [Decimal(v) for v in ("-0", "-0.0", "0", "5", "1234.50", "-12.3")]
+    assert exactjson.dumps(values) == "[0.0, 0.0, 0.0, 5.0, 1234.50, -12.3]"
+
+
+def test_exact_json_is_written_with_the_options_it_is_given():
+    """`dumps` is `json.dumps` with exact numbers: the key order and separators asked for
+    are kept (the live stream writes its data in key order, S12.6)."""
+    data = {"b": Decimal("1.5"), "a": [1, None]}
+    assert exactjson.dumps(data, sort_keys=True, separators=(",", ":")) == '{"a":[1,null],"b":1.5}'
