@@ -829,3 +829,72 @@ Doubts for the coordinator:
    pinned either way.
 2. The price-read test tells reads apart by SQL text (`FROM "TypedPrice"`, read once by each
    `_tiers`); a change that read typed prices another way would need it restated.
+
+## Batch 16
+
+Files: `web/server/tests/test_figures.py` (two tests), `web/server/tests/test_filestore.py`
+(three), `web/server/tests/test_host.py` (three). Note 25: figures.py, filestore.py and host.py
+are the same on MojoKata main as at 849031dd. Stand-ins: the sweep's clock (`filestore.time`,
+fixed at a file's mtime plus the grace) and, for a file another remover takes, a `Path`
+subclass whose `stat` of that one file unlinks it (no real race can be timed). The net worth
+test shares accounts through the save (`edits.share`); the hold test uses a real SQLAlchemy
+session on an in-memory SQLite, its commit and rollback firing the real events.
+
+Counts (40): killed 18, standing 0, queued 22, bug 0, still left 0.
+
+Queued:
+- `moolakata.filestore.xǁFileStoreǁhold_until_done__mutmut_7`, `_9` (`done[0]` set None or
+  False): equivalent: a second `release` ends a `writing` block whose generator has already
+  ended, and contextlib's `__exit__` then does nothing (StopIteration, False), so the count is
+  taken off once either way (or remove: the `done` flag, which `once=True` also covers).
+- `moolakata.filestore.xǁFileStoreǁhold_until_done__mutmut_16`, `_23`, `_27`, `_34`
+  (`once=None`/`False` on `after_commit` or `after_rollback`): equivalent: a listener left on
+  calls `release` again at a later ending, where `done` (and the ended block) stop it; nothing
+  differs.
+- `moolakata.host.x_create_host_app__mutmut_2`, `_3`, `_7`, `_8`, `_9` (the title None, left
+  out, or reworded): equivalent: unread text: FastAPI shows the title only in the OpenAPI
+  description and its pages, which the host app doesn't serve (`openapi_url=None`, pinned).
+- `moolakata.host.x_create_host_app__mutmut_5`, `_6` (`docs_url`, `redoc_url` left at their
+  defaults): equivalent: FastAPI adds those pages only with an `openapi_url`, which is None, so
+  no route is added (the 404 test shows it).
+- `moolakata.host.x_prepare__mutmut_5`, `_8` (`mkdir` without a mode, or `0o701`): equivalent:
+  `prepare` makes any folder others may open 0700 straight after (pinned), so the folder ends
+  0700 either way; only the moment between `mkdir` and `chmod` differs (doubt 1).
+- `moolakata.host.x_hypercorn_config__mutmut_6`, `_7` (`graceful_timeout` None or 6): mark: how
+  long the socket's server waits for requests in flight at a stop is a value chosen in code
+  (note 14).
+- `moolakata.host.x_hypercorn_config__mutmut_8` (`accesslog = ""`): equivalent: hypercorn
+  makes no access logger for a falsy target, `""` or None.
+- `moolakata.host.x_hypercorn_config__mutmut_10`, `_11`, `_12` (the error logger's name None,
+  reworded or upper-cased): equivalent: unread text: the line still reaches the server's log
+  (the root's handlers, pinned by caplog); only the logger name on it differs.
+- `moolakata.host.x_hypercorn_config__mutmut_13` (`include_server_header = None`): equivalent:
+  hypercorn tests it for truth, and None is false as False is.
+
+Tests: `test_a_return_is_shown_as_a_percentage_to_two_places` (S5.2.3),
+`test_net_worth_counts_ones_own_counted_accounts_and_the_shared_ones_ticked` (S10.7: own
+counted in, own left out out even if ticked, shared ticked in, shared not ticked out),
+`test_a_file_named_in_a_transaction_is_kept_from_the_sweep_until_it_ends` (S9.7, commit and
+rollback), `test_a_file_exactly_the_grace_old_is_swept` (an expiry from its instant on, notes
+9 and 18), `test_a_file_another_remover_takes_as_the_sweep_removes_it_is_no_error`,
+`test_the_host_socket_serves_no_api_description` (S13.6: `/openapi.json`, `/docs`, `/redoc`
+404), `test_the_sockets_folder_is_made_with_its_parents_and_one_only_its_owner_opens_is_left_be`
+(parents made; 0o1700 left; 0o660, others may open though its owner can't enter, made 0700),
+`test_the_host_sockets_server_logs_its_errors_and_names_no_software` (an error through
+hypercorn's logger reaches the log; the answers' headers are `date` alone).
+
+Each change was first tried on a scratch copy of the module tree (notes 1, 30, 37; the unchanged
+copies passed, broken ones failed): the 18 killed, the 22 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:48293357714` (success): killed 18, survived 22 (the queued).
+Every counted kill shows killed. Its job core.n-2 (10 changes) ran about 1.5 hours, but none
+stopped on memory; nothing pending on memory.
+
+Doubts for the coordinator:
+1. `prepare_5`, `_8`: without `mode=0o700` the socket's folder exists for a moment with the
+   umask's mode (0755 under the usual 022) before `prepare` tightens it; the test can't see that
+   moment, so they're queued equivalent. If the owner counts the moment (whoever opens the
+   socket is trusted as the host), the mode stays a rule no test can pin: a `mark:`.
+2. `hypercorn_config_14` (the `server:` header) is counted killed as a rule: the socket's (and
+   the listener's) answers name no software. No requirement says so; if the owner sees it as a
+   choice, it's a `mark:` instead.
