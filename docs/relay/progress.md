@@ -1218,3 +1218,45 @@ Doubts for the coordinator:
    this test, besides `web/check static`. If the owner wants one place for that failure, the test
    could compare only the header and a sample of kinds, at the cost of the kills that rest on real
    fields (`_field_21`, `_191`, `fields_js_73`).
+
+## Batch 76
+
+Files: `web/server/tests/test_contract.py` (one test; batch 75's generated-files test also kills
+here). From the re-run of the stale modules at 849031dd (not the round's records). Note 25:
+contract.py is the same on MojoKata main (de4561de) as at 849031dd. No stand-ins.
+
+Counts (33): killed 25, standing 0, queued 8, bug 0, still left 0.
+
+Queued:
+- `moolakata.contract.x_fields_js__mutmut_28`, `_30` (`schemas.get(..., None)` / no default
+  when following refs): equivalent: `_refs` of None finds nothing, as of `{}`.
+- `moolakata.contract.x_fields_js__mutmut_78` (`ensure_ascii=None`): equivalent: `json.dumps`
+  tests it for truth, and None is false as False is.
+- `moolakata.contract.x_main__mutmut_7` (no command read as `"XXXX"`): equivalent: only differs
+  for a command named the tool's placeholder (note 13b); no command still prints the usage.
+- `moolakata.contract.x_main__mutmut_8`, `_10`, `_11`, `_12` (the document not handed to
+  `openapi_json`, `types_js`, `fields_js`): equivalent: each then builds the same document
+  itself (`doc or openapi_document()`); the files are the same, only built up to three times.
+
+Also (notes 3): `x_fields_js__mutmut_39`, `_41` (`schemas.get(name, None)` / no default for a
+wanted name's properties) are killed by a direct test with a reference to a schema the document
+lacks; and remove: every reference in the routes' document names a schema it holds (batch 72's
+kinds test), so there `schemas[name]` says the same.
+
+Test: `test_the_fields_follow_references_two_deep_skip_a_missing_one_and_keep_text_as_it_is`
+(S17.3.9.2: a kind's field refers to `Mid`, which refers to `Deep`, both typed; a reference to
+`Missing` typed json by its name with no fields of its own; a choice `écarlate` written as it is,
+as the OpenAPI file is). Kills `_33` (refs followed one deep only), `_39`, `_41`, `_80`, `_81`
+(`ensure_ascii` true or left at its default). The header, comment and `CREATES` lines (`_50` to
+`_99`) and the camel-case keys (`_73`) are killed by batch 75's generated-files test.
+
+Each change was tried on a scratch copy of the module tree (notes 1, 30, 37; the unchanged copy
+passed, a broken one failed and the copy's path showed): the 25 killed, the 8 queued survived.
+
+Proof: `EpiphanySoft/MoolaKata:48424389614` (success): killed 25, survived 8 (the queued). Every
+counted kill shows killed. Nothing here is reached by every test; nothing pending on memory.
+
+Doubts for the coordinator:
+1. `main_8` to `_12` are queued `equivalent:` (same files, the document built up to three
+   times). If building it once is read as a rule, as the one price read per owner was
+   (batch 14's doubt 2), a test counting `openapi_document` calls in `main` kills all four.
