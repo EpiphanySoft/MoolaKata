@@ -95,6 +95,17 @@ def test_an_exact_number_is_written_with_a_point_and_a_zero_without_its_sign():
     assert exactjson.dumps(values) == "[0.0, 0.0, 0.0, 5.0, 1234.50, -12.3]"
 
 
+@pytest.mark.xfail(
+    strict=True, reason="a negative zero with places, -0.00, is written with its sign (#851)"
+)
+def test_every_negative_zero_is_written_without_its_sign():
+    """S13.8.2: a zero is written as zero whatever its exponent, so the same value never reads
+    two ways."""
+    for v in ("-0", "-0.0", "-0E+2", "-0.00", "-0.000", "-0E-7"):
+        written = exactjson.text(Decimal(v))
+        assert not written.startswith("-") and Decimal(written) == 0, (v, written)
+
+
 def test_exact_json_is_written_with_the_options_it_is_given():
     """`dumps` is `json.dumps` with exact numbers: the key order and separators asked for
     are kept (the live stream writes its data in key order, S12.6)."""

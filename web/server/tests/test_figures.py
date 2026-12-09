@@ -393,3 +393,139 @@ def test_a_charts_points_are_a_whole_number_of_days_apart_and_at_least_one():
     for days in (0, 31, 400, 401, 729, 730, 1827, 3 * 366, 20 * 365):
         step = figures.step_for(first, first + dt.timedelta(days=days))
         assert type(step) is int and step >= 1, days
+
+
+# ---------- combining accounts ----------
+
+
+def _combined(server, account_ids, first, last, step=1):
+    """`figures.combine` over these accounts, read as the server reads them."""
+    from moolakata.store.entities.accounts import Account
+
+    with server.db.read(unscoped="test") as s:
+        return figures.combine(s, [s.get(Account, i) for i in account_ids], first, last, step)
+
+
+def test_a_closed_account_counts_to_its_closing_day_and_then_leaves_as_money_out(server):
+    """S1.2, R3.10: a closed account counts up to the day it closed; from the next day it
+    counts 0, and what it held leaves that day as money out (so the returns take no loss),
+    when that day is in the range. Anything dated after its closing counts in no figure."""
+    make_user(server, "jane")
+    c = sign_in(server, "jane")
+    first, last = d(2026, 8, 10), d(2026, 8, 20)
+    days = [first + dt.timedelta(days=k) for k in range(11)]
+
+    def closed(name, mask, on, *more):
+        a = new_account(c, name=name, mask=mask, openingBalance="0.00", openingDate="2026-06-30")
+        add(c, a["id"], "1000.00", "2026-07-01", kind="deposit")
+        for amount, day, kind in more:
+            add(c, a["id"], amount, day, kind=kind)
+        assert edit(c, "Acct", f"/ui/api/accounts/{a['id']}", closedOn=on).status_code == 200
+        got = _combined(server, [a["id"]], first, last)
+        return got.byAccount[a["id"]], got.flow
+
+    def held(values):  # what each day of the range holds
+        return [(x, D(v)) for x, v in zip(days, values, strict=True)]
+
+    # Closed mid-range with money in on its closing day, and a late deposit the day after.
+    series, flow = closed(
+        "Mid", "1111", "2026-08-15", ("500.00", "2026-08-15", "deposit"),
+        ("200.00", "2026-08-16", "deposit"),
+    )  # fmt: skip
+    assert series == held(["1000.00"] * 5 + ["1500.00"] + ["0"] * 5)
+    assert flow == {d(2026, 8, 15): D("500.00"), d(2026, 8, 16): D("-1500.00")}
+    # Closed on the range's first day: that day counts, the next it leaves.
+    series, flow = closed("First", "2222", "2026-08-10")
+    assert series == held(["1000.00"] + ["0"] * 10)
+    assert flow == {d(2026, 8, 11): D("-1000.00")}
+    # Closed the day before the range: nothing in it, nothing leaving in it.
+    series, flow = closed("Before", "3333", "2026-08-09")
+    assert series == held(["0"] * 11) and flow == {}
+    # Closed the day before the range's last: it leaves on the last.
+    series, flow = closed("Eve", "4444", "2026-08-19")
+    assert series == held(["1000.00"] * 10 + ["0"])
+    assert flow == {d(2026, 8, 20): D("-1000.00")}
+    # Closed on the range's last day: it counts throughout, and leaves after the range.
+    series, flow = closed("Last", "5555", "2026-08-20")
+    assert series == held(["1000.00"] * 11) and flow == {}
+    # Emptied before it closed: its withdrawal is money out, and nothing more leaves.
+    series, flow = closed("Emptied", "6666", "2026-08-15", ("-1000.00", "2026-08-12", "withdrawal"))
+    assert series == held(["1000.00"] * 2 + ["0"] * 9)
+    assert flow == {d(2026, 8, 12): D("-1000.00")}
+
+
+def test_a_ranges_points_are_its_step_apart_and_end_on_its_last_day(server):
+    """S5.2: a long range's chart takes a point every so many days (the step it is given),
+    and always its last day."""
+    make_user(server, "jane")
+    c = sign_in(server, "jane")
+    a = new_account(c, openingBalance="0.00", openingDate="2026-06-30")
+    add(c, a["id"], "1000.00", "2026-07-01", kind="deposit")
+    first = d(2026, 8, 1)
+    got = _combined(server, [a["id"]], first, first + dt.timedelta(days=10), step=3)
+    expected = [(first + dt.timedelta(days=k), D("1000.00")) for k in (0, 3, 6, 9, 10)]
+    assert got.values == expected and got.byAccount == {a["id"]: expected}
+
+
+def test_all_begins_on_the_first_day_any_of_the_accounts_has_a_transaction(server):
+    """S5.2.1: the All range starts at the accounts' earliest transaction; none without
+    one."""
+    from moolakata.store.entities.accounts import Account
+
+    make_user(server, "jane")
+    c = sign_in(server, "jane")
+    a = new_account(c, name="Later", mask="1111")
+    add(c, a["id"], "10.00", "2026-03-05", kind="deposit")
+    add(c, a["id"], "10.00", "2026-02-01", kind="deposit")
+    b = new_account(c, name="Sooner", mask="2222")
+    add(c, b["id"], "10.00", "2026-01-10", kind="deposit")
+    with server.db.read(unscoped="test") as s:
+        later, sooner = s.get(Account, a["id"]), s.get(Account, b["id"])
+        assert figures.earliest(s, [later]) == d(2026, 2, 1)
+        assert figures.earliest(s, [later, sooner]) == d(2026, 1, 10)
+        assert figures.earliest(s, []) is None
+
+
+def test_contributions_start_at_the_first_value_and_add_each_steps_money_in_and_out():
+    """S5.2.1: contributions begin at the series' first value on its first day; each later
+    point adds what came in or left after the point before it, to its own day."""
+    values = [(d(2026, 7, 1), D(100)), (d(2026, 7, 2), D(150)), (d(2026, 7, 5), D(150))]
+    flow = {
+        d(2026, 7, 1): D(999),  # the first day's own: already in its value
+        d(2026, 7, 2): D(50),
+        d(2026, 7, 4): D(-20),
+        d(2026, 7, 6): D(7),  # after the last point
+    }
+    assert figures.contributions(values, flow) == [
+        (d(2026, 7, 1), D(100)),
+        (d(2026, 7, 2), D(150)),
+        (d(2026, 7, 5), D(130)),
+    ]
+    assert figures.contributions(values[:1], flow) == [(d(2026, 7, 1), D(100))]
+    assert figures.contributions([], flow) == []
+
+
+def test_a_benchmark_is_its_listed_funds_closes_never_a_coins_or_a_deleted_ones(server):
+    """S5.2.1, S2.1: a benchmark is the fund's own closes; a coin sharing its ticker, or a
+    deleted instrument of the name, is no benchmark (and gives no line)."""
+    from test_account_world import _closes_installed
+
+    from moolakata.store.entities.prices import Price
+    from moolakata.store.repos import ledger as repo
+
+    days = [d(2026, 3, 2), d(2026, 3, 3)]
+    with server.db.tx(unscoped="test") as s:
+        spy = repo.instrument(s, "SPY", "SPDR S&P 500 ETF Trust", "etf")
+        coin = repo.instrument(s, "VT", "A coin", "crypto")
+        gone = repo.instrument(s, "VT", "Vanguard Total World Stock ETF", "etf")
+        gone.mark_deleted(None)
+        s.flush()
+        for inst in (spy, coin, gone):
+            for day, close in zip(days, ("10", "11"), strict=True):
+                s.add(Price(instrumentId=inst.id, date=day, close=D(close), source="test"))
+    with _closes_installed(), server.db.read(unscoped="test") as s:
+        assert figures.benchmark_index(s, "SPY", days[0], days[-1]) == [
+            (days[0], D(10)),
+            (days[1], D(11)),
+        ]
+        assert figures.benchmark_index(s, "VT", days[0], days[-1]) == []
