@@ -50,7 +50,9 @@ CHECKS: list[Check] = []
 
 
 def check(fn: Check) -> Check:
-    CHECKS.append(fn)
+    # Run only at import, before any test picks a change to make; CHECKS, what it builds,
+    # is tested whole (S12.11).
+    CHECKS.append(fn)  # pragma: no mutate
     return fn
 
 
@@ -671,7 +673,7 @@ def cash_short(s: Session, server) -> Iterable[Cause]:
                 select(Transaction).where(
                     Transaction.accountId == a.id,
                     Transaction.deleted == false(),
-                    Transaction.date >= today - dt.timedelta(days=460),
+                    Transaction.date >= recurring.since(today),
                 )
             ).all()
             # Transfers count here: a regular top-up is money in, a card payment money out.
@@ -699,11 +701,14 @@ def _dips(series, balance, today: dt.date) -> tuple[dt.date, dt.date, bool] | No
     """Cash before payday (S7.6.1): the account's balance carried day by day from today, every
     recurring payment out expected before the next money in taken off on its day (a weekly one
     each week, one due today or a few days late today), payments out before money in on the
-    same day. The day it first goes below zero, the day money comes in, and whether any does;
-    none when it never dips."""
+    same day. Money in is looked for over the next 62 days; with none, the next 31 count. The
+    day it first goes below zero (today for one already below), the day money comes in, and
+    whether any does; none when it never dips."""
     window = today + dt.timedelta(days=62)
     ins = sorted(d for x in series if x.usual > 0 for d in x.due(today, window))
     horizon = ins[0] if ins else today + dt.timedelta(days=31)
+    if balance < 0:
+        return today, horizon, bool(ins)
     outs = sorted((d, x.usual) for x in series if x.usual < 0 for d in x.due(today, horizon))
     for day, amount in outs:
         balance += amount
@@ -887,7 +892,7 @@ def share_asked(s: Session, server) -> Iterable[Cause]:
 
     since = clock.now() - dt.timedelta(days=KEEP_RESOLVED_DAYS)
     for a in s.scalars(
-        select(Activity).where(Activity.kind == "person.share-asked", Activity.at >= since)
+        select(Activity).where(Activity.kind == "person.share-asked", Activity.at > since)
     ):
         p = s.get(Person, a.subjectId)
         asker = s.get(User, a.actorId) if a.actorId else None
@@ -1111,7 +1116,7 @@ def _state(s: Session, alert_id: str, user_id: str) -> AlertState:
 # ---------- what a user sees ----------
 
 
-def visible(s: Session, user_id: str, admin: bool):
+def visible(user_id: str, admin: bool):
     """The alerts for one user: their own, and the admins' when they are one, but for those
     they have as the owner of what failed (S12.11.2)."""
     who = Alert.userId == user_id
@@ -1124,7 +1129,7 @@ def visible(s: Session, user_id: str, admin: bool):
         .where(
             who,
             Alert.openedAt.is_not(None),
-            or_(Alert.resolvedAt.is_(None), Alert.resolvedAt >= cutoff),
+            or_(Alert.resolvedAt.is_(None), Alert.resolvedAt > cutoff),
         )
         .order_by(Alert.openedAt.desc())
     )
@@ -1150,20 +1155,22 @@ def _owned(user_id: str):
 def unseen(s: Session, user_id: str, admin: bool) -> int:
     return sum(
         1
-        for a, st in s.execute(visible(s, user_id, admin))
+        for a, st in s.execute(visible(user_id, admin))
         if a.resolvedAt is None and (st is None or (st.seenAt is None and st.dismissedAt is None))
     )
 
 
 def mark_seen(s: Session, user_id: str, admin: bool) -> None:
+    """Opening the Alerts screen marks every alert it lists seen, resolved ones too, each at
+    the first opening (S12.11.3)."""
     now = clock.now()
-    for a, st in s.execute(visible(s, user_id, admin)).all():
-        if a.resolvedAt is None and (st is None or st.seenAt is None):
+    for a, st in s.execute(visible(user_id, admin)).all():
+        if st is None or st.seenAt is None:
             _state(s, a.id, user_id).seenAt = now
 
 
 def dismiss(s: Session, user_id: str, admin: bool, alert_id: str) -> bool:
-    for a, st in s.execute(visible(s, user_id, admin)).all():
+    for a, st in s.execute(visible(user_id, admin)).all():
         if a.id == alert_id and a.resolvedAt is None and (st is None or st.dismissedAt is None):
             st = _state(s, a.id, user_id)
             st.dismissedAt = st.seenAt = clock.now()
@@ -1205,7 +1212,7 @@ def daily_summaries(server) -> int:
             since = u.alertSummaryAt or now - dt.timedelta(days=1)
             fresh = [
                 a
-                for a, st in s.execute(visible(s, u.id, is_admin(s, u.id))).all()
+                for a, st in s.execute(visible(u.id, is_admin(s, u.id))).all()
                 if a.openedAt > since and (st is None or st.dismissedAt is None)
             ]
             u.alertSummaryAt = now

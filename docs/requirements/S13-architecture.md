@@ -84,7 +84,9 @@
    and deflate are asked for, decoded by MoolaKata as they arrive, and an answer in any other
    content coding is refused. SMTP waits 20 seconds.
 6. **Stopping**: on SIGTERM the server ends every event stream, lets requests in flight finish
-   for up to 5 seconds, and stops; a second signal stops at once. **A refused start**: when it
+   for up to 5 seconds, and stops; a second signal stops at once. It doesn't wait for
+   background tasks: a run it cuts off is made again once the server is back, a backup's
+   part-made file cleared first. **A refused start**: when it
    cannot start for a reason only an operator can fix (a config file it can't use or with a key
    it doesn't know, a keyring it can't read, a certificate it can't load, a data directory
    another server is using), it says why in one `refusing to start:` line and exits 78
@@ -209,7 +211,9 @@
       included, so an admin can find the detail.
    9. **Logging**: no amounts, names of accounts or payees, secrets, tokens or passwords; user
       ids, record ids, routes and outcomes only (R3.8). Sign-ins, failures, lockouts and every
-      admin action are logged and recorded in Activity. Statement logging (SQLAlchemy's echo, a
+      admin action are logged and recorded in Activity. A problem answered is logged by its
+      error id, status and code: a server error (5xx) as a warning, every other as info.
+      Statement logging (SQLAlchemy's echo, a
       slow-query log) is never turned on: the database key travels in the `PRAGMA key`
       statement, and a logged statement would hold it. The engines hide statement parameters
       from their errors, so a failed write logs no value, and a linked server's own message is

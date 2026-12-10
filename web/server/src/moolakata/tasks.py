@@ -21,6 +21,10 @@ TICK_SECONDS = 15
 # The longest a task waits on a provider's limits: past it, the call ends with `Later`, so an
 # hourly window never holds a worker for most of an hour (S13.4).
 LONGEST_WAIT = 300.0
+# A wait for a provider's limit wakes at least once a minute to see whether the server stops;
+# and four runs at once: tuning values no requirement names, read at import.
+RECHECK = 60  # pragma: no mutate
+WORKERS = 4  # pragma: no mutate
 
 
 class Stopping(Exception):
@@ -79,6 +83,10 @@ class Daily:
         if due <= ref:
             due = dt.datetime.combine(ref.date() + dt.timedelta(days=1), when, tz)
         return due.astimezone(dt.UTC)
+
+
+# What a run the server's stop ended records as its error.
+STOPPED = "stopped when the server stopped"
 
 
 @dataclass
@@ -162,7 +170,7 @@ class ProviderLimits:
                 return
             if wait > LONGEST_WAIT:
                 raise Later(provider, wait)
-            if stop.wait(min(wait, 60)):
+            if stop.wait(min(wait, RECHECK)):
                 raise Stopping
 
 
@@ -173,12 +181,13 @@ class Tasks:
     def __init__(
         self,
         record: RecordFn | None = None,
-        workers: int = 4,
+        workers: int = WORKERS,
         now: Callable[[], dt.datetime] = clock.now,
     ) -> None:
         self._tasks: dict[str, Task] = {}
         self._record = record
-        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mk-task")
+        # The pool's size is tuning S13.4 doesn't name; its threads' name is read by no one.
+        self._pool = ThreadPoolExecutor(workers, "mk-task")  # pragma: no mutate
         self._stop = threading.Event()
         self._now = now
         self._started = now()
@@ -248,7 +257,7 @@ class Tasks:
             try:
                 task.run(ctx)
             except Stopping:
-                run.error = "stopped when the server stopped"
+                run.error = STOPPED
             except Exception as e:
                 # The error's type only: its text may name an account or an amount (S13.7.9).
                 run.error = (
@@ -280,8 +289,11 @@ class Tasks:
                     continue
                 due = task.requested or (task.again_at is not None and task.again_at <= now)
                 if not due and task.schedule is not None:
+                    # A run a stop cut off is made again once the server is back (S13.6): a
+                    # backup's part-made file was cleared at the start.
+                    cut_off = task.last is not None and task.last.error == STOPPED
                     last = task.last.started if task.last else None
-                    due = task.schedule.next_due(last, self._started) <= now
+                    due = cut_off or task.schedule.next_due(last, self._started) <= now
                 if due:
                     self._launch(task)
 

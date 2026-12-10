@@ -57,7 +57,8 @@
    5. **A merger** moves every lot to the acquirer at its ratio. Cash paid besides the shares
       is a gain only as far as the lot's gain goes, worked out from the acquirer's price that
       day (IRC §356); the new shares' basis is the old less the cash plus that gain, and the
-      gain is a row of Form 8949. A merger paid all in cash is a sale of every lot. The cash
+      gain is a row of Form 8949. A merger paid all in cash is a sale of every lot, by the
+      account's lot method as any sale (average cost included, S2.3). The cash
       for each share is asked of every merger, `0` for one paid all in shares (**Min: $0.00**
       fills it in, R3.11): a blank is refused, so cash left out is never read as none.
    6. **A short position** (S3.4) follows the action as a long one does: a symbol change
@@ -158,11 +159,14 @@
       (S8.15).
 9. **Reimbursable** spending: a transaction, or one split of it, can be marked as to be paid
    back, with how much (all of it unless said otherwise) and optionally by whom (*Acme Corp*,
-   *Sam*). It keeps its category, for taxes and reports.
+   *Sam*). It keeps its category, for taxes and reports. A transaction is marked whole or by
+   its parts, never both: a mark on both is refused at the mark (*Paid back whole or by its
+   parts, never both.*).
    1. **Awaiting**: a mark not yet paid back in full is listed under **Awaiting
       reimbursement** (S7.4) with its age, and budgets don't count the part awaited (S7.3.4).
-   2. **Paybacks**: a deposit, not a transfer, of the amount awaited or less, within 90 days
-      after the spending, is offered to pair with it; the owner confirms it or picks another.
+   2. **Paybacks**: a deposit, not a transfer, within 90 days after the spending, is offered
+      to pair with it: one of the amount awaited first, then smaller ones, then larger ones,
+      each oldest first; the owner confirms it or picks another.
       One deposit can pay back several (an expense report). The paired part of a deposit
       doesn't count as income; the rest counts by its category.
    3. **Never paid back**: lowering the amount to what was paid back, or taking the mark off,

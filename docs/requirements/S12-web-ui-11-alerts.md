@@ -43,7 +43,8 @@
           (S7.9), an active projection falling behind (S6.7.5), and the active budget's cash
           before payday (S7.6).
     2. **One alert per cause.** The alerts task looks at every cause every 15 minutes, and at
-       once after any other background task ends but the linked copies' sweeper, reading in one
+       once after any other background task ends but the linked copies' sweeper, the alert
+       summaries and the Watchlist's quote refresh, reading in one
        transaction and writing only what changed. A failing source raises one alert, not one
        per attempt, and a check that fails leaves its alerts as they were. It stays **open**
        while the cause lasts and is **resolved** by itself when the cause clears (the source
@@ -55,14 +56,14 @@
        shows what it is about, since when, a link to the place to fix it, a fix made from the
        alert itself where it has one (**Leave Them Out**), and **Dismiss**. A cause a person
        clears that way resolves its alert at once.
-       Opening the screen marks the user's alerts as seen.
+       Opening the screen marks every alert it lists as seen, resolved ones included.
     4. **The badge** on the Alerts entry counts the open alerts the user has not seen. A new
        alert reaches the badge through the live stream (S12.6) without a reload, with a toast.
     5. **Emails**: each user chooses in Profile how alerts reach them by email:
        1. **each alert**: one email when an alert opens (not when it repeats or resolves);
        2. **daily summary**: one email a day at the time set in Settings › Alerts (07:00 by
-          default, in each user's time zone, S14.9) listing the alerts opened since the last one, and none on a day without
-          any;
+          default, in each user's time zone, S14.9) listing the alerts opened since the last one
+          (the first, those of the 24 hours before it), and none on a day without any;
        3. **none**: on screen only.
 
        Admins start on *each alert*, other users on *daily summary*. Without SMTP set up, the

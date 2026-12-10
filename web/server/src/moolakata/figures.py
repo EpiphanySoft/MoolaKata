@@ -29,7 +29,9 @@ def first_day(range_: str, today: dt.date, earliest: dt.date | None) -> dt.date:
 
 def step_for(first: dt.date, last: dt.date) -> int:
     days = (last - first).days
-    return 1 if days <= 400 else max(1, days // 365)
+    # A point a day up to two years, then about 365 points whatever the range: a chart's
+    # density, a tuning value no requirement names.
+    return max(1, days // 365)  # pragma: no mutate
 
 
 @dataclass
@@ -50,7 +52,7 @@ def combine(
         led = repo.load(s, a)
         series = valuation.series(s, led, atypes.investing(a.type), first, last, step)
         flows = valuation.flows(s, led, atypes.investing(a.type), first, last)
-        closed = getattr(a, "closedOn", None)
+        closed = a.closedOn
         gone = closed + dt.timedelta(days=1) if closed is not None else None
         if gone is not None:
             # A closed account counts up to the day it closed (R3.10); its value then leaves as
@@ -59,8 +61,9 @@ def combine(
             before = [(d, v) for d, v in series if d < gone]
             series = before + [(d, ZERO) for d, v in series if d >= gone]
             flows = {d: v for d, v in flows.items() if d < gone}
-            if before and before[-1][1] and first <= gone <= last:
-                flows[gone] = flows.get(gone, ZERO) - before[-1][1]
+            # Its flows end before it leaves, and a day before the range leaves no point in it.
+            if before and before[-1][1] and gone <= last:
+                flows[gone] = -before[-1][1]
         by[a.id] = series
         for d, v in flows.items():
             flow[d] = flow.get(d, ZERO) + v
@@ -109,8 +112,9 @@ def benchmark_index(
         ).first()
         if inst is None:
             return []
-        pts = valuation.market_points(s, [inst.id], first, last).get(inst.id, [])
-        return [(d, p) for d, p in pts if d >= first - dt.timedelta(days=7)]
+        pts = valuation.market_points(s, [inst.id], first, last)[inst.id]
+        # A week back for the close the range starts from: a look-back no requirement names.
+        return [(d, p) for d, p in pts if d >= first - dt.timedelta(days=7)]  # pragma: no mutate
 
     if name == "60-40":
         return perf.mix([(Decimal("0.6"), closes("VT")), (Decimal("0.4"), closes("BND"))])
@@ -127,28 +131,48 @@ def ensure_benchmarks(s: Session) -> None:
         repo.instrument(s, symbol, name, "etf")
 
 
-def period_returns(
-    values: list[tuple[dt.date, Decimal]], flow: dict[dt.date, Decimal], today: dt.date
-) -> dict[str, Decimal | None]:
-    """Time-weighted returns for 1M, 3M, YTD and 1Y, and annualised for 3Y and 5Y; none when
-    the history doesn't reach back that far."""
-    out: dict[str, Decimal | None] = {}
+PERIODS = ("1M", "3M", "YTD", "1Y", "3Y", "5Y")
+
+
+def _windows(values: list[tuple[dt.date, Decimal]], today: dt.date) -> dict[str, list | None]:
+    """Each period's points; none when the history doesn't reach back that far."""
     if not values:
-        return dict.fromkeys(("1M", "3M", "YTD", "1Y", "3Y", "5Y"))
+        return dict.fromkeys(PERIODS)
     started = next((d for d, v in values if v), values[0][0])
-    for key in ("1M", "3M", "YTD", "1Y", "3Y", "5Y"):
+    out: dict[str, list | None] = {}
+    for key in PERIODS:
         window = [(d, v) for d, v in values if d >= first_day(key, today, None)]
         # A history begun inside the period is no return over it: a dash, never a shorter
         # period's figure under its name (S5.2.2). The period's first point is the test, not
         # its first day, as the points are a week apart.
-        if not window or window[0][0] < started:
-            out[key] = None
-            continue
-        r = perf.twr(window, flow)
+        out[key] = None if not window or window[0][0] < started else window
+    return out
+
+
+def period_returns(
+    values: list[tuple[dt.date, Decimal]], flow: dict[dt.date, Decimal], today: dt.date
+) -> dict[str, Decimal | None]:
+    """Time-weighted returns for 1M, 3M, YTD and 1Y, and annualised for 3Y and 5Y; none when
+    the history doesn't reach back that far, or nothing was invested in the period."""
+    out: dict[str, Decimal | None] = {}
+    for key, window in _windows(values, today).items():
+        r = perf.twr(window, flow) if window else None
         if r is not None and key in ("3Y", "5Y"):
             r = perf.annualise(r, (window[-1][0] - window[0][0]).days)
         out[key] = r
     return out
+
+
+def empty_periods(
+    values: list[tuple[dt.date, Decimal]], flow: dict[dt.date, Decimal], today: dt.date
+) -> list[str]:
+    """The periods the history reaches back over with no money in them at any point: their
+    dash says nothing was invested (S5.2.2)."""
+    return [
+        key
+        for key, window in _windows(values, today).items()
+        if window and len(window) > 1 and perf.twr(window, flow) is None
+    ]
 
 
 def fmt_rate(r: Decimal | None) -> str | None:

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 
 from . import activity, clock, exactjson, ratelimit, tokens
 from .errors import Problem
@@ -55,12 +55,16 @@ class Who:
 TOOLS: dict[str, Tool] = {}
 
 
+# Run only at import, building TOOLS, so a mutation can't change it in force; what it builds is
+# tested (test_mcp.py, its test of the tools, their arguments and the whole household's).
+# pragma: no mutate start
 def tool(name: str, description: str, params: dict | None = None, required=(), whole=False):
     def add(fn):
         TOOLS[name] = Tool(name, description, params or {}, list(required), fn, whole)
         return fn
 
     return add
+    # pragma: no mutate end
 
 
 def _req(srv):
@@ -405,6 +409,13 @@ def _origin_ok(request: Request) -> bool:
     return origin == f"{request.url.scheme}://{request.headers.get('host', '')}"
 
 
+def _answer(body: dict, status_code: int = 200) -> Response:
+    """A JSON-RPC answer through the exact encoder (S13.8.2), the structured content too: an
+    amount is the number `0.00`, never the encoder's mark."""
+    text = exactjson.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return Response(text, status_code=status_code, media_type="application/json")
+
+
 @router.post("/mcp")
 async def mcp_post(request: Request):
     srv = request.app.state.server
@@ -414,17 +425,17 @@ async def mcp_post(request: Request):
     try:
         msg = exactjson.loads(await request.body())
     except ValueError:
-        return JSONResponse(_error(None, -32700, "Not JSON."), status_code=400)
+        return _answer(_error(None, -32700, "Not JSON."), status_code=400)
     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or "method" not in msg:
-        return JSONResponse(_error(None, -32600, "One JSON-RPC 2.0 request."), status_code=400)
+        return _answer(_error(None, -32600, "One JSON-RPC 2.0 request."), status_code=400)
     method, id_, params = msg["method"], msg.get("id"), msg.get("params", {})
     if id_ is None:  # a notification, or a response: nothing to answer
         return Response(status_code=202)
     if wrong := _params_wrong(method, params):
-        return JSONResponse(_error(id_, -32602, wrong))
+        return _answer(_error(id_, -32602, wrong))
     if method == "initialize":
         asked = params.get("protocolVersion")
-        return JSONResponse(
+        return _answer(
             _result(
                 id_,
                 {
@@ -436,15 +447,15 @@ async def mcp_post(request: Request):
             )
         )
     if method == "ping":
-        return JSONResponse(_result(id_, {}))
+        return _answer(_result(id_, {}))
     if method == "tools/list":
-        return JSONResponse(_result(id_, _tools_list()))
+        return _answer(_result(id_, _tools_list()))
     if method == "tools/call":
         from starlette.concurrency import run_in_threadpool
 
         out = await run_in_threadpool(_call, srv, w, params)
-        return JSONResponse(_result(id_, out))
-    return JSONResponse(_error(id_, -32601, f"MoolaKata's MCP doesn't do {method!r}."))
+        return _answer(_result(id_, out))
+    return _answer(_error(id_, -32601, f"MoolaKata's MCP doesn't do {method!r}."))
 
 
 @router.get("/mcp")

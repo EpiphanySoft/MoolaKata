@@ -5,6 +5,7 @@ import pytest
 from moolakata.config import CONFIG_ENV, DEFAULT_CONFIG, RefuseStart, configured, load, parse
 from moolakata.main import main
 
+LOCAL = "127.0.0.1"  # dev mode's --listen default
 BASE = {
     "server": {"name": "home", "mode": "proxy", "trusted_proxies": ["10.0.0.2"]},
     "paths": {"data": "/var/lib/moolakata", "backups": "/var/backups/moolakata"},
@@ -79,6 +80,8 @@ def test_the_config_comes_from_the_file_named_then_the_environment_then_the_defa
     assert configured(str(named), {CONFIG_ENV: text}).name == "from-file"
     with pytest.raises(RefuseStart, match=f"config file {DEFAULT_CONFIG} does not exist"):
         configured(None, {CONFIG_ENV: "  "})
+    with pytest.raises(RefuseStart, match=f"config file {DEFAULT_CONFIG} does not exist"):
+        configured(None, {})  # neither named nor in the environment
     with pytest.raises(RefuseStart, match=f"{CONFIG_ENV} is not valid TOML"):
         configured(None, {CONFIG_ENV: "[server"})
     with pytest.raises(RefuseStart, match=f"{CONFIG_ENV}: unknown key server.colour"):
@@ -110,7 +113,7 @@ def test_a_connection_is_not_closed_after_a_thousand_requests(tmp_path):
     from moolakata.listener import hypercorn_config
     from moolakata.main import dev_config
 
-    hc = hypercorn_config(dev_config(37373, stubs=False, peer=False, base=tmp_path))
+    hc = hypercorn_config(dev_config(37373, stubs=False, peer=False, base=tmp_path, listen=LOCAL))
     assert hc.keep_alive_max_requests >= 1_000_000
 
 
@@ -119,7 +122,7 @@ def test_dev_hostnames_join_the_self_signed_certificate_which_is_remade_to_cover
     from moolakata.listener import _covers, hypercorn_config
     from moolakata.main import dev_config
 
-    hypercorn_config(dev_config(37373, stubs=False, peer=False, base=tmp_path))
+    hypercorn_config(dev_config(37373, stubs=False, peer=False, base=tmp_path, listen=LOCAL))
     cert = tmp_path / "data" / "tls" / "self-signed.crt"
     assert _covers(cert) == {"localhost", "127.0.0.1"}
     first = cert.read_bytes()
@@ -133,7 +136,7 @@ def test_dev_hostnames_join_the_self_signed_certificate_which_is_remade_to_cover
     second = cert.read_bytes()
     assert second != first
 
-    hypercorn_config(dev_config(37373, stubs=False, peer=False, base=tmp_path))
+    hypercorn_config(dev_config(37373, stubs=False, peer=False, base=tmp_path, listen=LOCAL))
     assert cert.read_bytes() == second  # a certificate that covers more is kept
 
 
@@ -505,12 +508,12 @@ def test_dev_mode_refuses_root_and_an_installed_servers_data(tmp_path, monkeypat
 
     from moolakata.main import dev_config, refuse_dev
 
-    refuse_dev(dev_config(37373, stubs=False, peer=False, base=tmp_path))
+    refuse_dev(dev_config(37373, stubs=False, peer=False, base=tmp_path, listen=LOCAL))
     with pytest.raises(RefuseStart, match="dev mode does not run on an installed server's data"):
-        refuse_dev(dev_config(37373, False, False, Path("/var/lib/moolakata/dev")))
+        refuse_dev(dev_config(37373, False, False, Path("/var/lib/moolakata/dev"), listen=LOCAL))
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     with pytest.raises(RefuseStart, match="dev mode does not run as root"):
-        refuse_dev(dev_config(37373, stubs=False, peer=False, base=tmp_path))
+        refuse_dev(dev_config(37373, stubs=False, peer=False, base=tmp_path, listen=LOCAL))
 
 
 def test_a_frozen_dev_server_has_a_fixed_clock_repeatable_ids_and_no_landlock(
@@ -599,6 +602,17 @@ def test_a_command_stopped_by_ctrl_c_ends_as_an_interrupted_one(monkeypatch):
         ({"paths": {"backups": "/b"}}, "test [paths]: [data] must be set to a path"),
         ({"paths": {"data": "", "backups": "/b"}}, "test [paths]: [data] must be set to a path"),
         ({"paths": {"data": "/d", "backups": 5}}, "test [paths]: [backups] must be set to a path"),
+        ({"server": {"name": "home"}}, "test [paths]: [data] must be set to a path"),
+        (
+            {"paths": {"data": "/d", "backups": "/b", "socket": ""}},
+            "test [paths]: [socket] must be set to a path",
+        ),
+        ({"paths": {"data": "d", "backups": "/b"}}, "test: the data path must be absolute"),
+        ({"paths": {"data": "/d", "backups": "b"}}, "test: the backups path must be absolute"),
+        (
+            {"paths": {"data": "/d", "backups": "/b", "socket": "sock"}},
+            "test: the socket path must be absolute",
+        ),
     ],
 )
 def test_a_section_name_or_path_of_the_wrong_kind_refuses_the_start(raw, reason):
@@ -623,3 +637,89 @@ def test_a_config_file_this_account_cant_read_refuses_the_start(tmp_path):
         assert str(e.value) == f"config file {locked} cannot be read by this account"
     finally:
         locked.chmod(0o600)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (
+            {"keys": {"master": "/etc/moolakata/master.key"}},
+            "test: [keys] is not used: the master key is a recovery phrase entered when the server"
+            " starts, never a file, and the keyring records its rotations (S15.4)",
+        ),
+        # A range written from one of its own addresses is still a range, never a bad address.
+        (
+            {"server": {"trusted_proxies": ["10.0.0.3/24"]}},
+            "test: server.trusted_proxies: '10.0.0.3/24' is a range; name the proxy's own"
+            " address, since anything else in a range could pose as it (S13.3)",
+        ),
+        (
+            {"server": {"trusted_proxies": ["10.0.0.2", "nope"]}},
+            "test: server.trusted_proxies: 'nope' is not an address",
+        ),
+        (
+            {"server": {"trusted_proxies": [10]}},
+            "test: server.trusted_proxies: 10 is not an address",
+        ),
+        (
+            {"tls": {"names": ["money.lan", "  "]}},
+            "test: [tls] names must be a list of host names or addresses",
+        ),
+        ({"tls": {"names": [5]}}, "test: [tls] names must be a list of host names or addresses"),
+        (
+            {"paths": {"data": "/d", "backups": "/d/backups"}},
+            "the backup directory is inside the data directory",
+        ),
+    ],
+)
+def test_a_refusal_says_where_and_what_the_operator_must_fix(change, reason):
+    """S13.6: the start is refused on one line an operator acts on, naming the file and the key
+    (S13.3, S15.4)."""
+    raw = {k: dict(v) for k, v in BASE.items()}
+    for k, v in change.items():
+        raw.setdefault(k, {}).update(v)
+    with pytest.raises(RefuseStart) as e:
+        parse(raw, "test")
+    assert str(e.value) == reason
+
+
+def test_a_refusal_of_a_files_content_names_the_file(tmp_path):
+    named = tmp_path / "moolakata.toml"
+    named.write_text('[server]\nname = "home"\n[extra]\n')
+    with pytest.raises(RefuseStart) as e:
+        load(named)
+    assert str(e.value) == f"{named}: unknown section [extra]"
+
+
+@pytest.mark.parametrize("port", [1, 8080, 65535])
+def test_a_port_from_1_to_65535_is_listened_on(port):
+    raw = {"server": {"port": port}, "paths": BASE["paths"]}
+    assert parse(raw, "test").port == port
+
+
+@pytest.mark.parametrize("port", [0, 65536, "8080"])
+def test_a_port_outside_1_to_65535_refuses_the_start(port):
+    raw = {"server": {"port": port}, "paths": BASE["paths"]}
+    with pytest.raises(RefuseStart) as e:
+        parse(raw, "test")
+    assert str(e.value) == "test: server.port must be a port number"
+
+
+def test_what_the_file_leaves_out_takes_its_default():
+    """S13.3: only the data and backup paths must be set; the server is named moolakata, sits
+    behind a proxy on every interface's port 37373, and is reached by host commands at
+    /run/moolakata/sock."""
+    c = parse({"paths": BASE["paths"]}, "test")
+    assert (c.name, c.mode, c.host, c.port, c.trusted_proxies) == (
+        "moolakata",
+        "proxy",
+        "0.0.0.0",
+        37373,
+        (),
+    )
+    assert (c.socket_path, c.tls_cert, c.tls_key, c.cert_names) == (
+        Path("/run/moolakata/sock"),
+        None,
+        None,
+        (),
+    )

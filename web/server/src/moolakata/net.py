@@ -114,18 +114,22 @@ class Guard:
             raise EgressRefused(f"{host} is not a host MoolaKata is set up to reach")
         try:
             addrs = [ipaddress.ip_address(host.strip("[]"))]
+            answers = [str(addrs[0])]
         except ValueError:
             try:
-                addrs = [ipaddress.ip_address(a.split("%")[0]) for a in self._resolver(host, port)]
+                answers = self._resolver(host, port)
             except OSError as e:
                 raise httpx.ConnectError(f"cannot resolve {host}: {e}") from None
+            # Each address is checked without its IPv6 scope (`%eth0`), which the connect
+            # keeps: a link-local node is reached through its interface.
+            addrs = [ipaddress.ip_address(a.split("%")[0]) for a in answers]
         if not addrs:
             raise httpx.ConnectError(f"cannot resolve {host}")
         for a in addrs if not named else ():
             why = _forbidden(a)
             if why:
                 raise EgressRefused(f"{host} resolves to {why}; an admin can allow it by name")
-        return str(addrs[0])
+        return answers[0]
 
     def using(self, use: str | None) -> Using:
         """This guard as one client asks it: each check made for that use."""
@@ -267,11 +271,13 @@ class _Network(httpx.HTTPTransport):
 
     def __init__(self, guard: Using, pins: frozenset[str] | None) -> None:
         super().__init__()
+        # The pool's sizes and how long an idle connection is kept: tuning values no
+        # requirement names.
         self._pool = httpcore.ConnectionPool(
             ssl_context=tls_context(pins),
-            max_connections=10,
-            max_keepalive_connections=5,
-            keepalive_expiry=5.0,
+            max_connections=10,  # pragma: no mutate
+            max_keepalive_connections=5,  # pragma: no mutate
+            keepalive_expiry=5.0,  # pragma: no mutate
             network_backend=_Backend(guard, pins),
         )
 
@@ -337,12 +343,13 @@ class Client(httpx.Client):
         pinned = frozenset(pins) if pins is not None else None
         super().__init__(
             transport=_Transport(network(guard.using(use), pinned), max_bytes),
-            timeout=TIMEOUT,
+            # Which limits is tuning (S13.5 says only "with timeouts"): httpx's own would be
+            # one on each step too.
+            timeout=TIMEOUT,  # pragma: no mutate
             follow_redirects=False,
             headers=headers,
             **kw,
         )
-        self._max = max_bytes
 
     def get_bytes(self, url: str, **kw) -> tuple[httpx.Response, bytes]:
         """GET, its answer read whole: the transport holds it to the ceiling, decoded."""
