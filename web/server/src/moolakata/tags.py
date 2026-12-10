@@ -9,6 +9,7 @@ from . import clock, ids
 from .errors import refuse
 from .store.entities.accounts import RuleTag, Tag, TransactionTag
 from .store.entities.receipts import ReceiptTag
+from .store.sortings import ordered
 
 MAX_LENGTH = 40
 
@@ -52,7 +53,12 @@ def owned(s: Session, owner_id: str, tag_ids: list[str], field: str = "tagIds") 
     found = {
         t.id: t
         for t in s.scalars(
-            select(Tag).where(Tag.id.in_(tag_ids), Tag.ownerId == owner_id, Tag.deleted == false())
+            ordered(
+                select(Tag).where(
+                    Tag.id.in_(tag_ids), Tag.ownerId == owner_id, Tag.deleted == false()
+                ),
+                "default",
+            )
         )
     }
     if any(i not in found for i in tag_ids):
@@ -67,15 +73,18 @@ def of(s: Session, kind: str, owner_id: str, item_ids: list[str]) -> dict[str, l
     if not item_ids:
         return out
     rows = s.execute(
-        select(getattr(entity, key), Tag)
-        .join(Tag, Tag.id == entity.tagId)
-        .where(
-            getattr(entity, key).in_(item_ids),
-            entity.deleted == false(),
-            Tag.ownerId == owner_id,
-            Tag.deleted == false(),
+        ordered(
+            select(getattr(entity, key), Tag)
+            .join(Tag, Tag.id == entity.tagId)
+            .where(
+                getattr(entity, key).in_(item_ids),
+                entity.deleted == false(),
+                Tag.ownerId == owner_id,
+                Tag.deleted == false(),
+            ),
+            "default",
+            model=Tag,
         )
-        .order_by(Tag.name)
     )
     for item_id, tag in rows:
         out.setdefault(item_id, []).append(tag)
@@ -93,9 +102,12 @@ def set_on(s: Session, kind: str, item_id: str, owner_id: str, tag_ids: list[str
     current = {
         row.tagId: row
         for row, _ in s.execute(
-            select(entity, Tag)
-            .join(Tag, Tag.id == entity.tagId)
-            .where(getattr(entity, key) == item_id, Tag.ownerId == owner_id)
+            ordered(
+                select(entity, Tag)
+                .join(Tag, Tag.id == entity.tagId)
+                .where(getattr(entity, key) == item_id, Tag.ownerId == owner_id),
+                "default",
+            )
         )
     }
     now = clock.now()
@@ -130,7 +142,9 @@ def dropped_with(s: Session, tag: Tag, by: str) -> None:
     now = clock.now()
     for entity, _ in LINKS.values():
         for row in s.scalars(
-            select(entity).where(entity.tagId == tag.id, entity.deleted == false())
+            ordered(
+                select(entity).where(entity.tagId == tag.id, entity.deleted == false()), "default"
+            )
         ):
             row.mark_deleted(by, now)
     tag.mark_deleted(by, now)

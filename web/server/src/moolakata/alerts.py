@@ -17,12 +17,13 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, false, or_, select
+from sqlalchemy import and_, false, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from . import clock, ids, settings, timezones
 from .store.entities.alerts import Alert, AlertState
 from .store.entities.users import User
+from .store.sortings import ordered
 
 log = logging.getLogger("moolakata.alerts")
 
@@ -116,10 +117,14 @@ def bitcoin_off_chain(s: Session, server) -> Iterable[Cause]:
     from .store.entities.accounts import Account, Transaction
 
     rows = s.execute(
-        select(Account.id, Account.name, Account.ownerId)
-        .join(Transaction, Transaction.accountId == Account.id)
-        .where(Transaction.offChainAt.is_not(None), Transaction.deleted == false())
-        .distinct()
+        ordered(
+            select(Account.id, Account.name, Account.ownerId)
+            .join(Transaction, Transaction.accountId == Account.id)
+            .where(Transaction.offChainAt.is_not(None), Transaction.deleted == false())
+            .distinct(),
+            "default",
+            model=Account,
+        )
     ).all()
     for account_id, name, owner in rows:
         yield Cause(
@@ -182,7 +187,12 @@ def linked_servers(s: Session, server) -> Iterable[Cause]:
     limit = settings.span(s, "alertSourceMinutes")
     now = clock.now()
     for link in s.scalars(
-        select(Link).where(Link.deleted == false(), Link.state.in_(("active", "pending", "paused")))
+        ordered(
+            select(Link).where(
+                Link.deleted == false(), Link.state.in_(("active", "pending", "paused"))
+            ),
+            "default",
+        )
     ):
         name = link.peerName or "A linked server"
         # At once: the same data is refused again at every exchange until its source changes.
@@ -317,10 +327,13 @@ def connector(s: Session, server) -> Iterable[Cause]:
             since=row.lastReportAt,
         )
     for c in s.scalars(
-        select(Connection).where(
-            Connection.connectorId == row.id,
-            Connection.deleted == false(),
-            Connection.state.in_(("needs-sign-in", "failing")),
+        ordered(
+            select(Connection).where(
+                Connection.connectorId == row.id,
+                Connection.deleted == false(),
+                Connection.state.in_(("needs-sign-in", "failing")),
+            ),
+            "default",
         )
     ):
         needs = c.state == "needs-sign-in"
@@ -453,9 +466,7 @@ def break_glass(s: Session, server) -> Iterable[Cause]:
     so one nobody asked for is noticed."""
     from .store.entities.core import Activity
 
-    at = s.scalars(
-        select(Activity.at).where(Activity.kind == "keys.break-glass").order_by(Activity.at.desc())
-    ).first()
+    at = s.scalar(select(func.max(Activity.at)).where(Activity.kind == "keys.break-glass"))
     if at is not None and clock.now() < at + dt.timedelta(days=BREAK_GLASS_DAYS):
         yield Cause(
             key="keys:break-glass",
@@ -475,13 +486,13 @@ def recovery_phrase(s: Session, server) -> Iterable[Cause]:
     """The yearly check of the master key's recovery phrase (S15.6.5)."""
     from .store.entities.core import Activity
 
-    last = s.scalars(
+    last = s.scalar(
         # Verify key, `keys verify` on the host, or any unlock: each opened the keyring
         # (S15.6.5).
-        select(Activity.at)
-        .where(Activity.kind.in_(("key.verified", "key.checked", "key.unlocked")))
-        .order_by(Activity.at.desc())
-    ).first()
+        select(func.max(Activity.at)).where(
+            Activity.kind.in_(("key.verified", "key.checked", "key.unlocked"))
+        )
+    )
     since = last or server.store.keys.ring.master_created
     due = since + dt.timedelta(days=PHRASE_CHECK_DAYS)
     if clock.now() >= due:
@@ -508,7 +519,9 @@ def accounts(s: Session, server) -> Iterable[Cause]:
 
     today = clock.today()
     rows = s.scalars(
-        select(Account).where(Account.deleted == false(), Account.closedOn.is_(None))
+        ordered(
+            select(Account).where(Account.deleted == false(), Account.closedOn.is_(None)), "default"
+        )
     ).all()
     for a in rows:
         if not reconcile.checked(a.type):
@@ -555,13 +568,18 @@ def imports_left_out(s: Session, server) -> Iterable[Cause]:
     from .store.repos import ledger as repo
 
     rows = s.execute(
-        select(Import, Account)
-        .join(Account, Account.id == Import.accountId)
-        .where(
-            Import.deleted == false(),
-            Account.deleted == false(),
-            Account.closedOn.is_(None),
-            Import.id.in_(select(ImportLeftOut.importId).where(ImportLeftOut.deleted == false())),
+        ordered(
+            select(Import, Account)
+            .join(Account, Account.id == Import.accountId)
+            .where(
+                Import.deleted == false(),
+                Account.deleted == false(),
+                Account.closedOn.is_(None),
+                Import.id.in_(
+                    select(ImportLeftOut.importId).where(ImportLeftOut.deleted == false())
+                ),
+            ),
+            "default",
         )
     ).all()
     for imp, a in rows:
@@ -601,7 +619,9 @@ def act(a: Alert) -> tuple[str | None, str | None]:
 def resolve(s: Session, key: str, resolution: str) -> None:
     """The open alert of a cause a person just cleared, resolved at once rather than at the
     next run of the checks (S12.11.2)."""
-    for a in s.scalars(select(Alert).where(Alert.causeKey == key, Alert.resolvedAt.is_(None))):
+    for a in s.scalars(
+        ordered(select(Alert).where(Alert.causeKey == key, Alert.resolvedAt.is_(None)), "default")
+    ):
         a.resolvedAt, a.resolution = clock.now(), resolution
 
 
@@ -619,7 +639,9 @@ def statement_values(s: Session, server) -> Iterable[Cause]:
 
     today = clock.today()
     for a in s.scalars(
-        select(Account).where(Account.deleted == false(), Account.closedOn.is_(None))
+        ordered(
+            select(Account).where(Account.deleted == false(), Account.closedOn.is_(None)), "default"
+        )
     ):
         if not atypes.investing(a.type):
             continue
@@ -627,7 +649,9 @@ def statement_values(s: Session, server) -> Iterable[Cause]:
         if old is None:
             continue
         imports = s.scalars(
-            select(Import).where(Import.accountId == a.id, Import.deleted == false())
+            ordered(
+                select(Import).where(Import.accountId == a.id, Import.deleted == false()), "default"
+            )
         ).all()
         if expected.overdue(a, imports, today) is not None:
             continue
@@ -656,7 +680,9 @@ def cash_short(s: Session, server) -> Iterable[Cause]:
 
     today = clock.today()
     for u in s.scalars(
-        select(User).where(User.activeBudgetId.is_not(None), User.deleted == false())
+        ordered(
+            select(User).where(User.activeBudgetId.is_not(None), User.deleted == false()), "default"
+        )
     ):
         b_id = budgets.active_id(s, u.id)
         b = s.get(Budget, b_id) if b_id else None
@@ -670,10 +696,13 @@ def cash_short(s: Session, server) -> Iterable[Cause]:
             if a is None or a.type != "checking":
                 continue
             txns = s.scalars(
-                select(Transaction).where(
-                    Transaction.accountId == a.id,
-                    Transaction.deleted == false(),
-                    Transaction.date >= recurring.since(today),
+                ordered(
+                    select(Transaction).where(
+                        Transaction.accountId == a.id,
+                        Transaction.deleted == false(),
+                        Transaction.date >= recurring.since(today),
+                    ),
+                    "oldest first",
                 )
             ).all()
             # Transfers count here: a regular top-up is money in, a card payment money out.
@@ -729,7 +758,11 @@ def projections_behind(s: Session, server) -> Iterable[Cause]:
     from .store.entities.projections import Projection
 
     month_end = clock.today().replace(day=1) - dt.timedelta(days=1)
-    for p in s.scalars(select(Projection).where(Projection.active, Projection.deleted == false())):
+    for p in s.scalars(
+        ordered(
+            select(Projection).where(Projection.active, Projection.deleted == false()), "default"
+        )
+    ):
         if p.baselineAt.date() >= month_end:
             continue
         track = projections.tracking(s, p, p.ownerId, upto=month_end)
@@ -756,7 +789,7 @@ def options_expired(s: Session, server) -> Iterable[Cause]:
     from .store.repos import ledger as repo
 
     today = clock.today()
-    for a in s.scalars(select(Account).where(Account.deleted == false())):
+    for a in s.scalars(ordered(select(Account).where(Account.deleted == false()), "default")):
         if not atypes.investing(a.type):
             continue
         for iid in repo.load(s, a).replay().positions():
@@ -789,7 +822,7 @@ def options_expiring(s: Session, server) -> Iterable[Cause]:
     from .store.repos import ledger as repo
 
     today = clock.today()
-    for a in s.scalars(select(Account).where(Account.deleted == false())):
+    for a in s.scalars(ordered(select(Account).where(Account.deleted == false()), "default")):
         if not atypes.investing(a.type):
             continue
         for iid, qty in repo.load(s, a).replay().positions().items():
@@ -823,7 +856,10 @@ def pledges_due(s: Session, server) -> Iterable[Cause]:
     today = clock.today()
     gifts: dict[tuple[str, int], list[giving.Gift]] = {}
     for o in s.scalars(
-        select(Organisation).where(Organisation.deleted == false(), Organisation.pledge > 0)
+        ordered(
+            select(Organisation).where(Organisation.deleted == false(), Organisation.pledge > 0),
+            "default",
+        )
     ):
         # Every pledge has the period it was set in: the database refuses one without.
         given: list[giving.Gift] = []
@@ -865,8 +901,11 @@ def occasions(s: Session, server) -> Iterable[Cause]:
 
     today = clock.today()
     for u in s.scalars(
-        select(User).where(
-            User.active, User.deleted == false(), User.linkId.is_(None), User.id != ids.SYSTEM
+        ordered(
+            select(User).where(
+                User.active, User.deleted == false(), User.linkId.is_(None), User.id != ids.SYSTEM
+            ),
+            "default",
         )
     ):
         for up in gifts.upcoming(s, u.id, today):
@@ -894,7 +933,10 @@ def share_asked(s: Session, server) -> Iterable[Cause]:
 
     since = clock.now() - dt.timedelta(days=KEEP_RESOLVED_DAYS)
     for a in s.scalars(
-        select(Activity).where(Activity.kind == "person.share-asked", Activity.at > since)
+        ordered(
+            select(Activity).where(Activity.kind == "person.share-asked", Activity.at > since),
+            "default",
+        )
     ):
         p = s.get(Person, a.subjectId)
         asker = s.get(User, a.actorId)
@@ -1062,7 +1104,7 @@ def _held_back(key: str, stems: set[str]) -> bool:
 
 
 def _unresolved(s: Session) -> list[Alert]:
-    return list(s.scalars(select(Alert).where(Alert.resolvedAt.is_(None))))
+    return list(s.scalars(ordered(select(Alert).where(Alert.resolvedAt.is_(None)), "default")))
 
 
 def _sends(s: Session, server) -> bool:
@@ -1125,15 +1167,15 @@ def visible(user_id: str, admin: bool):
     if admin:
         who = or_(who, and_(Alert.userId.is_(None), ~_owned(user_id)))
     cutoff = clock.now() - dt.timedelta(days=KEEP_RESOLVED_DAYS)
-    return (
+    return ordered(
         select(Alert, AlertState)
         .outerjoin(AlertState, and_(AlertState.alertId == Alert.id, AlertState.userId == user_id))
         .where(
             who,
             Alert.openedAt.is_not(None),
             or_(Alert.resolvedAt.is_(None), Alert.resolvedAt > cutoff),
-        )
-        .order_by(Alert.openedAt.desc())
+        ),
+        "default",
     )
 
 
@@ -1196,12 +1238,15 @@ def daily_summaries(server) -> int:
             return 0
         at = settings.time_of(s, "alertSummaryTime")
         users = s.scalars(
-            select(User).where(
-                User.deleted == false(),
-                User.active,
-                User.linkId.is_(None),
-                User.alertEmails == "daily",
-                User.email.is_not(None),
+            ordered(
+                select(User).where(
+                    User.deleted == false(),
+                    User.active,
+                    User.linkId.is_(None),
+                    User.alertEmails == "daily",
+                    User.email.is_not(None),
+                ),
+                "default",
             )
         ).all()
         for u in users:

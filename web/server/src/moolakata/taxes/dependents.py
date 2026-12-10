@@ -11,7 +11,7 @@ from sqlalchemy import false, select
 from sqlalchemy.orm import Session
 
 from .. import ids, people
-from ..people import order, tree
+from ..people import tree
 from ..projections import taxtables
 from ..store.entities.accounts import Account, Transaction
 from ..store.entities.education import Person
@@ -21,6 +21,7 @@ from ..store.entities.taxes import (
     TaxBookFiler,
     TaxDependentAccount,
 )
+from ..store.sortings import ordered, sort_key
 from . import books
 
 CLAIMS = ("qualifying child", "qualifying relative")
@@ -57,9 +58,12 @@ def suggest(descendant: bool, age: int | None, student: bool) -> str:
 def of_book(s: Session, book: TaxBook) -> list[TaxBookDependent]:
     return list(
         s.scalars(
-            select(TaxBookDependent)
-            .where(TaxBookDependent.bookId == book.id, TaxBookDependent.deleted == false())
-            .order_by(TaxBookDependent.createdAt)
+            ordered(
+                select(TaxBookDependent).where(
+                    TaxBookDependent.bookId == book.id, TaxBookDependent.deleted == false()
+                ),
+                "default",
+            )
         )
     )
 
@@ -67,8 +71,12 @@ def of_book(s: Session, book: TaxBook) -> list[TaxBookDependent]:
 def account_ids(s: Session, d: TaxBookDependent) -> list[str]:
     return list(
         s.scalars(
-            select(TaxDependentAccount.accountId).where(
-                TaxDependentAccount.dependentId == d.id, TaxDependentAccount.deleted == false()
+            ordered(
+                select(TaxDependentAccount.accountId).where(
+                    TaxDependentAccount.dependentId == d.id, TaxDependentAccount.deleted == false()
+                ),
+                "default",
+                model=TaxDependentAccount,
             )
         )
     )
@@ -80,7 +88,10 @@ def set_accounts(
     rows = {
         r.accountId: r
         for r in s.scalars(
-            select(TaxDependentAccount).where(TaxDependentAccount.dependentId == d.id)
+            ordered(
+                select(TaxDependentAccount).where(TaxDependentAccount.dependentId == d.id),
+                "default",
+            )
         )
     }
     for acct, r in rows.items():
@@ -96,8 +107,12 @@ def set_accounts(
 
 def filer_people(s: Session, book: TaxBook) -> list[str]:
     who = s.scalars(
-        select(TaxBookFiler.userId).where(
-            TaxBookFiler.bookId == book.id, TaxBookFiler.deleted == false()
+        ordered(
+            select(TaxBookFiler.userId).where(
+                TaxBookFiler.bookId == book.id, TaxBookFiler.deleted == false()
+            ),
+            "default",
+            model=TaxBookFiler,
         )
     )
     # Every user has their person, never kept private: the whole household sees it (S10.10.2).
@@ -154,7 +169,7 @@ def candidates(s: Session, user_id: str, book: TaxBook) -> list[Candidate]:
 
 def _in_order(p: Person, descendant: bool) -> tuple:
     """Children and grandchildren oldest first, anyone else by name (S10.10.7)."""
-    return order.oldest_first_key(p) if descendant else (False, 0, 0, 0, p.name.casefold())
+    return sort_key(Person, "oldest first" if descendant else "default")(p)
 
 
 def is_descendant(s: Session, book: TaxBook, person_id: str) -> bool:
@@ -169,8 +184,11 @@ def is_descendant(s: Session, book: TaxBook, person_id: str) -> bool:
 def _same_year_books(s: Session, book: TaxBook) -> list[TaxBook]:
     return list(
         s.scalars(
-            select(TaxBook).where(
-                TaxBook.year == book.year, TaxBook.deleted == false(), TaxBook.id != book.id
+            ordered(
+                select(TaxBook).where(
+                    TaxBook.year == book.year, TaxBook.deleted == false(), TaxBook.id != book.id
+                ),
+                "default",
             )
         )
     )
@@ -275,13 +293,16 @@ def unearned(s: Session, accounts: list[Account], year: int, gains: Decimal) -> 
     ids = [a.id for a in accounts]
     if ids:
         for t in s.scalars(
-            select(Transaction).where(
-                Transaction.accountId.in_(ids),
-                Transaction.deleted == false(),
-                # A reinvestment's income is its income row; the buy carries none (S2.5).
-                Transaction.kind.in_(("interest", "dividend", "capital-gain")),
-                Transaction.date >= first,
-                Transaction.date <= last,
+            ordered(
+                select(Transaction).where(
+                    Transaction.accountId.in_(ids),
+                    Transaction.deleted == false(),
+                    # A reinvestment's income is its income row; the buy carries none (S2.5).
+                    Transaction.kind.in_(("interest", "dividend", "capital-gain")),
+                    Transaction.date >= first,
+                    Transaction.date <= last,
+                ),
+                "oldest first",
             )
         ):
             if not (t.kind == "dividend" and t.dividendType == "return-of-capital"):
@@ -412,4 +433,4 @@ def left_out(s: Session, book: TaxBook) -> list[str]:
             on = _a_year_on(s, d, book)
             if on is not None and on[1] and d.personId not in have:
                 out[d.personId] = on[0]
-    return [p.name for p in sorted(out.values(), key=order.oldest_first_key)]
+    return [p.name for p in sorted(out.values(), key=sort_key(Person, "oldest first"))]

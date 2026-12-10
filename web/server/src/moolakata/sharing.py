@@ -21,6 +21,7 @@ from .store import scoping
 from .store.entities.accounts import Account, Tag, Transaction, TransactionTag
 from .store.entities.sharing import SHARE_ENTITIES, ItemShare, Portfolio, PortfolioAccount
 from .store.entities.users import User
+from .store.sortings import ordered
 from .store.tables.shares import CLASS_NAMES, CLASSES, SHARES
 
 ALLOWS = ("none", "read", "write")
@@ -73,7 +74,7 @@ def every_share(
     """The live shares of every kind matching `where` (given each kind's entity), a kind at a
     time."""
     for e in SHARE_ENTITIES.values():
-        yield from s.scalars(select(e).where(e.deleted == false(), *where(e)))
+        yield from s.scalars(ordered(select(e).where(e.deleted == false(), *where(e)), "default"))
 
 
 def item(s: Session, kind: str, item_id: str):
@@ -107,20 +108,24 @@ def name_of(s: Session, kind: str, obj) -> str:
 
 def grants(s: Session, kind: str, item_id: str) -> list[ItemShare]:
     e = share_entity(kind)
-    return list(s.scalars(select(e).where(e.targetId == item_id, e.deleted == false())))
+    return list(
+        s.scalars(ordered(select(e).where(e.targetId == item_id, e.deleted == false()), "default"))
+    )
 
 
 def portfolio_accounts(s: Session, portfolio_id: str) -> list[Account]:
     return list(
         s.scalars(
-            select(Account)
-            .join(PortfolioAccount, PortfolioAccount.accountId == Account.id)
-            .where(
-                PortfolioAccount.portfolioId == portfolio_id,
-                PortfolioAccount.deleted == false(),
-                Account.deleted == false(),
+            ordered(
+                select(Account)
+                .join(PortfolioAccount, PortfolioAccount.accountId == Account.id)
+                .where(
+                    PortfolioAccount.portfolioId == portfolio_id,
+                    PortfolioAccount.deleted == false(),
+                    Account.deleted == false(),
+                ),
+                "default",
             )
-            .order_by(Account.name)
         )
     )
 
@@ -171,7 +176,7 @@ def link_live(s: Session, link_id: str) -> bool:
 def remove_link_shares(s: Session, link_id: str, by: str) -> int:
     """When a link ends, by `by` (System when its peer ended it), the shares naming its users
     go (S10.3.3)."""
-    ids_ = [u.id for u in s.scalars(select(User).where(User.linkId == link_id))]
+    ids_ = [u.id for u in s.scalars(ordered(select(User).where(User.linkId == link_id), "default"))]
     if not ids_:
         return 0
     n = 0

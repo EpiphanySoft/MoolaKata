@@ -42,6 +42,7 @@ from ..store.entities.accounts import (
 )
 from ..store.entities.users import User
 from ..store.repos import ledger as repo
+from ..store.sortings import ordered
 from ..taxes import closed
 from . import save
 from .conventions import (
@@ -415,8 +416,11 @@ def _present(s, account_id: str | None) -> Counter:
     return Counter(
         (x.date, x.amount)
         for x in s.scalars(
-            select(Transaction).where(
-                Transaction.accountId == account_id, Transaction.deleted == false()
+            ordered(
+                select(Transaction).where(
+                    Transaction.accountId == account_id, Transaction.deleted == false()
+                ),
+                "oldest first",
             )
         )
     )
@@ -1398,9 +1402,12 @@ def ignored_lines(request: Request, c: Caller = Depends(caller)):
     out = []
     with srv.db.read(user=c.id) as s:
         for row in s.scalars(
-            select(StatementLayout)
-            .where(StatementLayout.ownerId == c.id, StatementLayout.deleted == false())
-            .order_by(StatementLayout.institution)
+            ordered(
+                select(StatementLayout).where(
+                    StatementLayout.ownerId == c.id, StatementLayout.deleted == false()
+                ),
+                "default",
+            )
         ):
             layout = json.loads(row.layout or "{}")
             for start in layout.get("skip", []):
@@ -1439,16 +1446,22 @@ def list_imports(account_id: str, request: Request, c: Caller = Depends(caller))
     with server(request).db.read(user=c.id) as s:
         a, _ = access.account(s, c.id, account_id)
         rows = s.scalars(
-            select(Import)
-            .where(Import.accountId == a.id, Import.deleted == false())
-            .order_by(Import.createdAt.desc())
+            ordered(
+                select(Import).where(Import.accountId == a.id, Import.deleted == false()), "default"
+            )
         ).all()
         # Each importer by name, read as the server: one made inactive since is out of the
         # reader's view, never out of the record (R3.14).
         names = dict(
             s.execute(
                 scoping.unscoped(
-                    select(User.id, User.displayName).where(User.id.in_({i.userId for i in rows})),
+                    ordered(
+                        select(User.id, User.displayName).where(
+                            User.id.in_({i.userId for i in rows})
+                        ),
+                        "default",
+                        model=User,
+                    ),
                     "the names of an account's importers",
                 )
             ).all()
@@ -1481,7 +1494,7 @@ def _left_out_rows(s, c: Caller, imp: Import, account: Account) -> list[LeftOutR
         c.id,
         ImportLeftOut.importId == imp.id,
         ImportLeftOut.deleted == false(),
-        order_by=ImportLeftOut.id,
+        sorting="default",
     )
     return [_left_out_row(x, start, p) for x, p in found]
 

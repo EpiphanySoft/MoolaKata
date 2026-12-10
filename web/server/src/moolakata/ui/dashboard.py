@@ -16,6 +16,7 @@ from ..store import scoping
 from ..store.entities.accounts import Lot, Transaction
 from ..store.entities.budgets import Budget
 from ..store.repos import ledger as repo
+from ..store.sortings import ordered
 from .conventions import ExactRoute, Model, Money, SaidText
 from .deps import Caller, caller, server
 from .portfolios import AllocationSlice
@@ -195,10 +196,13 @@ def _upcoming(s, mine: list, today: dt.date) -> list[Upcoming]:
         if not cash and a.type != "credit-card":
             continue
         txns = s.scalars(
-            select(Transaction).where(
-                Transaction.accountId == a.id,
-                Transaction.deleted == false(),
-                Transaction.date >= recurring.since(today),
+            ordered(
+                select(Transaction).where(
+                    Transaction.accountId == a.id,
+                    Transaction.deleted == false(),
+                    Transaction.date >= recurring.since(today),
+                ),
+                "oldest first",
             )
         ).all()
         seen = [recurring.WithTransfers(t) for t in txns] if cash else txns
@@ -387,13 +391,14 @@ def _sources(s, c: Caller, dev: bool) -> list[Attention]:
     # label and state are what the alert raised to them says too (S18.5.3).
     with scoping.as_server(s, "the Connections keeping a user's accounts current", False) as w:
         for row in w.scalars(
-            select(Connection)
-            .where(
-                Connection.deleted == false(),
-                Connection.state.in_(("needs-sign-in", "failing")),
-                (Connection.ownerId == c.id) | Connection.id.in_(keeping),
+            ordered(
+                select(Connection).where(
+                    Connection.deleted == false(),
+                    Connection.state.in_(("needs-sign-in", "failing")),
+                    (Connection.ownerId == c.id) | Connection.id.in_(keeping),
+                ),
+                "default",
             )
-            .order_by(Connection.label)
         ):
             needs = row.state == "needs-sign-in"
             out.append(

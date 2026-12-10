@@ -41,6 +41,7 @@ from ..store.entities.accounts import (
     TransactionTag,
 )
 from ..store.repos import ledger as repo
+from ..store.sortings import ordered, sort_key
 from ..store.tables.accounts import TXN_KINDS
 from ..store.types import Cents
 from . import save
@@ -188,52 +189,68 @@ def shape(
     accounts = {
         a.id: a
         for a in s.scalars(
-            select(Account).where(
-                Account.id.in_(
-                    {t.accountId for t in rows}
-                    | {
-                        t2.accountId
-                        for t2 in s.scalars(
-                            select(Transaction).where(
-                                Transaction.id.in_([t.transferId for t in rows if t.transferId])
+            ordered(
+                select(Account).where(
+                    Account.id.in_(
+                        {t.accountId for t in rows}
+                        | {
+                            t2.accountId
+                            for t2 in s.scalars(
+                                ordered(
+                                    select(Transaction).where(
+                                        Transaction.id.in_(
+                                            [t.transferId for t in rows if t.transferId]
+                                        )
+                                    ),
+                                    "oldest first",
+                                )
                             )
-                        )
-                    }
-                )
+                        }
+                    )
+                ),
+                "default",
             )
         )
     }
     other_acct = {
         t.id: t.accountId
         for t in s.scalars(
-            select(Transaction).where(
-                Transaction.id.in_([t.transferId for t in rows if t.transferId])
+            ordered(
+                select(Transaction).where(
+                    Transaction.id.in_([t.transferId for t in rows if t.transferId])
+                ),
+                "oldest first",
             )
         )
     }
     insts = {
         i.id: i
         for i in s.scalars(
-            select(Instrument).where(
-                Instrument.id.in_({t.instrumentId for t in rows if t.instrumentId})
+            ordered(
+                select(Instrument).where(
+                    Instrument.id.in_({t.instrumentId for t in rows if t.instrumentId})
+                ),
+                "default",
             )
         )
     }
     splits: dict[str, list[Split]] = {}
     if ids_:
         for sp in s.scalars(
-            select(Split)
-            .where(Split.transactionId.in_(ids_), Split.deleted == false())
-            .order_by(Split.id)
+            ordered(
+                select(Split).where(Split.transactionId.in_(ids_), Split.deleted == false()),
+                "default",
+            )
         ):
             splits.setdefault(sp.transactionId, []).append(sp)
     # A sale's lots picked, and a gift of shares' lots given (S2.3, S7.9.3), in the order picked.
     picked: dict[str, list[LotPick]] = {}
     if ids_:
         for p in s.scalars(
-            select(LotPick)
-            .where(LotPick.saleId.in_(ids_), LotPick.deleted == false())
-            .order_by(LotPick.id)
+            ordered(
+                select(LotPick).where(LotPick.saleId.in_(ids_), LotPick.deleted == false()),
+                "default",
+            )
         ):
             picked.setdefault(p.saleId, []).append(p)
     tagged = _tags(s, user_id, ids_)
@@ -243,7 +260,9 @@ def shape(
     # their lots as typed, which the dialog edits (S2.2).
     by_move: dict[str, list[Lot]] = {}
     for lot in s.scalars(
-        select(Lot).where(Lot.transactionId.in_(moved_in), Lot.deleted == false())
+        ordered(
+            select(Lot).where(Lot.transactionId.in_(moved_in), Lot.deleted == false()), "default"
+        )
     ):
         by_move.setdefault(lot.transactionId, []).append(lot)
     bases = {
@@ -255,7 +274,9 @@ def shape(
     attached = receipt_store.receipts_of(s, ids_)
     finished = {
         r.id
-        for r in s.scalars(select(Reconciliation).where(Reconciliation.finishedAt.is_not(None)))
+        for r in s.scalars(
+            ordered(select(Reconciliation).where(Reconciliation.finishedAt.is_not(None)), "default")
+        )
     }
     out = []
     for t in rows:
@@ -336,6 +357,17 @@ def _size_bounds(least: str | None, most: str | None) -> tuple[Decimal | None, D
     return lo, hi
 
 
+# The orders a list of transactions is asked for in, each a declared sorting (docs/schema.md §9).
+SORTS = {
+    "-date": "default",
+    "date": "oldest first",
+    "amount": "by amount",
+    "-amount": "by amount, largest first",
+    "payee": "by payee",
+    "-payee": "by payee, Z to A",
+}
+
+
 @router.get("/transactions", response_model=Page[TxnOut])
 def list_transactions(
     request: Request,
@@ -403,13 +435,7 @@ def list_transactions(
                     )
                 )
             )
-        field = sort.lstrip("-")
-        desc = sort.startswith("-")
-        col = {"date": Transaction.date, "amount": Transaction.amount, "payee": Transaction.payee}[
-            field
-        ]
-        order = [col.desc(), Transaction.id.desc()] if desc else [col.asc(), Transaction.id]
-        rows, total = paging.query(s, q.order_by(*order))
+        rows, total = paging.query(s, ordered(q, SORTS[sort]))
         return paging.wrap(shape(s, c.id, rows, visible), total)
 
 
@@ -699,9 +725,12 @@ def _picks_dropped(ctx, held: dict[str, Decimal], gone: set[str], t: Transaction
     it takes its lots by once its picks go (S2.3); confirmed, they are deleted, before their
     lot is."""
     picks = ctx.s.scalars(
-        select(LotPick)
-        .join(Lot, Lot.id == LotPick.lotId)
-        .where(Lot.transactionId == t.id, Lot.deleted == false(), LotPick.deleted == false())
+        ordered(
+            select(LotPick)
+            .join(Lot, Lot.id == LotPick.lotId)
+            .where(Lot.transactionId == t.id, Lot.deleted == false(), LotPick.deleted == false()),
+            "default",
+        )
     )
     dropped = [p for p in picks if p.lotId in gone or p.quantity > held[p.lotId]]
     if not dropped:
@@ -868,9 +897,7 @@ def _fixed_by_action(s: Session, t: Transaction) -> str | None:
 def _live_lots(s: Session, t: Transaction) -> list[Lot]:
     return list(
         s.scalars(
-            select(Lot)
-            .where(Lot.transactionId == t.id, Lot.deleted == false())
-            .order_by(Lot.acquiredOn, Lot.id)
+            ordered(select(Lot).where(Lot.transactionId == t.id, Lot.deleted == false()), "default")
         )
     )
 
@@ -1008,8 +1035,11 @@ def delete_txn(ctx, t: Transaction, a: Account) -> None:
     if t.kind in ("assign", "exercise"):
         # Its stock trades and the deliverable's cash go with it (S3.4); the dialog asks.
         for leg in s.scalars(
-            select(Transaction).where(
-                Transaction.optionTransactionId == t.id, Transaction.deleted == false()
+            ordered(
+                select(Transaction).where(
+                    Transaction.optionTransactionId == t.id, Transaction.deleted == false()
+                ),
+                "oldest first",
             )
         ):
             repo.unlink_transfer(s, leg)
@@ -1055,7 +1085,12 @@ def categorise(body: Categorise, request: Request, c: Caller = Depends(caller)):
                 raise refuse("categoryId", "category-unknown", "Choose a category.")
         per_account: dict[str, int] = {}
         for t in s.scalars(
-            select(Transaction).where(Transaction.id.in_(body.ids), Transaction.deleted == false())
+            ordered(
+                select(Transaction).where(
+                    Transaction.id.in_(body.ids), Transaction.deleted == false()
+                ),
+                "oldest first",
+            )
         ):
             a, _ = access.account(s, c.id, t.accountId, "write")
             if t.categoryId != body.categoryId:
@@ -1091,8 +1126,11 @@ def both_real(txn_id: str, request: Request, c: Caller = Depends(caller)):
         a, held = access.account(s, c.id, t.accountId, "write")
         txns = list(
             s.scalars(
-                select(Transaction).where(
-                    Transaction.accountId == t.accountId, Transaction.deleted == false()
+                ordered(
+                    select(Transaction).where(
+                        Transaction.accountId == t.accountId, Transaction.deleted == false()
+                    ),
+                    "oldest first",
                 )
             )
         )
@@ -1207,12 +1245,15 @@ def _left_out_of(s: Session, c: Caller, t: Transaction) -> list[str]:
     """The budgets the caller sees that leave the transaction out."""
     from ..store.entities.budgets import Budget, BudgetLeaveOut
 
-    seen = {b.id for b, _ in access.listing(s, Budget, c.id)}
+    seen = {b.id for b, _ in access.listing(s, Budget, c.id, sorting="default")}
     return sorted(
         x.budgetId
         for x in s.scalars(
-            select(BudgetLeaveOut).where(
-                BudgetLeaveOut.transactionId == t.id, BudgetLeaveOut.deleted == false()
+            ordered(
+                select(BudgetLeaveOut).where(
+                    BudgetLeaveOut.transactionId == t.id, BudgetLeaveOut.deleted == false()
+                ),
+                "default",
             )
         )
         if x.budgetId in seen
@@ -1277,7 +1318,10 @@ def _parts_add_up(ctx, t: Transaction) -> None:
             return
         parts = list(
             ctx.s.scalars(
-                select(Split).where(Split.transactionId == t.id, Split.deleted == false())
+                ordered(
+                    select(Split).where(Split.transactionId == t.id, Split.deleted == false()),
+                    "default",
+                )
             )
         )
         _deductible_fits(ctx.s, t, parts)
@@ -1417,7 +1461,9 @@ def _txn_editable(ctx, record_id: str) -> Transaction:
 def _lots_of(s: Session, t: Transaction) -> list[TransferLot] | None:
     """A transfer-in's lots as typed; none while its day bought is missing."""
     return _typed_lots(
-        s.scalars(select(Lot).where(Lot.transactionId == t.id, Lot.deleted == false()))
+        s.scalars(
+            ordered(select(Lot).where(Lot.transactionId == t.id, Lot.deleted == false()), "default")
+        )
     )
 
 
@@ -1428,7 +1474,7 @@ def _typed_lots(rows) -> list[TransferLot] | None:
     if not rows or any(x.acquiredMissing for x in rows):
         return None
     return [TransferLot(acquiredOn=x.acquiredOn, quantity=x.quantity, costBasis=x.costBasis)
-            for x in sorted(rows, key=lambda x: (x.acquiredOn, x.id))]  # fmt: skip
+            for x in sorted(rows, key=sort_key(Lot))]  # fmt: skip
 
 
 def _basis_moved_in(s: Session, t: Transaction) -> Decimal | None:
@@ -1614,7 +1660,11 @@ def _split_values(body: SplitRecord) -> dict:
 def _split_create(ctx, record_id: str, body: SplitRecord) -> None:
     t, _ = _split_checked(ctx, body)
     _reconciled(ctx, t)
-    ctx.s.add(Split(id=record_id, transactionId=t.id, **_split_values(body)))
+    # After every part the transaction has had, so a save's parts keep the order they came in
+    # (S2.6): its creates are made in the order the browser sent them.
+    last = ctx.s.scalar(select(func.max(Split.position)).where(Split.transactionId == t.id))
+    position = 0 if last is None else last + 1
+    ctx.s.add(Split(id=record_id, transactionId=t.id, position=position, **_split_values(body)))
     _parts_add_up(ctx, t)
 
 
@@ -1699,7 +1749,12 @@ def _picks_fit(ctx, t: Transaction, a: Account) -> None:
         if t.deleted:
             return
         picks = list(
-            ctx.s.scalars(select(LotPick).where(LotPick.saleId == t.id, LotPick.deleted == false()))
+            ctx.s.scalars(
+                ordered(
+                    select(LotPick).where(LotPick.saleId == t.id, LotPick.deleted == false()),
+                    "default",
+                )
+            )
         )
         if sum((p.quantity for p in picks), Decimal(0)) > abs(t.quantity or 0):
             raise refuse("quantity", "picks-over", "The lots picked come to more than the sale.")
@@ -1791,7 +1846,12 @@ def lot_choices(
     symbols = {
         i.id: i.symbol
         for i in s.scalars(
-            select(Instrument).where(Instrument.id.in_({p[0].instrumentId for p in whole.values()}))
+            ordered(
+                select(Instrument).where(
+                    Instrument.id.in_({p[0].instrumentId for p in whole.values()})
+                ),
+                "default",
+            )
         )
     }
     out = []

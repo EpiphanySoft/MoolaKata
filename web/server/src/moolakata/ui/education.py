@@ -18,6 +18,7 @@ from ..store.entities.education import Contribution, EducationPlan, Person, Qual
 from ..store.entities.projections import Projection
 from ..store.entities.users import User
 from ..store.repos import ledger as repo
+from ..store.sortings import ordered, sort_key
 from . import save
 from .conventions import Access, ExactRoute, IdOf, Model, Money
 from .deps import Caller, caller, server
@@ -268,9 +269,12 @@ def contributions_view(s, a: Account) -> ContributionsView:
     tags = {
         t.transactionId: t
         for t in s.scalars(
-            select(Contribution).where(
-                Contribution.transactionId.in_([r.transactionId for r in rows]),
-                Contribution.deleted == false(),
+            ordered(
+                select(Contribution).where(
+                    Contribution.transactionId.in_([r.transactionId for r in rows]),
+                    Contribution.deleted == false(),
+                ),
+                "default",
             )
         )
     }
@@ -568,7 +572,7 @@ def _goals(s, c: Caller, b: education.Beneficiary) -> list[Projection]:
         who = json.loads(p.inputs).get("beneficiary") or {}
         if who.get("kind") == b.kind and who.get("id") == b.id:
             out.append(p)
-    return sorted(out, key=lambda p: (not p.active, p.createdAt))
+    return sorted(out, key=sort_key(Projection, "active first"))
 
 
 @router.get("/accounts/{account_id}/goal", response_model=GoalView)

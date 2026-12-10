@@ -15,6 +15,7 @@ from ..links.copy import CopyError
 from ..store.entities.links import Link, LinkedItem
 from ..store.entities.users import User
 from ..store.rows import by_key
+from ..store.sortings import ordered
 from . import save
 from .conventions import ExactRoute, IdOf, Model
 from .deps import Caller, caller, server
@@ -55,7 +56,7 @@ class Unlock(Model):
 
 def _mine(s, user_id: str) -> dict[str, int]:
     out: dict[str, int] = {}
-    for row in s.scalars(select(LinkedItem)):
+    for row in s.scalars(ordered(select(LinkedItem), "default")):
         if user_id in json.loads(row.viewers):
             out[row.linkId] = out.get(row.linkId, 0) + 1
     return out
@@ -66,7 +67,10 @@ def _chosen(s, user_id: str) -> dict:
     from ..store.entities.links import LinkColour
 
     rows = s.scalars(
-        select(LinkColour).where(LinkColour.userId == user_id, LinkColour.deleted == false())
+        ordered(
+            select(LinkColour).where(LinkColour.userId == user_id, LinkColour.deleted == false()),
+            "default",
+        )
     )
     return {r.linkId: r for r in rows}
 
@@ -78,7 +82,12 @@ def _colours(s, user_id: str, link_ids: list[str]) -> dict[str, str]:
     chosen = {
         r.linkId: r.colour
         for r in s.scalars(
-            select(LinkColour).where(LinkColour.userId == user_id, LinkColour.deleted == false())
+            ordered(
+                select(LinkColour).where(
+                    LinkColour.userId == user_id, LinkColour.deleted == false()
+                ),
+                "default",
+            )
         )
     }
     out, used = {}, set(chosen.values())
@@ -113,10 +122,13 @@ def households(request: Request, c: Caller = Depends(caller)):
     with srv.db.read(user=c.id) as s:
         mine = _mine(s, c.id)
         rows = s.scalars(
-            select(Link).where(
-                Link.id.in_(list(mine)),
-                Link.deleted == false(),
-                Link.state.in_(("active", "paused")),
+            ordered(
+                select(Link).where(
+                    Link.id.in_(list(mine)),
+                    Link.deleted == false(),
+                    Link.state.in_(("active", "paused")),
+                ),
+                "default",
             )
         )
         rows = list(rows)
@@ -321,12 +333,14 @@ def items(link_id: str, request: Request, c: Caller = Depends(caller)):
         rows = {
             r.itemId: exactjson.marked(exactjson.loads(r.body))
             for r in conn.execute(
-                select(copydb.Doc).where(copydb.Doc.c.path == "", copydb.Doc.c.viewer == c.id)
+                ordered(
+                    select(copydb.Doc).where(copydb.Doc.c.path == "", copydb.Doc.c.viewer == c.id),
+                    "default",
+                    model=copydb.Doc,
+                )
             )
         }
-        for it in conn.execute(
-            select(copydb.Item).order_by(copydb.Item.c.kind, copydb.Item.c.name)
-        ):
+        for it in conn.execute(ordered(select(copydb.Item), "default", model=copydb.Item)):
             if c.id not in json.loads(it.viewers or "[]"):
                 continue
             out.append(
@@ -376,7 +390,9 @@ def _mine_items(conn, user_id: str) -> set[str]:
 
     return {
         r.id
-        for r in conn.execute(select(copydb.Item.c.id, copydb.Item.c.viewers))
+        for r in conn.execute(
+            ordered(select(copydb.Item.c.id, copydb.Item.c.viewers), "default", model=copydb.Item)
+        )
         if user_id in json.loads(r.viewers)
     }
 
@@ -401,7 +417,7 @@ def files(link_id: str, request: Request, c: Caller = Depends(caller)):
                 meta=json.loads(r.meta or "{}"),
                 arrived=bool(r.fileName),
             )
-            for r in conn.execute(select(copydb.File))
+            for r in conn.execute(ordered(select(copydb.File), "default", model=copydb.File))
             if r.itemId in mine
         ]
 

@@ -24,6 +24,7 @@ from ..store.entities.accounts import (
 from ..store.entities.prices import Price
 from ..store.repos import ledger as repo
 from ..store.repos import secrets as secret_repo
+from ..store.sortings import ordered
 from . import sources, wallet
 from .sources import SAT, Config, SourceError
 
@@ -115,7 +116,11 @@ def sync_account(server, account_id: str) -> Recorded:
             for t in txs.values():
                 for a in t.addresses:
                     counts[a] = counts.get(a, 0) + 1
-            for r in s.scalars(select(WalletAddress).where(WalletAddress.accountId == account_id)):
+            for r in s.scalars(
+                ordered(
+                    select(WalletAddress).where(WalletAddress.accountId == account_id), "default"
+                )
+            ):
                 r.used = r.used or r.address in used
                 r.txCount = counts.get(r.address, 0)
                 r.checkedAt = now
@@ -189,11 +194,14 @@ def _fee(s, a, btc, out: Transaction, fee_sats: int, txid: str) -> None:
 def revalue_fees(s, account_id: str) -> None:
     """Fees recorded before bitcoin had their day's price, valued now that it has one."""
     rows = s.scalars(
-        select(Transaction).where(
-            Transaction.accountId == account_id,
-            Transaction.fitId.like("btcfee:%"),
-            Transaction.amount == 0,
-            Transaction.deleted == false(),
+        ordered(
+            select(Transaction).where(
+                Transaction.accountId == account_id,
+                Transaction.fitId.like("btcfee:%"),
+                Transaction.amount == 0,
+                Transaction.deleted == false(),
+            ),
+            "oldest first",
         )
     ).all()
     for t in rows:
@@ -275,10 +283,13 @@ def _keep_moments(s, account_id: str, txs: list[sources.Tx]) -> None:
     date stays, as a correction of a time zone dates again only what has one (S1.6.2.6.1)."""
     moments = {f"btc:{t.txid}": t.confirmedAt for t in txs if t.confirmedAt is not None}
     for r in s.scalars(
-        select(Transaction).where(
-            Transaction.accountId == account_id,
-            Transaction.fitId.in_(moments),
-            Transaction.confirmedAt.is_(None),
+        ordered(
+            select(Transaction).where(
+                Transaction.accountId == account_id,
+                Transaction.fitId.in_(moments),
+                Transaction.confirmedAt.is_(None),
+            ),
+            "oldest first",
         )
     ):
         r.confirmedAt = moments[r.fitId]
@@ -291,14 +302,22 @@ def link_keys(s, account_id: str, txs: list[sources.Tx]) -> None:
     key_of = {r.address: r.keyId for r in wallet.addresses_of(s, account_id)}
     by_fit = {f"btc:{t.txid}": t for t in txs}
     rows = s.execute(
-        select(Transaction.id, Transaction.fitId).where(
-            Transaction.accountId == account_id, Transaction.fitId.in_(by_fit)
+        ordered(
+            select(Transaction.id, Transaction.fitId).where(
+                Transaction.accountId == account_id, Transaction.fitId.in_(by_fit)
+            ),
+            "oldest first",
+            model=Transaction,
         )
     ).all()
     have = set(
         s.execute(
-            select(TransactionWalletKey.transactionId, TransactionWalletKey.walletKeyId).where(
-                TransactionWalletKey.transactionId.in_([r.id for r in rows])
+            ordered(
+                select(TransactionWalletKey.transactionId, TransactionWalletKey.walletKeyId).where(
+                    TransactionWalletKey.transactionId.in_([r.id for r in rows])
+                ),
+                "default",
+                model=TransactionWalletKey,
             )
         ).all()
     )
@@ -323,8 +342,11 @@ def mark_gone(s, account_id: str, txs: list[sources.Tx]) -> None:
     read = Transaction.fitId.like("btc:%")  # pragma: no mutate
     recorded = list(
         s.scalars(
-            select(Transaction).where(
-                Transaction.accountId == account_id, read, Transaction.deleted == false()
+            ordered(
+                select(Transaction).where(
+                    Transaction.accountId == account_id, read, Transaction.deleted == false()
+                ),
+                "oldest first",
             )
         )
     )
@@ -332,9 +354,13 @@ def mark_gone(s, account_id: str, txs: list[sources.Tx]) -> None:
     these = TransactionWalletKey.transactionId.in_([r.id for r in recorded])  # pragma: no mutate
     keys: dict[str, set[str]] = {}
     for txn_id, value in s.execute(
-        select(TransactionWalletKey.transactionId, WalletKey.value)
-        .join(WalletKey)
-        .where(these & (TransactionWalletKey.deleted == false()))
+        ordered(
+            select(TransactionWalletKey.transactionId, WalletKey.value)
+            .join(WalletKey)
+            .where(these & (TransactionWalletKey.deleted == false())),
+            "default",
+            model=TransactionWalletKey,
+        )
     ):
         keys.setdefault(txn_id, set()).add(value)
     now = clock.now()
@@ -360,10 +386,14 @@ def sync_all(server, ctx=None) -> str | None:
             return None
         wallets = list(
             s.scalars(
-                select(Account.id).where(
-                    Account.type == "crypto-wallet",
-                    Account.deleted == false(),
-                    Account.closedOn.is_(None),
+                ordered(
+                    select(Account.id).where(
+                        Account.type == "crypto-wallet",
+                        Account.deleted == false(),
+                        Account.closedOn.is_(None),
+                    ),
+                    "default",
+                    model=Account,
                 )
             )
         )

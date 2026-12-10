@@ -17,6 +17,7 @@ from .. import activity, clock, ids, settings
 from ..errors import FieldError, Problem, refuse, refuse_all
 from ..mail import Email, link
 from ..store.entities.users import SignupRequest, User, UserGroup
+from ..store.sortings import ordered
 from . import passwords
 from .tokens import digest, new_token
 from .users import (
@@ -63,10 +64,13 @@ def prune(s: Db) -> int:
     """The hourly prune: a request whose link lapsed unopened keeps no password hash, as an
     expired token is removed (schema.md §4.4.1); the request stays as the record of it."""
     lapsed = s.scalars(
-        select(SignupRequest).where(
-            SignupRequest.status == "confirming",
-            SignupRequest.confirmBy <= clock.now(),
-            SignupRequest.passwordHash.is_not(None),
+        ordered(
+            select(SignupRequest).where(
+                SignupRequest.status == "confirming",
+                SignupRequest.confirmBy <= clock.now(),
+                SignupRequest.passwordHash.is_not(None),
+            ),
+            "default",
         )
     ).all()
     for req in lapsed:
@@ -200,9 +204,12 @@ def confirm(s: Db, token: str, username: str | None = None) -> SignupRequest:
 def waiting(s: Db) -> list[SignupRequest]:
     return list(
         s.scalars(
-            select(SignupRequest)
-            .where(SignupRequest.status == "waiting", SignupRequest.deleted == false())
-            .order_by(SignupRequest.confirmedAt)
+            ordered(
+                select(SignupRequest).where(
+                    SignupRequest.status == "waiting", SignupRequest.deleted == false()
+                ),
+                "default",
+            )
         )
     )
 
@@ -229,7 +236,9 @@ def approve(s: Db, svc: Services, by: User, request_id: str, group_ids: list[str
         )
     if by_login(s, req.email) is not None:
         raise refuse(None, "email-taken", f"{req.email} already has an account.", 409)
-    known = {g.id for g in s.scalars(select(Group).where(Group.deleted == false()))}
+    known = {
+        g.id for g in s.scalars(ordered(select(Group).where(Group.deleted == false()), "default"))
+    }
     if any(g not in known for g in group_ids):
         raise refuse("groupIds", "group-unknown", "Choose existing groups.")
     from .. import people

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from . import activity, clock, ids, timezones
 from .store.entities.accounts import Account, Transaction
 from .store.entities.users import User, UserTimeZone
+from .store.sortings import ordered
 
 # The date the time zone a user had before their first change is kept from, and the earliest
 # a change may be from (R3.11): as far back as a birthday's year goes (S12.2.16).
@@ -32,9 +33,12 @@ def entries(s: Session, user_id: str) -> list[UserTimeZone]:
     """The user's live entries, oldest first."""
     return list(
         s.scalars(
-            select(UserTimeZone)
-            .where(UserTimeZone.userId == user_id, UserTimeZone.deleted == false())
-            .order_by(UserTimeZone.since)
+            ordered(
+                select(UserTimeZone).where(
+                    UserTimeZone.userId == user_id, UserTimeZone.deleted == false()
+                ),
+                "default",
+            )
         )
     )
 
@@ -99,14 +103,17 @@ def _redate(
     s: Session, user_id: str, before: list[UserTimeZone], was: str, name: str, begins: dt.datetime
 ) -> int:
     rows = s.scalars(
-        select(Transaction)
-        .join(Account, Account.id == Transaction.accountId)
-        .where(
-            Account.ownerId == user_id,
-            Account.type == "crypto-wallet",
-            Transaction.fitId.like("btc:%"),
-            Transaction.confirmedAt >= begins,
-            Transaction.deleted == false(),
+        ordered(
+            select(Transaction)
+            .join(Account, Account.id == Transaction.accountId)
+            .where(
+                Account.ownerId == user_id,
+                Account.type == "crypto-wallet",
+                Transaction.fitId.like("btc:%"),
+                Transaction.confirmedAt >= begins,
+                Transaction.deleted == false(),
+            ),
+            "oldest first",
         )
     ).all()
     new = zone(name)
@@ -122,10 +129,13 @@ def _redate(
         r.date = day
         txid = r.fitId.removeprefix("btc:")
         for f in s.scalars(
-            select(Transaction).where(
-                Transaction.accountId == r.accountId,
-                Transaction.fitId.in_((f"btcfee:{txid}", f"btcfeecash:{txid}")),
-                Transaction.deleted == false(),
+            ordered(
+                select(Transaction).where(
+                    Transaction.accountId == r.accountId,
+                    Transaction.fitId.in_((f"btcfee:{txid}", f"btcfeecash:{txid}")),
+                    Transaction.deleted == false(),
+                ),
+                "oldest first",
             )
         ):
             # The fee's sale is at its new day's price: valued again below, as one waiting.

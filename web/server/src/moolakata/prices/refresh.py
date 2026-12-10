@@ -23,6 +23,7 @@ from ..store.entities.assets import Item
 from ..store.entities.prices import Price, PriceSource, WatchedInstrument
 from ..store.entities.users import User
 from ..store.repos import secrets as secret_repo
+from ..store.sortings import ordered, sort_key
 from ..store.tables import prices as prices_table
 from ..tasks import Later, Stopping, TaskContext
 from .base import SOURCES, NotListed, Ref, SourceError, TickerSource
@@ -47,9 +48,14 @@ def stored_closes(
         .subquery()
     )
     rows = s.execute(
-        select(Price, Instrument.instrumentClass)
-        .join(latest, and_(latest.c.instrumentId == Price.instrumentId, latest.c.d == Price.date))
-        .join(Instrument)
+        ordered(
+            select(Price, Instrument.instrumentClass)
+            .join(
+                latest, and_(latest.c.instrumentId == Price.instrumentId, latest.c.d == Price.date)
+            )
+            .join(Instrument),
+            "default",
+        )
     ).all()
     today = clock.today()
     return {
@@ -68,14 +74,15 @@ def close_history(
 ) -> dict[str, list[tuple[dt.date, Decimal]]]:
     out: dict[str, list[tuple[dt.date, Decimal]]] = {}
     for p in s.scalars(
-        select(Price)
-        .where(
-            Price.instrumentId.in_(instrument_ids),
-            Price.date > first,
-            Price.date <= last,
-            Price.deleted == false(),
+        ordered(
+            select(Price).where(
+                Price.instrumentId.in_(instrument_ids),
+                Price.date > first,
+                Price.date <= last,
+                Price.deleted == false(),
+            ),
+            "default",
         )
-        .order_by(Price.date)
     ):
         out.setdefault(p.instrumentId, []).append((p.date, p.close))
     return out
@@ -104,7 +111,10 @@ def preference(src: PriceSource) -> dict[str, int]:
 
 def enabled(s: Session, dev: bool) -> list[PriceSource]:
     rows = s.scalars(
-        select(PriceSource).where(PriceSource.deleted == false(), PriceSource.enabled)
+        ordered(
+            select(PriceSource).where(PriceSource.deleted == false(), PriceSource.enabled),
+            "default",
+        )
     ).all()
     return [r for r in rows if r.name in SOURCES and (dev or not SOURCES[r.name].dev_only)]
 
@@ -117,7 +127,8 @@ def for_class(sources: list[PriceSource], cls: str) -> list[PriceSource]:
     """The sources that serve a class, in its order of preference: those not ranked for it
     after every one ranked, oldest first."""
     serving = [r for r in sources if cls in SOURCES[r.name].classes and SOURCES[r.name].fetches]
-    return sorted(serving, key=lambda r: (preference(r).get(cls, math.inf), r.createdAt))
+    oldest = sort_key(PriceSource)
+    return sorted(serving, key=lambda r: (preference(r).get(cls, math.inf), oldest(r)))
 
 
 # ---------- what needs a price ----------
@@ -129,14 +140,17 @@ def held(s: Session) -> set[str]:
     from ..store.repos import ledger as repo
 
     accounts = s.scalars(
-        select(Account).where(
-            Account.deleted == false(),
-            Account.id.in_(
-                select(Transaction.accountId).where(
-                    Transaction.instrumentId.is_not(None), Transaction.deleted == false()
+        ordered(
+            select(Account).where(
+                Account.deleted == false(),
+                Account.id.in_(
+                    select(Transaction.accountId).where(
+                        Transaction.instrumentId.is_not(None), Transaction.deleted == false()
+                    )
                 )
-            )
-            | Account.id.in_(select(Holding.accountId).where(Holding.deleted == false())),
+                | Account.id.in_(select(Holding.accountId).where(Holding.deleted == false())),
+            ),
+            "default",
         )
     ).all()
     return {
@@ -169,24 +183,35 @@ def priced_seen(s: Session, viewer: str) -> set[str]:
         lot.instrumentId for a in accounts for lot in repo.load(s, a).replay().open if lot.quantity
     }
     for c in s.scalars(
-        select(OptionContract).where(
-            OptionContract.instrumentId.in_(out), OptionContract.deleted == false()
+        ordered(
+            select(OptionContract).where(
+                OptionContract.instrumentId.in_(out), OptionContract.deleted == false()
+            ),
+            "default",
         )
     ):
         out.update(_parts(c))
     metals = s.scalars(
-        select(Item.metal).where(
-            Item.accountId.in_([a.id for a in accounts]),
-            Item.valuation == "spot",
-            Item.deleted == false(),
+        ordered(
+            select(Item.metal).where(
+                Item.accountId.in_([a.id for a in accounts]),
+                Item.valuation == "spot",
+                Item.deleted == false(),
+            ),
+            "default",
+            model=Item,
         )
     ).all()
     symbols = [METAL_SYMBOLS[m] for m in set(metals)] + list(BENCHMARKS)
     out.update(on_watchlists(s, viewer))
     out.update(
         s.scalars(
-            select(Instrument.id).where(
-                Instrument.symbol.in_(symbols), Instrument.deleted == false()
+            ordered(
+                select(Instrument.id).where(
+                    Instrument.symbol.in_(symbols), Instrument.deleted == false()
+                ),
+                "default",
+                model=Instrument,
             )
         )
     )
@@ -250,9 +275,12 @@ def priced(s: Session) -> list[tuple[Instrument, dt.date]]:
     # adjusted contract's deliverable parts, from the option's first trade, so its expiry is
     # decided by a close and its intrinsic value has one, held or not.
     for c in s.scalars(
-        select(OptionContract).where(
-            OptionContract.instrumentId.in_([i for i in holding if i in firsts]),
-            OptionContract.deleted == false(),
+        ordered(
+            select(OptionContract).where(
+                OptionContract.instrumentId.in_([i for i in holding if i in firsts]),
+                OptionContract.deleted == false(),
+            ),
+            "default",
         )
     ):
         day = firsts[c.instrumentId]
@@ -280,11 +308,19 @@ def priced(s: Session) -> list[tuple[Instrument, dt.date]]:
         day = today - dt.timedelta(days=WATCHED_DAYS)
         firsts[iid] = min(day, firsts.get(iid, day))
     for inst in s.scalars(
-        select(Instrument).where(Instrument.symbol.in_(BENCHMARKS), Instrument.deleted == false())
+        ordered(
+            select(Instrument).where(
+                Instrument.symbol.in_(BENCHMARKS), Instrument.deleted == false()
+            ),
+            "default",
+        )
     ):
         firsts.setdefault(inst.id, today - dt.timedelta(days=BACKFILL_DAYS))
     # Every id here is an instrument's: a key, or a contract's part, and none is ever removed.
-    insts = {i.id: i for i in s.scalars(select(Instrument).where(Instrument.id.in_(firsts)))}
+    insts = {
+        i.id: i
+        for i in s.scalars(ordered(select(Instrument).where(Instrument.id.in_(firsts)), "default"))
+    }
     return [
         (insts[i], firsts[i])
         for i in firsts
@@ -312,8 +348,11 @@ def store(
     have = {
         p.date: p
         for p in s.scalars(
-            select(Price).where(
-                Price.instrumentId == instrument_id, Price.date.in_([d for d, _ in closes])
+            ordered(
+                select(Price).where(
+                    Price.instrumentId == instrument_id, Price.date.in_([d for d, _ in closes])
+                ),
+                "default",
             )
         )
     }
@@ -471,7 +510,9 @@ def refresh(server, ctx: TaskContext | None = None) -> dict:
         (misses if unknown else unsure).add(inst.id)
     now = clock.now()
     with server.db.tx(unscoped="prices.refresh: refresh") as s:
-        for src in s.scalars(select(PriceSource).where(PriceSource.id.in_(list(runs)))):
+        for src in s.scalars(
+            ordered(select(PriceSource).where(PriceSource.id.in_(list(runs))), "default")
+        ):
             run = runs[src.id]
             if not run["used"]:
                 continue

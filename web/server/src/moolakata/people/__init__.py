@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from .. import access, clock, ids
 from ..errors import FieldError, Problem
-from ..store import scoping
+from ..store import scoping, sortings
 from ..store.entities.education import Person, Relationship
 from ..store.entities.users import User
 
@@ -102,10 +102,13 @@ def may_join(s: Session, user_id: str, p: Person) -> list[User]:
         return []
     out = []
     for u in s.scalars(
-        select(User).where(
-            User.linkId.is_not(None),
-            User.deleted == false(),
-            func.lower(User.displayName) == p.name.lower(),
+        sortings.ordered(
+            select(User).where(
+                User.linkId.is_not(None),
+                User.deleted == false(),
+                func.lower(User.displayName) == p.name.lower(),
+            ),
+            "default",
         )
     ):
         own = s.get(Person, u.personId)
@@ -142,7 +145,10 @@ def user_of(s: Session, person_id: str) -> User | None:
 
 
 def users_by_person(s: Session) -> dict[str, User]:
-    return {u.personId: u for u in s.scalars(select(User).where(User.deleted == false()))}
+    return {
+        u.personId: u
+        for u in s.scalars(sortings.ordered(select(User).where(User.deleted == false()), "default"))
+    }
 
 
 def birth_year(s: Session, user_id: str) -> int | None:
@@ -164,7 +170,7 @@ def visible(s: Session, user_id: str) -> list[tuple[Person, str]]:
     *read* for the rest."""
     return [
         (p, "owner" if perms.writable else "read")
-        for p, perms in access.listing(s, Person, user_id, order_by=Person.name)
+        for p, perms in access.listing(s, Person, user_id, sorting="default")
     ]
 
 

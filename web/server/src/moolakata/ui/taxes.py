@@ -4,7 +4,7 @@ carry forward, and tax documents received and filed, against the documents expec
 
 import datetime as dt
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import Field
@@ -13,7 +13,6 @@ from sqlalchemy import false, func, select
 from .. import access, activity, clock, exactjson, people, receipts
 from ..access import Perms
 from ..errors import FieldError, Problem, not_of_kind, refuse, refuse_all
-from ..people import order
 from ..store import scoping
 from ..store.entities.accounts import Account, Transaction
 from ..store.entities.taxes import (
@@ -27,6 +26,7 @@ from ..store.entities.taxes import (
 )
 from ..store.entities.users import User
 from ..store.rows import by_key
+from ..store.sortings import ordered, sort_key
 from ..taxes import books, closed, dependents
 from . import save
 from .conventions import Access, ExactRoute, IdOf, Model, Money, SaidText
@@ -85,11 +85,9 @@ class BookRow(Model):
 
 def _filers(s, b: TaxBook) -> list[Filer]:
     """The book's filers as they are named (S10.10.7): by (sex, name), men first."""
-    fs = books.filers(s, b)
     # By name and sex though a filer is made inactive since (R3.14).
+    fs = books.in_couple_order(s, books.filers(s, b))
     nm = books.names(s, [f.userId for f in fs])
-    sex = books.sexes(s, [f.userId for f in fs])
-    fs = sorted(fs, key=lambda f: order.couple_key(sex[f.userId], nm[f.userId]))
     return [Filer(id=f.userId, name=nm[f.userId], accepted=f.acceptedAt is not None) for f in fs]
 
 
@@ -125,29 +123,36 @@ class BooksView(Model):
 def list_books(request: Request, c: Caller = Depends(caller)):
     """The books the user holds or helps with, and those they are named in, to accept."""
     with server(request).db.read(user=c.id) as s:
-        found = access.listing(s, TaxBook, c.id)
+        found = access.listing(s, TaxBook, c.id, sorting="default")
         waiting = s.scalars(
-            select(TaxBookFiler.bookId).where(
-                TaxBookFiler.userId == c.id,
-                TaxBookFiler.acceptedAt.is_(None),
-                TaxBookFiler.deleted == false(),
+            ordered(
+                select(TaxBookFiler.bookId).where(
+                    TaxBookFiler.userId == c.id,
+                    TaxBookFiler.acceptedAt.is_(None),
+                    TaxBookFiler.deleted == false(),
+                ),
+                "default",
+                model=TaxBookFiler,
             )
         ).all()
-        rows = sorted(found, key=lambda r: (-r[0].year, r[0].createdAt))
+        rows = sorted(found, key=sort_key(TaxBook, of=lambda r: r[0]))
         held = [_row(s, b, p) for b, p in rows]
-        out: list[tuple[int, Any, WaitingBook]] = []
+        out: list[tuple[TaxBook, WaitingBook]] = []
         if waiting:
             # A book they are named in shows its year and filers, to accept, and nothing more
             # until they do (S8.14.1): read as the server.
             with scoping.as_server(s, "tax books waiting for a filer to accept") as srv:
                 for b in srv.scalars(
-                    select(TaxBook).where(TaxBook.id.in_(waiting), TaxBook.deleted == false())
+                    ordered(
+                        select(TaxBook).where(TaxBook.id.in_(waiting), TaxBook.deleted == false()),
+                        "default",
+                    )
                 ):
                     fs = _filers(srv, b)
                     book = WaitingBook(id=b.id, year=b.year, filers=fs, label=_book_label(b, fs))
-                    out.append((b.year, b.createdAt, book))
-        out.sort(key=lambda r: (-r[0], r[1]))
-        return BooksView(books=held, waiting=[r[2] for r in out])
+                    out.append((b, book))
+        out.sort(key=sort_key(TaxBook, of=lambda r: r[0]))
+        return BooksView(books=held, waiting=[r[1] for r in out])
 
 
 class NewBookOut(BookRow):
@@ -231,8 +236,11 @@ def _from_last_year(s, b: TaxBook, now: dt.datetime) -> list[str]:
         have = set()
         for ly in books.last_years(srv, book):
             for o in srv.scalars(
-                select(TaxBookAccount).where(
-                    TaxBookAccount.bookId == ly.book.id, TaxBookAccount.deleted == false()
+                ordered(
+                    select(TaxBookAccount).where(
+                        TaxBookAccount.bookId == ly.book.id, TaxBookAccount.deleted == false()
+                    ),
+                    "default",
                 )
             ):
                 if o.accountId in have:
@@ -543,9 +551,12 @@ def _paid(s, t_id: str | None) -> str | None:
 
 def _filing(s, f: Filing, docs: list[TaxDocument], today: dt.date) -> FilingOut:
     pays = s.scalars(
-        select(EstimatedPayment)
-        .where(EstimatedPayment.filingId == f.id, EstimatedPayment.deleted == false())
-        .order_by(EstimatedPayment.quarter)
+        ordered(
+            select(EstimatedPayment).where(
+                EstimatedPayment.filingId == f.id, EstimatedPayment.deleted == false()
+            ),
+            "default",
+        )
     )
     return FilingOut(
         id=f.id,
@@ -1083,7 +1094,9 @@ def _filing_delete(ctx, f: Filing) -> None:
 def _filing_read(ctx, record_id: str) -> FilingOut:
     s = ctx.s
     f = s.get(Filing, record_id)
-    docs = list(s.scalars(select(TaxDocument).where(TaxDocument.bookId == f.bookId)))
+    docs = list(
+        s.scalars(ordered(select(TaxDocument).where(TaxDocument.bookId == f.bookId), "default"))
+    )
     return _filing(s, f, [d for d in docs if not d.deleted], clock.today())
 
 
@@ -1207,7 +1220,10 @@ def _book_editable(ctx, record_id: str) -> TaxBook:
 
 def _book_current(ctx, b: TaxBook) -> dict:
     filers = [
-        f.userId for f in ctx.s.scalars(select(TaxBookFiler).where(TaxBookFiler.bookId == b.id))
+        f.userId
+        for f in ctx.s.scalars(
+            ordered(select(TaxBookFiler).where(TaxBookFiler.bookId == b.id), "default")
+        )
     ]
     return {"year": b.year, "filers": filers, "fromLastYear": b.fromLastYear,
             "bitcoinFees": b.bitcoinFees, "carryoverShareShort": b.carryoverShareShort,

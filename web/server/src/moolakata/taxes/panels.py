@@ -30,6 +30,7 @@ from ..store.entities.receipts import ReceiptLink
 from ..store.entities.taxes import EstimatedPayment, TaxBook
 from ..store.entities.users import User
 from ..store.repos import ledger as repo
+from ..store.sortings import ordered, sort_key
 from . import books, closed, dependents
 
 ZERO = Decimal(0)
@@ -274,23 +275,39 @@ def _stored_washes(
     if not found:
         return []
     wanted = {w.saleId for w in found} | {w.replacementId for w in found}
-    txns = {t.id: t for t in s.scalars(select(Transaction).where(Transaction.id.in_(wanted)))}
+    txns = {
+        t.id: t
+        for t in s.scalars(
+            ordered(select(Transaction).where(Transaction.id.in_(wanted)), "oldest first")
+        )
+    }
     lots_by = {
         x.transactionId: x
         for x in s.scalars(
-            select(Lot).where(Lot.transactionId.in_({w.replacementId for w in found}))
+            ordered(
+                select(Lot).where(Lot.transactionId.in_({w.replacementId for w in found})),
+                "default",
+            )
         )
     }
     accts = {
         a.id: a
         for a in s.scalars(
-            select(Account).where(Account.id.in_({t.accountId for t in txns.values()}))
+            ordered(
+                select(Account).where(Account.id.in_({t.accountId for t in txns.values()})),
+                "default",
+            )
         )
     }
     insts = {
         i.id: i
         for i in s.scalars(
-            select(Instrument).where(Instrument.id.in_({t.instrumentId for t in txns.values()}))
+            ordered(
+                select(Instrument).where(
+                    Instrument.id.in_({t.instrumentId for t in txns.values()})
+                ),
+                "default",
+            )
         )
     }
     out = []
@@ -342,7 +359,10 @@ def _option_reviews(s: Session, rows: list[Row], accounts: list[Account], insts)
         return [
             oc.instrumentId
             for oc in s.scalars(
-                select(OptionContract).where(OptionContract.underlyingId.in_(underlying_ids))
+                ordered(
+                    select(OptionContract).where(OptionContract.underlyingId.in_(underlying_ids)),
+                    "default",
+                )
             )
         ]
 
@@ -491,6 +511,8 @@ def _cover_reviews(rows: list[Row], covers: list, insts) -> list[Wash]:
     either side: whether they replace it is unsettled, so it is flagged for the preparer,
     never adjusted (S3.8.5.5). `covers` are the counted accounts' buys that closed a short,
     with the shares that did."""
+    # Of two as near, the earlier, then the one made first.
+    oldest = sort_key(Transaction, "oldest first")
     out = []
     for r in rows:
         if r.short or r.gain is None or r.gain >= 0 or not r.saleId:
@@ -501,7 +523,7 @@ def _cover_reviews(rows: list[Row], covers: list, insts) -> list[Wash]:
             if t.instrumentId == r.instrumentId and abs((t.date - r.sold).days) <= WASH_DAYS
         ]
         if near:
-            a, t, qty = min(near, key=lambda x: abs((x[1].date - r.sold).days))
+            a, t, qty = min(near, key=lambda x: (abs((x[1].date - r.sold).days), oldest(x[1])))
             out.append(
                 Wash(
                     r.sold,
@@ -540,11 +562,14 @@ def _items(s: Session, accounts: list[Account], first: dt.date, last: dt.date) -
     if not phys:
         return out
     for it in s.scalars(
-        select(Item).where(
-            Item.accountId.in_(list(phys)),
-            Item.deleted == false(),
-            Item.soldOn >= first,
-            Item.soldOn <= last,
+        ordered(
+            select(Item).where(
+                Item.accountId.in_(list(phys)),
+                Item.deleted == false(),
+                Item.soldOn >= first,
+                Item.soldOn <= last,
+            ),
+            "default",
         )
     ):
         a = phys[it.accountId]
@@ -646,21 +671,24 @@ def income(s: Session, book: TaxBook) -> Income:
             if lot.costBasis is not None
         }
         for t in s.scalars(
-            select(Transaction).where(
-                Transaction.accountId == a.id,
-                Transaction.deleted == false(),
-                Transaction.kind.in_(
-                    (
-                        "interest",
-                        "dividend",
-                        "capital-gain",
-                        "return-of-capital",
-                        "foreign-tax",
-                        "reward",
-                    )
+            ordered(
+                select(Transaction).where(
+                    Transaction.accountId == a.id,
+                    Transaction.deleted == false(),
+                    Transaction.kind.in_(
+                        (
+                            "interest",
+                            "dividend",
+                            "capital-gain",
+                            "return-of-capital",
+                            "foreign-tax",
+                            "reward",
+                        )
+                    ),
+                    Transaction.date >= first,
+                    Transaction.date <= last,
                 ),
-                Transaction.date >= first,
-                Transaction.date <= last,
+                "oldest first",
             )
         ):
             if t.kind == "foreign-tax":
@@ -800,7 +828,12 @@ def retirement(s: Session, book: TaxBook) -> Retirement:
         put = employer = taken = ZERO
         # A trade, a dividend, a fee: no cash moved, which `classify` tells (None).
         for t in s.scalars(
-            select(Transaction).where(Transaction.accountId == a.id, Transaction.deleted == false())
+            ordered(
+                select(Transaction).where(
+                    Transaction.accountId == a.id, Transaction.deleted == false()
+                ),
+                "oldest first",
+            )
         ):
             what = moves.classify(s, t, a)
             year = t.contributionYear or t.date.year
@@ -1012,7 +1045,12 @@ def _roth_reading(
 def _marks(s: Session, t: Transaction) -> list[tuple[Decimal, bool | None]]:
     """A contribution's amounts with whether each is deductible: its parts' when split."""
     parts = list(
-        s.scalars(select(Split).where(Split.transactionId == t.id, Split.deleted == false()))
+        s.scalars(
+            ordered(
+                select(Split).where(Split.transactionId == t.id, Split.deleted == false()),
+                "default",
+            )
+        )
     )
     return [(x.amount, x.deductible) for x in parts] or [(t.amount, t.deductible)]
 
@@ -1082,15 +1120,21 @@ def deductions(s: Session, book: TaxBook) -> tuple[list[TagTotal], list[tuple[st
     payments by quarter."""
     first, last = _span(book.year)
     ids = [a.id for a in books.counted(s, book).accounts]
-    cats = {c.id: c for c in s.scalars(select(Category).where(Category.taxTag.is_not(None)))}
+    cats = {
+        c.id: c
+        for c in s.scalars(ordered(select(Category).where(Category.taxTag.is_not(None)), "default"))
+    }
     out: dict[str, TagTotal] = {}
     if ids:
         txns = s.scalars(
-            select(Transaction).where(
-                Transaction.accountId.in_(ids),
-                Transaction.deleted == false(),
-                Transaction.date >= first,
-                Transaction.date <= last,
+            ordered(
+                select(Transaction).where(
+                    Transaction.accountId.in_(ids),
+                    Transaction.deleted == false(),
+                    Transaction.date >= first,
+                    Transaction.date <= last,
+                ),
+                "oldest first",
             )
         ).all()
         by_id = {t.id: t for t in txns}
@@ -1101,10 +1145,13 @@ def deductions(s: Session, book: TaxBook) -> tuple[list[TagTotal], list[tuple[st
             if t.categoryId in cats and t.accountId not in in_loans:
                 amounts.append((t.id, cats[t.categoryId].taxTag, -t.amount))
         for sp in s.scalars(
-            select(Split).where(
-                Split.transactionId.in_(list(by_id)),
-                Split.deleted == false(),
-                Split.categoryId.in_(list(cats)),
+            ordered(
+                select(Split).where(
+                    Split.transactionId.in_(list(by_id)),
+                    Split.deleted == false(),
+                    Split.categoryId.in_(list(cats)),
+                ),
+                "default",
             )
         ):
             # A split counts as its transaction does (S8.7): a spending split is negative, as
@@ -1140,8 +1187,11 @@ def deductions(s: Session, book: TaxBook) -> tuple[list[TagTotal], list[tuple[st
     quarters = []
     for f in books.filings(s, book):
         for p in s.scalars(
-            select(EstimatedPayment).where(
-                EstimatedPayment.filingId == f.id, EstimatedPayment.deleted == false()
+            ordered(
+                select(EstimatedPayment).where(
+                    EstimatedPayment.filingId == f.id, EstimatedPayment.deleted == false()
+                ),
+                "default",
             )
         ):
             where = "Federal" if f.jurisdiction == "federal" else (f.place or "State")
@@ -1244,8 +1294,11 @@ def gifts_panel(s: Session, book: TaxBook) -> tuple[list[GiftTax], list[str]]:
         for p, amount, limit in sp.flagged:
             flagged.append(GiftTax(u.displayName, p.name, amount, limit))
         for a in s.scalars(
-            select(Account).where(
-                Account.ownerId == u.id, Account.type == "529", Account.deleted == false()
+            ordered(
+                select(Account).where(
+                    Account.ownerId == u.id, Account.type == "529", Account.deleted == false()
+                ),
+                "default",
             )
         ):
             for r in education.contributions(s, a):
@@ -1332,11 +1385,14 @@ def residences(s: Session, book: TaxBook) -> list[Residence]:
         if a.type != "real-estate":
             continue
         for it in s.scalars(
-            select(Item).where(
-                Item.accountId == a.id,
-                Item.deleted == false(),
-                Item.soldOn >= first,
-                Item.soldOn <= last,
+            ordered(
+                select(Item).where(
+                    Item.accountId == a.id,
+                    Item.deleted == false(),
+                    Item.soldOn >= first,
+                    Item.soldOn <= last,
+                ),
+                "default",
             )
         ):
             by_person: dict[str, list] = {}
@@ -1543,13 +1599,16 @@ def issues(s: Session, book: TaxBook, rows: list[Row], washes: list[Wash] = ()) 
     # Transfers between users' accounts carry a gift's basis over (S8.4).
     ids = {a.id: a for a in counted.accounts}
     for t in s.scalars(
-        select(Transaction).where(
-            Transaction.accountId.in_(list(ids)),
-            Transaction.deleted == false(),
-            Transaction.kind == "transfer-in",
-            Transaction.date >= first,
-            Transaction.date <= last,
-            Transaction.transferId.is_not(None),
+        ordered(
+            select(Transaction).where(
+                Transaction.accountId.in_(list(ids)),
+                Transaction.deleted == false(),
+                Transaction.kind == "transfer-in",
+                Transaction.date >= first,
+                Transaction.date <= last,
+                Transaction.transferId.is_not(None),
+            ),
+            "oldest first",
         )
     ):
         other = s.get(Transaction, t.transferId)
@@ -1620,7 +1679,12 @@ def spouse_accounts(s: Session, book: TaxBook) -> list[Account]:
                 spouses.add(other)
     for other in sorted(spouses):
         out += list(
-            s.scalars(select(Account).where(Account.ownerId == other, Account.deleted == false()))
+            s.scalars(
+                ordered(
+                    select(Account).where(Account.ownerId == other, Account.deleted == false()),
+                    "default",
+                )
+            )
         )
     return out
 

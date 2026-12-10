@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import Field
-from sqlalchemy import false, or_, select
+from sqlalchemy import false, func, or_, select
 
 from .. import access, activity, assets, clock, exactjson, loans
 from ..access import Perms
@@ -25,6 +25,7 @@ from ..store.entities.accounts import (
     Transaction,
 )
 from ..store.entities.assets import Item
+from ..store.sortings import ordered, sort_key
 from . import save
 from .conventions import (
     ExactRoute,
@@ -337,7 +338,12 @@ def _equity(s, row: Loan, terms, owed, rows, today) -> Equity | None:
     sp = assets.spots(s, [it], today).get(it.metal or "")
     worth = assets.value_on(it, d, today, sp.price if sp else None)
     others = s.scalars(
-        select(Loan).where(Loan.securedById == it.id, Loan.deleted == false(), Loan.id != row.id)
+        ordered(
+            select(Loan).where(
+                Loan.securedById == it.id, Loan.deleted == false(), Loan.id != row.id
+            ),
+            "default",
+        )
     ).all()
     owed_all = owed + sum(
         (-loans.value(s, s.get(Account, o.accountId), today) for o in others), Decimal(0)
@@ -543,7 +549,10 @@ def _changed_terms(s, c: Caller, a: Account) -> None:
 
 def _categories(s) -> dict[str, str]:
     keys = set(loans.PARTS.values())
-    return {c.builtIn: c.id for c in s.scalars(select(Category).where(Category.builtIn.in_(keys)))}
+    return {
+        c.builtIn: c.id
+        for c in s.scalars(ordered(select(Category).where(Category.builtIn.in_(keys)), "default"))
+    }
 
 
 @router.get("/accounts/{account_id}/loan/split", response_model=SplitOut)
@@ -607,16 +616,19 @@ def candidates(account_id: str, request: Request, c: Caller = Depends(caller)):
         ]
         names = {x.id: x.name for x in banks}
         rows = s.scalars(
-            select(Transaction).where(
-                Transaction.accountId.in_(list(names)),
-                Transaction.deleted == false(),
-                Transaction.transferId.is_(None),
-                Transaction.amount < 0,
-                Transaction.date >= clock.today() - dt.timedelta(days=90),
-                or_(
-                    Transaction.categoryId.is_(None),
-                    Transaction.categoryId == _categories(s).get("transfer.loan"),
+            ordered(
+                select(Transaction).where(
+                    Transaction.accountId.in_(list(names)),
+                    Transaction.deleted == false(),
+                    Transaction.transferId.is_(None),
+                    Transaction.amount < 0,
+                    Transaction.date >= clock.today() - dt.timedelta(days=90),
+                    or_(
+                        Transaction.categoryId.is_(None),
+                        Transaction.categoryId == _categories(s).get("transfer.loan"),
+                    ),
                 ),
+                "oldest first",
             )
         ).all()
         unpaired = _unpaired_payments(s, a)
@@ -666,22 +678,26 @@ def halves(
             return []
         lo, hi = transfers.window(SimpleNamespace(date=date))
         rows = s.scalars(
-            select(Transaction).where(
-                Transaction.accountId == bank.id,
-                Transaction.deleted == false(),
-                Transaction.transferId.is_(None),
-                Transaction.date >= lo,
-                Transaction.date <= hi,
+            ordered(
+                select(Transaction).where(
+                    Transaction.accountId == bank.id,
+                    Transaction.deleted == false(),
+                    Transaction.transferId.is_(None),
+                    Transaction.date >= lo,
+                    Transaction.date <= hi,
+                ),
+                "oldest first",
             )
         ).all()
         me = SimpleNamespace(id=None, accountId=account_id, amount=amount, date=date)
         found = transfers.candidates(me, rows)
+        oldest = sort_key(Transaction, "oldest first")
         return [
             Candidate(
                 transactionId=t.id, accountName=bank.name, date=t.date, amount=-t.amount,
                 payee=t.payee,
             )
-            for t in sorted(found, key=lambda t: abs((t.date - date).days))
+            for t in sorted(found, key=lambda t: (abs((t.date - date).days), oldest(t)))
         ]  # fmt: skip
 
 
@@ -689,11 +705,14 @@ def _unpaired_payments(s, a: Account) -> list[Transaction]:
     """The loan's payments recorded on it alone: money in, not yet a transfer."""
     return list(
         s.scalars(
-            select(Transaction).where(
-                Transaction.accountId == a.id,
-                Transaction.deleted == false(),
-                Transaction.transferId.is_(None),
-                Transaction.amount > 0,
+            ordered(
+                select(Transaction).where(
+                    Transaction.accountId == a.id,
+                    Transaction.deleted == false(),
+                    Transaction.transferId.is_(None),
+                    Transaction.amount > 0,
+                ),
+                "oldest first",
             )
         )
     )
@@ -911,9 +930,12 @@ def plan_payoff(account_id: str, body: PlanIn, request: Request, c: Caller = Dep
 def _plans(s, a: Account) -> list[PayoffPlan]:
     return list(
         s.scalars(
-            select(PayoffPlan)
-            .where(PayoffPlan.accountId == a.id, PayoffPlan.deleted == false())
-            .order_by(PayoffPlan.createdAt)
+            ordered(
+                select(PayoffPlan).where(
+                    PayoffPlan.accountId == a.id, PayoffPlan.deleted == false()
+                ),
+                "default",
+            )
         )
     )
 
@@ -1031,15 +1053,13 @@ def _start_fits(ctx, row: Loan) -> None:
     start after one refused at the start, naming that day."""
 
     def check() -> None:
-        first = ctx.s.scalars(
-            select(Transaction.date)
-            .where(
+        first = ctx.s.scalar(
+            select(func.min(Transaction.date)).where(
                 Transaction.accountId == row.accountId,
                 Transaction.deleted == false(),
                 Transaction.amount != 0,
             )
-            .order_by(Transaction.date)
-        ).first()
+        )
         if first is not None and first < row.startDate:
             raise refuse(
                 "startDate",

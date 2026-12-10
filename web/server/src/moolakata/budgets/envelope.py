@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from ..store.entities.accounts import Account, Transaction
 from ..store.entities.budgets import Budget, BudgetLine, BudgetMove
+from ..store.sortings import ordered, sort_key
 from . import (
     ZERO,
     Members,
@@ -33,6 +34,7 @@ from . import (
     add_months,
     amounts,
     in_force,
+    line_of,
     month_end,
     other_halves,
 )
@@ -103,7 +105,9 @@ def month(
 ) -> EnvelopeMonth:
     from .plan import planned_elsewhere
 
-    every_account = list(s.scalars(select(Account).where(Account.id.in_(mem.ever()))))
+    every_account = list(
+        s.scalars(ordered(select(Account).where(Account.id.in_(mem.ever())), "default"))
+    )
     first = min(b.startMonth, target)
     bal: dict[str, Decimal] = defaultdict(lambda: ZERO)
     line: dict[str, Decimal] = defaultdict(lambda: ZERO)
@@ -125,7 +129,11 @@ def month(
             if cat_id not in plan and cat_id in tr.by_id:
                 plan[cat_id] = _Yearly(amount)
         cash_spend = amounts(s, cash_ids, m, month_end(m), tr=tr, inside=now)
-        per_card = {cid: amounts(s, [cid], m, month_end(m), tr=tr, inside=now) for cid in card_ids}
+        first: dict[str, dict[str, dt.date]] = {cid: {} for cid in card_ids}
+        per_card = {
+            cid: amounts(s, [cid], m, month_end(m), tr=tr, inside=now, first=first[cid])
+            for cid in card_ids
+        }
         mv: dict[str, Decimal] = defaultdict(lambda: ZERO)
         to_card: dict[str, Decimal] = defaultdict(lambda: ZERO)
         from_tb = ZERO
@@ -156,7 +164,7 @@ def month(
             assigned_total += assigned
             available = start + assigned + mv[cat_id] - _actual(tr, cash_spend, cat_id, plan)
             charged = unbacked = ZERO
-            for cid in card_ids:
+            for cid in _covered_first(tr, plan, cards, first, cat_id):
                 charge = _actual(tr, per_card[cid], cat_id, plan)
                 covered = min(max(charge, ZERO), max(available - charged, ZERO))
                 if charge < 0:  # a refund to the card comes back to the category
@@ -197,18 +205,35 @@ def month(
     return out or EnvelopeMonth(ZERO, ZERO, ZERO)
 
 
+def _covered_first(
+    tr: Tree, plan: dict, cards: list[Account], first: dict[str, dict[str, dt.date]], cat_id: str
+) -> list[str]:
+    """The cards in the order a category's money covers their charges to it (S7.13.2): the one
+    charged first in the month first, then by the card's name, as Account sorts them."""
+    by_name = sort_key(Account)
+
+    def charged(a: Account) -> tuple:
+        days = [d for k, d in first[a.id].items() if line_of(tr, plan, k) == cat_id]
+        return (not days, min(days, default=None) or dt.date.min, by_name(a))
+
+    return [a.id for a in sorted(cards, key=charged)]
+
+
 def _payments(s: Session, card_ids: list[str], inside: set[str], m: dt.date) -> dict[str, Decimal]:
     """Payments to each card in the month: transfers in from the budget's other accounts."""
     if not card_ids:
         return {}
     ins = s.scalars(
-        select(Transaction).where(
-            Transaction.accountId.in_(card_ids),
-            Transaction.deleted == false(),
-            Transaction.transferId.is_not(None),
-            Transaction.amount > 0,
-            Transaction.date >= m,
-            Transaction.date <= month_end(m),
+        ordered(
+            select(Transaction).where(
+                Transaction.accountId.in_(card_ids),
+                Transaction.deleted == false(),
+                Transaction.transferId.is_not(None),
+                Transaction.amount > 0,
+                Transaction.date >= m,
+                Transaction.date <= month_end(m),
+            ),
+            "oldest first",
         )
     ).all()
     others = {k: o.accountId for k, o in other_halves(s, [t.transferId for t in ins]).items()}

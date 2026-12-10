@@ -18,6 +18,7 @@ from ..store.entities.accounts import Account, Transaction
 from ..store.entities.education import Contribution, EducationPlan, Person, QualifiedExpense
 from ..store.entities.users import User
 from ..store.repos import ledger as repo
+from ..store.sortings import ordered
 
 ZERO = Decimal(0)
 KINDS = {
@@ -102,22 +103,26 @@ def contributions(s: Session, account: Account) -> list[ContributionRow]:
     """Every deposit into the 529, with who it came from (the owner unless recorded)."""
     owner = s.get(User, account.ownerId)
     txns = s.scalars(
-        select(Transaction)
-        .where(
-            Transaction.accountId == account.id,
-            Transaction.deleted == false(),
-            Transaction.amount > 0,
-            Transaction.kind.not_in(NOT_MONEY_IN_OR_OUT),
-            Transaction.instrumentId.is_(None),
+        ordered(
+            select(Transaction).where(
+                Transaction.accountId == account.id,
+                Transaction.deleted == false(),
+                Transaction.amount > 0,
+                Transaction.kind.not_in(NOT_MONEY_IN_OR_OUT),
+                Transaction.instrumentId.is_(None),
+            ),
+            "oldest first",
         )
-        .order_by(Transaction.date)
     ).all()
     tags = {
         c.transactionId: c
         for c in s.scalars(
-            select(Contribution).where(
-                Contribution.transactionId.in_([t.id for t in txns]),
-                Contribution.deleted == false(),
+            ordered(
+                select(Contribution).where(
+                    Contribution.transactionId.in_([t.id for t in txns]),
+                    Contribution.deleted == false(),
+                ),
+                "default",
             )
         )
     }
@@ -210,12 +215,15 @@ def _taken(s: Session, account: Account) -> list[tuple[Transaction, str | None]]
     from ..budgets import other_halves
 
     txns = s.scalars(
-        select(Transaction).where(
-            Transaction.accountId == account.id,
-            Transaction.deleted == false(),
-            Transaction.amount < 0,
-            Transaction.kind.not_in(NOT_MONEY_IN_OR_OUT),
-            Transaction.instrumentId.is_(None),
+        ordered(
+            select(Transaction).where(
+                Transaction.accountId == account.id,
+                Transaction.deleted == false(),
+                Transaction.amount < 0,
+                Transaction.kind.not_in(NOT_MONEY_IN_OR_OUT),
+                Transaction.instrumentId.is_(None),
+            ),
+            "oldest first",
         )
     ).all()
     others = other_halves(s, [t.transferId for t in txns if t.transferId])
@@ -244,9 +252,12 @@ def withdrawals(s: Session, account: Account) -> list[WithdrawalYear]:
 def expenses(s: Session, account: Account) -> list[QualifiedExpense]:
     return list(
         s.scalars(
-            select(QualifiedExpense)
-            .where(QualifiedExpense.accountId == account.id, QualifiedExpense.deleted == false())
-            .order_by(QualifiedExpense.date.desc())
+            ordered(
+                select(QualifiedExpense).where(
+                    QualifiedExpense.accountId == account.id, QualifiedExpense.deleted == false()
+                ),
+                "default",
+            )
         )
     )
 
@@ -306,10 +317,14 @@ def accounts_for(s: Session, beneficiary_id: str, account_ids: list[str]) -> lis
     """Of these accounts, the 529s for this beneficiary."""
     return list(
         s.scalars(
-            select(EducationPlan.accountId).where(
-                EducationPlan.beneficiaryId == beneficiary_id,
-                EducationPlan.deleted == false(),
-                EducationPlan.accountId.in_(account_ids),
+            ordered(
+                select(EducationPlan.accountId).where(
+                    EducationPlan.beneficiaryId == beneficiary_id,
+                    EducationPlan.deleted == false(),
+                    EducationPlan.accountId.in_(account_ids),
+                ),
+                "default",
+                model=EducationPlan,
             )
         )
     )

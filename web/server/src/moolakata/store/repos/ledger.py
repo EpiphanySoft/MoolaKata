@@ -32,6 +32,7 @@ from ..entities.accounts import (
     Transaction,
     WashSale,
 )
+from ..sortings import ordered
 from ..tables import accounts as t
 
 
@@ -114,9 +115,10 @@ def load(s: Session, account: Account, raw: bool = False, _depth: int = 0) -> Le
 def _load(s: Session, account: Account, raw: bool, _depth: int) -> Ledger:
     aid = account.id
     txns = s.scalars(
-        select(Transaction)
-        .where(Transaction.accountId == aid, Transaction.deleted == false())
-        .order_by(Transaction.date, Transaction.createdAt)
+        ordered(
+            select(Transaction).where(Transaction.accountId == aid, Transaction.deleted == false()),
+            "oldest first",
+        )
     ).all()
     if account.deletedAt is None:
         lot_rows = s.scalars(live(Lot, t.Lot).where(Lot.accountId == aid)).all()
@@ -126,7 +128,9 @@ def _load(s: Session, account: Account, raw: bool, _depth: int) -> Ledger:
         kept = {x.id for x in txns}
         lot_rows = [
             x
-            for x in s.scalars(select(Lot).where(Lot.accountId == aid, Lot.deleted == false()))
+            for x in s.scalars(
+                ordered(select(Lot).where(Lot.accountId == aid, Lot.deleted == false()), "default")
+            )
             if x.transactionId in kept
         ]
     # A pick is its sale's: the lot it names may be one carried in from another account
@@ -134,28 +138,36 @@ def _load(s: Session, account: Account, raw: bool, _depth: int) -> Ledger:
     sale_ids = [x.id for x in txns if x.kind in lots.DISPOSALS]
     picks = (
         s.scalars(
-            select(LotPick).where(LotPick.saleId.in_(sale_ids), LotPick.deleted == false())
+            ordered(
+                select(LotPick).where(LotPick.saleId.in_(sale_ids), LotPick.deleted == false()),
+                "default",
+            )
         ).all()
         if sale_ids
         else []
     )
     snaps = s.scalars(
-        select(Holding).where(Holding.accountId == aid, Holding.deleted == false())
+        ordered(
+            select(Holding).where(Holding.accountId == aid, Holding.deleted == false()), "default"
+        )
     ).all()
     anchors = s.scalars(
-        select(Anchor)
-        .where(Anchor.accountId == aid, Anchor.deleted == false())
-        .order_by(Anchor.date)
+        ordered(select(Anchor).where(Anchor.accountId == aid, Anchor.deleted == false()), "default")
     ).all()
     imports = s.scalars(
-        select(Import)
-        .where(Import.accountId == aid, Import.deleted == false())
-        .order_by(Import.createdAt)
+        ordered(
+            select(Import).where(Import.accountId == aid, Import.deleted == false()), "oldest first"
+        )
     ).all()
     ids_ = [x.id for x in txns]
     washes = (
         s.scalars(
-            select(WashSale).where((WashSale.saleId.in_(ids_)) | (WashSale.replacementId.in_(ids_)))
+            ordered(
+                select(WashSale).where(
+                    (WashSale.saleId.in_(ids_)) | (WashSale.replacementId.in_(ids_))
+                ),
+                "default",
+            )
         ).all()
         if ids_ and not raw
         else []
@@ -166,8 +178,12 @@ def _load(s: Session, account: Account, raw: bool, _depth: int) -> Ledger:
         sale_at = {
             i: (d, c)
             for i, d, c in s.execute(
-                select(Transaction.id, Transaction.date, Transaction.createdAt).where(
-                    Transaction.id.in_(wanted)
+                ordered(
+                    select(Transaction.id, Transaction.date, Transaction.createdAt).where(
+                        Transaction.id.in_(wanted)
+                    ),
+                    "oldest first",
+                    model=Transaction,
                 )
             )
         }
@@ -212,10 +228,13 @@ def _carried_in(s: Session, account: Account, txns, raw: bool, depth: int) -> di
         return {}
     deeper = depth + 1  # pragma: no mutate
     outs = s.scalars(
-        select(Transaction).where(
-            Transaction.id.in_(list(ins)),
-            Transaction.deleted == false(),
-            Transaction.kind == "transfer-out",
+        ordered(
+            select(Transaction).where(
+                Transaction.id.in_(list(ins)),
+                Transaction.deleted == false(),
+                Transaction.kind == "transfer-out",
+            ),
+            "oldest first",
         )
     ).all()
     out: dict = {}
@@ -247,7 +266,12 @@ def _carried_in(s: Session, account: Account, txns, raw: bool, depth: int) -> di
 
 def ensure_categories(s: Session) -> None:
     """Add any shipped category this database lacks, found by its key."""
-    have = {c.builtIn: c for c in s.scalars(select(Category).where(Category.builtIn.is_not(None)))}
+    have = {
+        c.builtIn: c
+        for c in s.scalars(
+            ordered(select(Category).where(Category.builtIn.is_not(None)), "default")
+        )
+    }
     for key, name, kind, tag, children in DEFAULTS:
         parent = have.get(key)
         if parent is None:
@@ -457,18 +481,21 @@ def match_transfer(s: Session, txn: Transaction, owner_id: str) -> Transaction |
         return None
     lo, hi = transfers.window(txn)
     others = s.scalars(
-        select(Transaction)
-        .join(Account, Account.id == Transaction.accountId)
-        .where(
-            Account.ownerId == owner_id,
-            Account.deleted == false(),
-            Transaction.deleted == false(),
-            Transaction.accountId != txn.accountId,
-            Transaction.transferId.is_(None),
-            Transaction.instrumentId.is_(None),
-            Transaction.amount == -txn.amount,
-            Transaction.date >= lo,
-            Transaction.date <= hi,
+        ordered(
+            select(Transaction)
+            .join(Account, Account.id == Transaction.accountId)
+            .where(
+                Account.ownerId == owner_id,
+                Account.deleted == false(),
+                Transaction.deleted == false(),
+                Transaction.accountId != txn.accountId,
+                Transaction.transferId.is_(None),
+                Transaction.instrumentId.is_(None),
+                Transaction.amount == -txn.amount,
+                Transaction.date >= lo,
+                Transaction.date <= hi,
+            ),
+            "oldest first",
         )
     ).all()
     other = transfers.best(txn, list(others))
@@ -585,9 +612,7 @@ def _apply_import(
 
     # Deleted rows first, so a live row with the same identity is the one found.
     existing = s.scalars(
-        select(Transaction)
-        .where(Transaction.accountId == account.id)
-        .order_by(Transaction.deleted.desc())
+        ordered(select(Transaction).where(Transaction.accountId == account.id), "deleted first")
     ).all()
     # What is here already, by the file's id, and by date, amount and payee for the rows
     # without one; rows the owner deleted too, so a file never brings one back (S1.3.2). A
@@ -704,8 +729,11 @@ def _apply_import(
     s.flush()
     checked = parsed.positions and not lots.kept_by_snapshots(
         s.scalars(
-            select(Transaction).where(
-                Transaction.accountId == account.id, Transaction.deleted == false()
+            ordered(
+                select(Transaction).where(
+                    Transaction.accountId == account.id, Transaction.deleted == false()
+                ),
+                "oldest first",
             )
         ).all(),
     )
@@ -836,9 +864,12 @@ def left_out_of(s: Session, import_ids: list[str]) -> list[ImportLeftOut]:
     """The live rows these imports keep left out, in the order they were kept."""
     return list(
         s.scalars(
-            select(ImportLeftOut)
-            .where(ImportLeftOut.importId.in_(import_ids), ImportLeftOut.deleted == false())
-            .order_by(ImportLeftOut.id)
+            ordered(
+                select(ImportLeftOut).where(
+                    ImportLeftOut.importId.in_(import_ids), ImportLeftOut.deleted == false()
+                ),
+                "default",
+            )
         )
     )
 
@@ -848,8 +879,11 @@ def _keeping(s: Session, account_id: str) -> list[ImportLeftOut]:
     others = select(Import.id).where(Import.accountId == account_id, Import.deleted == false())
     return list(
         s.scalars(
-            select(ImportLeftOut).where(
-                ImportLeftOut.importId.in_(others), ImportLeftOut.deleted == false()
+            ordered(
+                select(ImportLeftOut).where(
+                    ImportLeftOut.importId.in_(others), ImportLeftOut.deleted == false()
+                ),
+                "default",
             )
         )
     )

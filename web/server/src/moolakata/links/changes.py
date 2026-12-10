@@ -26,6 +26,7 @@ from .. import clock, exactjson
 from ..checkpoints import checkpoint
 from ..people import one_line
 from ..store.entities.links import Link
+from ..store.sortings import ordered
 from . import copydb, sealed
 from .client import NOT_SHOWN, shown
 from .copy import folder, private, private_key
@@ -357,7 +358,11 @@ def _apply_one(conn, c: dict, names: dict[str, str], types: dict[str, str]) -> l
     """Apply one change; returns the sealed files it leaves unnamed, to delete."""
     gone: list[str] = []
     if c.get("full"):
-        gone += list(conn.execute(select(copydb.File.c.fileName)).scalars())
+        gone += list(
+            conn.execute(
+                ordered(select(copydb.File.c.fileName), "default", model=copydb.File)
+            ).scalars()
+        )
         for t in (copydb.Doc, copydb.File, copydb.Item):
             conn.execute(delete(t))
     for item_id in c.get("removed") or []:

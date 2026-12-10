@@ -15,6 +15,7 @@ from ..errors import FieldError, Problem, refuse, refuse_all
 from ..people import owners
 from ..store import scoping
 from ..store.entities.core import Setting
+from ..store.sortings import ordered
 from . import save
 from .conventions import Deleted, ExactRoute, Model
 from .deps import Caller, admin, server
@@ -47,7 +48,7 @@ def view(s) -> SettingsView:
     sections: dict[str, list[str]] = {}
     for k, d in shown.items():
         sections.setdefault(d.section, []).append(k)
-    rows = s.scalars(select(Setting).where(Setting.deleted == false()))
+    rows = s.scalars(ordered(select(Setting).where(Setting.deleted == false()), "default"))
     return SettingsView(
         values=values,
         sections=sections,
@@ -653,8 +654,11 @@ def reread_all(request: Request, c: Caller = Depends(admin)):
         if not settings.get(s, "readReceipts"):
             raise Problem(409, "reading-off", "Turn on Read receipts first.")
         ids = []
-        for r in s.query(Receipt).filter(
-            Receipt.deleted.is_(False), Receipt.filePrunedAt.is_(None)
+        for r in s.scalars(
+            ordered(
+                select(Receipt).where(Receipt.deleted == false(), Receipt.filePrunedAt.is_(None)),
+                "oldest first",
+            )
         ):
             r.readStatus, r.readError = "waiting", None
             ids.append(r.id)
@@ -774,21 +778,21 @@ def key_storage(request: Request, c: Caller = Depends(admin)):
                 else "verify",
             )
             for a in s.scalars(
-                select(Activity)
                 # An unlock counts as a confirmation, as Verify key and `keys verify` do (S15.6.5).
-                .where(
-                    Activity.kind.in_(
-                        (
-                            "key.verified",
-                            "key.checked",
-                            "key.unlocked",
-                            "key.verify-failed",
-                            "key.check-failed",
+                ordered(
+                    select(Activity).where(
+                        Activity.kind.in_(
+                            (
+                                "key.verified",
+                                "key.checked",
+                                "key.unlocked",
+                                "key.verify-failed",
+                                "key.check-failed",
+                            )
                         )
-                    )
-                )
-                .order_by(Activity.at.desc())
-                .limit(10)
+                    ),
+                    "default",
+                ).limit(10)
             )
         ]
         secrets = s.scalar(select(func.count()).select_from(Secret))

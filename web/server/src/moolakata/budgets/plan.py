@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from ..said import Said, esc, said
 from ..store.entities.accounts import Account, Split, Transaction
 from ..store.entities.budgets import Budget, BudgetAccount
+from ..store.sortings import ordered
 from . import ZERO, Tree, add_months, amounts, month_end, month_of, recurring
 
 YEAR = dt.timedelta(days=365)
@@ -35,16 +36,24 @@ class Role:
 def _transfers_in(s: Session, account_id: str, since: dt.date) -> Counter:
     """Where an account's matched transfers in came from, by account, over a year."""
     ins = s.scalars(
-        select(Transaction).where(
-            Transaction.accountId == account_id,
-            Transaction.amount > 0,
-            Transaction.transferId.is_not(None),
-            Transaction.deleted == false(),
-            Transaction.date >= since,
+        ordered(
+            select(Transaction).where(
+                Transaction.accountId == account_id,
+                Transaction.amount > 0,
+                Transaction.transferId.is_not(None),
+                Transaction.deleted == false(),
+                Transaction.date >= since,
+            ),
+            "oldest first",
         )
     ).all()
     out: Counter = Counter()
-    for o in s.scalars(select(Transaction).where(Transaction.id.in_([t.transferId for t in ins]))):
+    for o in s.scalars(
+        ordered(
+            select(Transaction).where(Transaction.id.in_([t.transferId for t in ins])),
+            "oldest first",
+        )
+    ):
         out[o.accountId] += 1
     return out
 
@@ -78,10 +87,12 @@ def roles(s: Session, b: Budget, accounts: list[Account], today: dt.date) -> lis
     chosen = {
         m.accountId: m
         for m in s.scalars(
-            select(BudgetAccount)
-            .where(BudgetAccount.budgetId == b.id, BudgetAccount.deleted == false())
-            # An account counted more than once: its latest record holds its roles.
-            .order_by(BudgetAccount.fromMonth)
+            ordered(
+                select(BudgetAccount).where(
+                    BudgetAccount.budgetId == b.id, BudgetAccount.deleted == false()
+                ),
+                "default",
+            )
         )
     }
     fallback = main_account(s, ids, today)
@@ -169,11 +180,14 @@ def estimate(
     txns = [
         t
         for t in s.scalars(
-            select(Transaction).where(
-                Transaction.accountId.in_(accounts),
-                Transaction.deleted == false(),
-                # Three years back: a yearly bill needs three payments to be a series.
-                Transaction.date >= today - dt.timedelta(days=3 * 366 + 15),
+            ordered(
+                select(Transaction).where(
+                    Transaction.accountId.in_(accounts),
+                    Transaction.deleted == false(),
+                    # Three years back: a yearly bill needs three payments to be a series.
+                    Transaction.date >= today - dt.timedelta(days=3 * 366 + 15),
+                ),
+                "oldest first",
             )
         )
         # One the budget leaves out counts nowhere in it, a bill's series included (S7.3.5).
@@ -262,8 +276,11 @@ def _taken(
     parts: dict[str, list[Split]] = defaultdict(list)
     if own:
         for sp in s.scalars(
-            select(Split).where(
-                Split.transactionId.in_([t.id for t in own]), Split.deleted == false()
+            ordered(
+                select(Split).where(
+                    Split.transactionId.in_([t.id for t in own]), Split.deleted == false()
+                ),
+                "default",
             )
         ):
             parts[sp.transactionId].append(sp)
