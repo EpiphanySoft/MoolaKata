@@ -132,6 +132,18 @@ def test_a_homes_periods_come_in_order_of_their_start_and_then_their_id(book):
     assert [p.id for p in assets.periods_of(s, home.id)] == [third, first, second]
 
 
+def test_a_deleted_residence_period_is_none_of_a_homes_read_as_the_server(book):
+    """S1.10.4, S8.13: a home's periods are its live ones, read as the server too (the tax
+    book's residences are), where no view hides a deleted one."""
+    s, uid = book
+    home = _home(s, _account(s, uid))
+    ann = _person(s, uid)
+    kept = _lived(s, home, ann, d(2018, 1, 1))
+    _lived(s, home, ann, d(2016, 1, 1), d(2017, 12, 31)).mark_deleted(SYSTEM)
+    s.flush()
+    assert [p.id for p in assets.periods_of(s, home.id)] == [kept.id]
+
+
 def test_five_years_before_a_day_is_the_same_day_five_years_earlier():
     assert assets.five_years_before(d(2024, 3, 1)) == d(2019, 3, 1)
     assert assets.five_years_before(d(2023, 2, 28)) == d(2018, 2, 28)
