@@ -11,7 +11,7 @@ from sqlalchemy import false, select
 
 from .. import activity, clock
 from ..connector import manage, sealed
-from ..errors import FieldError, Problem, not_of_kind, refuse, refused_words
+from ..errors import FieldError, Problem, not_of_kind, refuse, refuse_all, refused_words
 from ..links import keys
 from ..store.entities.accounts import Account
 from ..store.entities.connector import Connection
@@ -127,7 +127,9 @@ def _check_settings(driver: str, settings: dict) -> dict:
     for key, kind in shape.items():
         v = settings.get(key)
         if kind is int:  # an optional whole number of days
-            if v in (None, ""):
+            # Left out, the connector takes its own (protocol §6); a blank is refused, never
+            # read as that default (R3.11).
+            if v is None:
                 continue
             if isinstance(v, bool) or not str(v).strip().isdigit() or not 1 <= int(v) <= 90:
                 errors.append(FieldError(f"settings.{key}", "settings-invalid", "1 to 90 days."))
@@ -153,8 +155,7 @@ def _check_settings(driver: str, settings: dict) -> dict:
             errors.append(FieldError(f"settings.{key}", "settings-invalid", why))
             continue
         out[key] = v.strip()
-    if errors:
-        raise Problem(422, errors[0].code, errors[0].message, errors)
+    refuse_all(errors)
     return out
 
 
@@ -269,7 +270,7 @@ class ConnectionRecord(NewConnection):
 
 
 def _connection_current(ctx, row: Connection) -> dict:
-    return {"driver": row.driver, "label": row.label, "settings": json.loads(row.settings or "{}")}
+    return {"driver": row.driver, "label": row.label, "settings": json.loads(row.settings)}
 
 
 def _connection_update(ctx, row: Connection, body: ConnectionRecord) -> None:
@@ -286,7 +287,7 @@ def _connection_update(ctx, row: Connection, body: ConnectionRecord) -> None:
     settings = _check_settings(row.driver, body.settings)
     text = json.dumps(settings, sort_keys=True)
     where = ADDRESS.get(row.driver)
-    if where and settings.get(where) != json.loads(row.settings or "{}").get(where):
+    if where and settings.get(where) != json.loads(row.settings).get(where):
         from .deps import recent_auth
 
         recent_auth(c)  # where its credentials go: the password again (S13.7.2)

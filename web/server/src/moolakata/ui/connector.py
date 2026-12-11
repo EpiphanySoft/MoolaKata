@@ -75,11 +75,12 @@ class ConnectorOut(Model):
     newAddress: str | None  # one it reported from that no admin has accepted (S18.5.4)
     lastReportAt: dt.datetime | None
     page: str | None  # the connector's own page, from its reports (S18.11.1)
-    silentForSeconds: int | None  # past the 15 minutes allowed
+    silentForSeconds: int | None  # from 15 minutes unheard on (S18.5.2)
     connectorVersion: str | None
     # The connector protocol it last spoke (connector-protocol.md §5).
     connectorProtocol: int | None = None
-    codeExpiresAt: dt.datetime | None  # while a pairing code is out
+    # While a pairing code is out: the one waiting, or a replacement beside the paired one.
+    codeExpiresAt: dt.datetime | None
     connections: list[ConnectionOut]
 
 
@@ -98,12 +99,12 @@ def _host(address: str | None) -> str | None:
 def connection_out(s, c: Connection, mine: bool = False) -> ConnectionOut:
     """`mine`: for its owner, with its settings and the address they name."""
     owner = s.get(User, c.ownerId)
-    settings = json.loads(c.settings or "{}")
+    settings = json.loads(c.settings)
     address = settings.get(manage.ADDRESS.get(c.driver, ""))
     return ConnectionOut(
         id=c.id,
         ownerId=c.ownerId,
-        ownerName=owner.displayName if owner else "?",
+        ownerName=owner.displayName,
         driver=c.driver,
         label=c.label,
         state=c.state,
@@ -111,8 +112,8 @@ def connection_out(s, c: Connection, mine: bool = False) -> ConnectionOut:
         lastRunAt=c.lastRunAt,
         lastRunAdded=c.lastRunAdded,
         institutionAccounts=[
-            InstitutionAccount(name=x.get("name", ""), last4=x.get("last4"))
-            for x in json.loads(c.institutionAccounts or "[]")
+            InstitutionAccount(name=x["name"], last4=x.get("last4"))
+            for x in json.loads(c.institutionAccounts)
         ],
         # What the connection keeps current, by name, as the connector's page shows it to
         # admins as well as its owner (S16.2): read as the server.
@@ -168,6 +169,8 @@ def view(s, srv) -> ConnectorOut:
         )
     confirmed_by = owners.name(s, row.confirmedById) if row.confirmedById else None
     silent = manage.silent_for(row)
+    # Beside the paired connector, a replacement code while it can be used (S16.18).
+    code = row if row.state == "pairing" else manage.code_out(s)
     connections = s.scalars(
         ordered(
             select(Connection).where(
@@ -198,7 +201,7 @@ def view(s, srv) -> ConnectorOut:
         silentForSeconds=int(silent.total_seconds()) if silent else None,
         connectorVersion=row.connectorVersion,
         connectorProtocol=row.protocol,
-        codeExpiresAt=row.codeExpiresAt if row.state == "pairing" else None,
+        codeExpiresAt=code.codeExpiresAt if code else None,
         connections=[connection_out(s, c) for c in connections],
     )
 
