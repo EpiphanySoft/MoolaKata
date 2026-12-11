@@ -1694,6 +1694,24 @@ def test_a_run_whose_keyring_is_in_place_but_lost_its_old_one_names_the_backup(
     )
 
 
+def test_a_journal_whose_keyring_step_is_done_needs_keyring_old_whatever_key_it_names(
+    keyed_config, master_key
+):
+    """S15.7.2: a journal that says its keyring was put in place needs `keyring.old` to go on,
+    though the data key it names as the new one is not the keyring's: the step done is
+    enough, beside the keyring's own key (a second guard)."""
+    from moolakata.store import reencrypt as journaled
+
+    _journal(keyed_config, {"backup": "moolakata-20261001-000000", "next": "dk-another",
+                            "keyring": True})  # fmt: skip
+    with pytest.raises(RefuseStart) as e:
+        journaled.run(keyed_config, master_key)
+    assert str(e.value) == (
+        f"{keyed_config.keyring_path} holds the re-encryption's new data key but keyring.old "
+        "is missing: set reencrypt.json aside and restore the backup moolakata-20261001-000000"
+    )
+
+
 def test_a_reencryption_on_the_host_is_refused_in_full_while_the_server_runs(
     keyed_config, master_key
 ):
