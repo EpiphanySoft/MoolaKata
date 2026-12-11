@@ -2157,6 +2157,90 @@ def test_one_shared_a_projection_on_a_deleted_portfolio_isnt_told_its_name(serve
     )
 
 
+def test_one_shared_a_projection_and_its_deleted_portfolio_is_told_its_name(server, jane):
+    """S6.1, docs/schema.md (keeps name), R3.14: one shared a projection and the portfolio it
+    is built on, until that was deleted, sees the deleted portfolio by its name, as its
+    owner does."""
+    from edits import remove, share
+
+    p, port = _on_my_portfolio(jane)
+    john = make_user(server, "john")
+    for kind, target in (("projection", p), ("portfolio", port)):
+        assert share(jane, kind, target["id"], users={john.id: "read"}).status_code == 200
+    assert remove(jane, "Portf", port).status_code == 200
+    got = sign_in(server, "john").get(f"/ui/api/projections/{p['id']}").json()
+    assert got["builtOnLabel"] == "Portfolio: Nest egg (deleted)"
+
+
+def test_a_deleted_portfolio_is_named_only_to_one_who_read_it_until_then(server):
+    """S6.1.1, docs/schema.md (keeps name), R3.14: read as the server, a deleted portfolio is
+    named to its owner and to one it was still shared with, directly or through an active
+    group, still there, they are still in; to anyone else, through a share of another
+    portfolio, another's share, a group they left, a deleted or inactive group, or another's
+    group, it is unnamed. One still there is never named deleted."""
+    from moolakata import ids
+    from moolakata.projections import NOT_SHARED, _gone
+    from moolakata.store.entities.sharing import SHARE_ENTITIES, Portfolio
+    from moolakata.store.entities.users import Group, UserGroup
+    from moolakata.store.tables.shares import CLASSES
+
+    jane, john, bob = (make_user(server, n) for n in ("jane", "john", "bob"))
+    share = SHARE_ENTITIES["portfolio"]
+    with server.db.tx(unscoped="test: rows no save makes") as s:
+        now = clock.now()
+
+        def group(member, active=True, gone=False, left=False):
+            gid = ids.new_id("Group")
+            g = Group(id=gid, name=gid, active=active)
+            s.add(g)
+            s.flush()
+            m = UserGroup(userId=member.id, groupId=g.id, createdAt=now)
+            s.add(m)
+            if left:
+                m.mark_deleted(SYSTEM)
+            if gone:
+                g.mark_deleted(SYSTEM)
+            s.flush()
+            return g.id
+
+        def portfolio(name, owner=jane, gone=True, users=(), groups=()):
+            port = Portfolio(id=ids.new_id("Portf"), ownerId=owner.id, name=name)
+            s.add(port)
+            s.flush()
+            for who, g in [(u.id, None) for u in users] + [(None, g) for g in groups]:
+                s.add(share(id=ids.new_id("PfShr"), targetId=port.id, accessClassId=CLASSES["read"],
+                            userId=who, groupId=g, createdById=jane.id))  # fmt: skip
+            s.flush()
+            if gone:
+                port.mark_deleted(jane.id)
+                s.flush()
+            return port.id
+
+        cases = {
+            "still there, shared": portfolio("Live", gone=False, users=[john]),
+            "shared": portfolio("Direct", users=[john]),
+            "through a group": portfolio("Family", groups=[group(john)]),
+            "their own": portfolio("Mine", owner=john),
+            "shared with another": portfolio("Bob's", users=[bob]),
+            "a group left": portfolio("Left", groups=[group(john, left=True)]),
+            "an inactive group": portfolio("Idle", groups=[group(john, active=False)]),
+            "a deleted group": portfolio("Gone", groups=[group(john, gone=True)]),
+            "another's group": portfolio("Theirs", groups=[group(bob)]),
+        }
+        got = {k: _gone(s, {"id": v}, john.id) for k, v in cases.items()}
+    assert got == {
+        "still there, shared": NOT_SHARED,
+        "shared": "Portfolio: Direct (deleted)",
+        "through a group": "Portfolio: Family (deleted)",
+        "their own": "Portfolio: Mine (deleted)",
+        "shared with another": NOT_SHARED,
+        "a group left": NOT_SHARED,
+        "an inactive group": NOT_SHARED,
+        "a deleted group": NOT_SHARED,
+        "another's group": NOT_SHARED,
+    }
+
+
 def test_a_typed_mix_is_the_projections_own_and_shown_to_a_viewer(server, jane):
     from edits import share
 
