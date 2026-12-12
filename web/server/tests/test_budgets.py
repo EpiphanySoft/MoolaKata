@@ -1032,6 +1032,19 @@ def test_a_category_whose_parent_is_not_in_the_tree_stands_on_its_own():
     assert t.key("loans") is None
 
 
+def test_a_budgets_account_names_are_of_those_asked_for_that_the_viewer_sees(server):
+    """S7.1.1, S11.3.1: a budget's view names the accounts it asks about that its viewer may
+    see, and no others: none for none asked."""
+    from moolakata.ui.budgets import _names
+
+    c, acct, _, _ = setup_budget(server)
+    new_account(c, name="Ally", type="savings", mask="2222")
+    uid = c.get("/ui/api/session").json()["user"]["id"]
+    with server.db.read(user=uid) as s:
+        assert _names(s, uid, [acct["id"], None]) == {acct["id"]: acct["name"]}
+        assert _names(s, uid, [None]) == {}
+
+
 def test_a_categorys_children_are_the_categories_whose_parent_it_is():
     """S7.1.2: a category's children are those whose parent it is, in the tree's order; never
     itself, its parent or another's children, and a category with none has none."""
