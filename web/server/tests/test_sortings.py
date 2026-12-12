@@ -136,6 +136,22 @@ def test_an_entity_sorts_by_its_tables_declaration():
     ]
 
 
+def test_a_column_with_unknowns_last_keeps_its_direction():
+    """§9.1: `unknown_last` puts unknowns last and keeps the column's direction: `-born` is
+    descending."""
+    assert unknown_last("-born") == By("born", descending=True, unknown_last=True)
+    assert unknown_last("born") == By("born", unknown_last=True)
+
+
+def test_a_grouping_is_its_columns_in_order_and_why():
+    """§9.4: a grouping is a sorting of the columns given, each in its direction, with the
+    reason it gathers by a key."""
+    assert grouping("each budget's lines together", "budgetId", folded("name"), "-id") == Sorting(
+        (By("budgetId"), By("name", folded=True), By("id", descending=True)),
+        grouping="each budget's lines together",
+    )
+
+
 def test_a_sorting_not_declared_is_named_with_those_that_are():
     with pytest.raises(KeyError, match=r"Account declares no sorting 'by size'.*'default'"):
         sortings.order_of(Account, "by size")
