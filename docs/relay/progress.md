@@ -206,3 +206,57 @@ Doubts:
 - `storage_50` and `_names_8` (group b): their round tests still exist; Storage now reads
   receipts newest first (#888's sortings) and the budget views ask only for ids they look up,
   so a new direct test states each rule.
+
+## Batch 4
+
+Files: `tests/test_assets_edges.py`, `tests/test_loans_routes.py`, `tests/test_projection_edges.py`.
+
+Counts (31): killed 7, killed (local) 0, standing 6, queued 18, bug 0, still left 0.
+
+Killed (trial, then proof): `ui.items.x__values__mutmut_123`, `_132`, `_133` (a property's
+closing costs below zero are refused at their field), `_305`, `_330` (a gift valued at spot, and
+a property given and depreciated, keep the giver's holding and every field of their kind),
+`ui.loans.x__check__mutmut_283` (points on another loan are refused as not of its kind alone,
+never also checked as a mortgage's), `ui.projections.x__num__mutmut_1` (a blank figure is refused
+only where read as it is or asked for).
+
+Standing:
+- `ui.budgets.x__ba_rows__mutmut_10`: standing: filter. `BudgetAccount.deleted`; every caller reads
+  in the user's session.
+- `ui.education.x_contributions_view__mutmut_15`: standing: filter. `Contribution.deleted`; read in
+  the user's session (the route, a tag's read).
+- `ui.items.x__secured__mutmut_12`: standing: filter. `Account.deleted`; `list_items` and `detail`
+  read in the user's session (a direct test reads it unscoped, but no server work does).
+- `ui.loans.x__equity__mutmut_45`, `ui.loans.x__unpaired_payments__mutmut_12`,
+  `ui.loans.x__plans__mutmut_10`: standing: filter. `Loan.deleted`, `Transaction.deleted`,
+  `PayoffPlan.deleted`; read only in the user's session (the loan's view, candidates, the plans).
+
+Queued:
+- `ui.budgets.x__budget_delete__mutmut_13`, `_14`, `_15`, `ui.receipts.x_row__mutmut_10`, `_11`:
+  equivalent: unread text (the `as_server`/`unscoped=` reason).
+- `ui.budgets.x__budget_delete__mutmut_18`, `_21`, `_22`: mark: `as_server(..., False)` → `None` /
+  default / `True`; expiring the user's session after clearing the followers only reloads what
+  it holds, read by nothing after. (As batch 2's `prepare`.)
+- `ui.education.x_contributions_view__mutmut_14`: equivalent: without the `transactionId IN`
+  filter every tag the user reads is read, but only its rows' are looked up.
+- `ui.giving.x__org_values__mutmut_108`: remove: `pledgeEvery if body.pledge else None`; a save
+  sending how often with no pledge is refused (`not_of_kind`, R3.11) and a pledge of 0 is
+  refused, so `body.pledgeEvery` is already None without a pledge (note 7).
+- `ui.items.x__secured__mutmut_14`, `_16`: equivalent: the join's ON inferred from Loan's one
+  foreign key to Account is the same.
+- `ui.loans.x__check__mutmut_250`: equivalent: `has |= …` → `has = …` on the empty set it starts as.
+- `ui.projections.x_row__mutmut_12`: equivalent: a row reads only the tracking's status, the same
+  for every viewer (the viewer changes only its points).
+- `ui.projections.x__extra__mutmut_4`, `_7`, `_8`: equivalent: every field `_extra` is given is
+  dotted (`builtOn.`, `inputs.`…), so `rsplit(".")`, `rsplit(".", 2)` and `[+1]` give its last
+  part as `rsplit(".", 1)[-1]` does.
+- `ui.projections.x__extra__mutmut_12`: equivalent: `not_of_kind({field: False})` refuses it as
+  `True` does (only None, "" and [] are unsent).
+
+Proof: EpiphanySoft:48904617471, killed 7, survived 24 (every one counted killed shows killed;
+the rest are the standing and queued ones).
+
+Doubts:
+- The proofs of batches 1 to 3 dispatched while another of this branch's ran were cancelled by
+  the workflow's per-branch concurrency (48900800885, 48904331149, 48904391208); not a run
+  failure. Each batch is proved again, one at a time.
