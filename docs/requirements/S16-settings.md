@@ -131,8 +131,9 @@ Backups, and Connector (18), which follows Linked servers; 15 is not a section:
     each category's **Keep receipts for**, and **Prune**.
 18. **Connector** (S18): pairing with the MoolaKata Connector (**The connector reaches MoolaKata
     at**, the address a pairing code carries, the public URL when empty, S18.4.1; **Pair**, whose
-    replacement code, while it can be used, shows beside the connector paired now, which stays
-    shown until the code pairs another; the connector's fingerprint, its version and the connector protocol it speaks, **Confirm** once
+    code shows while it can be used: with no connector paired, until it expires, when none
+    shows; a replacement code beside the connector paired now, which stays shown until the code
+    pairs another; the connector's fingerprint, its version and the connector protocol it speaks, **Confirm** once
     the fingerprints were compared, who confirmed and when, **Unpair**), whether it is locked, its last report and the address it reports from (with
     **Accept** when that address changed, S18.2.4.4), and every Connection's state, owner,
     accounts and the host its credentials go to, never the credentials.

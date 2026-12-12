@@ -170,7 +170,7 @@ def view(s, srv) -> ConnectorOut:
     confirmed_by = owners.name(s, row.confirmedById) if row.confirmedById else None
     silent = manage.silent_for(row)
     # Beside the paired connector, a replacement code while it can be used (S16.18).
-    code = row if row.state == "pairing" else manage.code_out(s)
+    code = manage.code_out(s)
     connections = s.scalars(
         ordered(
             select(Connection).where(

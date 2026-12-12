@@ -3,7 +3,7 @@
 import ast
 import datetime as dt
 import itertools
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal as D
 from pathlib import Path
 from types import SimpleNamespace
@@ -66,8 +66,16 @@ def bought(made: list) -> list:
 
 
 def replay(method, txns, made, *rest, **kw):
-    """lots.replay with each lot given without its buy given one first."""
-    return lots.replay(method, [*bought(made), *txns], made, *rest, **kw)
+    """lots.replay with each lot given without its buy given one first, and each sale, move out
+    or merger that names no lot method given the account's `method`, as a save records it on
+    the row (S2.3)."""
+    stamped = [
+        replace(t, lotMethod=method)
+        if t.lotMethod is None and t.kind in ("sell", "transfer-out", *lots.CORPORATE)
+        else t
+        for t in txns
+    ]
+    return lots.replay([*bought(made), *stamped], made, *rest, **kw)
 
 
 @dataclass
@@ -539,3 +547,22 @@ def test_the_days_before_an_accounts_history_begins_are_zero():
     assert [b for _, b in got] == [D(0), D(100), D(100), D(110)]
     got = balances.daily(balances.Opening(D(0), None, False), txns, d(2026, 9, 1), d(2026, 9, 4))
     assert [b for _, b in got] == [D(0), D(0), D(0), D(10)]
+
+
+def test_a_loans_mismatch_is_its_servicers_balance_against_the_schedules(unscoped):
+    """S1.9.4: a loan's balance is checked against its servicer's, not the cash reconcile's
+    reported balances: a typed balance off the schedule's is a mismatch on its day."""
+    from test_loans_edges import _account, _loan
+
+    from moolakata import ids
+    from moolakata.ids import SYSTEM
+    from moolakata.store.entities.accounts import Anchor
+    from moolakata.store.repos import ledger as repo
+
+    s, uid = unscoped
+    a = _account(s, uid)
+    _loan(s, a)
+    s.add(Anchor(createdById=SYSTEM, id=ids.new_id("Anchr"), accountId=a.id,
+                 date=dt.date(2026, 1, 15), balance=D("-299000.00"), source="typed"))  # fmt: skip
+    s.flush()
+    assert reconcile.mismatch(s, a, repo.load(s, a)) == dt.date(2026, 1, 15)

@@ -61,17 +61,10 @@ def decode_code(code: str) -> dict | None:
 
 
 def current(s) -> Connector | None:
-    """The connector paired now, else the pairing that waits for its code to be used: a
-    replacement code out never hides the connector it would replace (S16.18)."""
-    rows = s.scalars(
-        ordered(
-            select(Connector).where(
-                Connector.deleted == false(), Connector.state.in_(("paired", "pairing"))
-            ),
-            "default",
-        )
-    ).all()
-    return next((r for r in rows if r.state == "paired"), rows[0] if rows else None)
+    """The connector paired now, else the pairing whose code can still be used: a replacement
+    code out never hides the connector it would replace, and from a code's expiry instant no
+    pairing waits for it (S16.18)."""
+    return paired(s) or code_out(s)
 
 
 def code_out(s, now: dt.datetime | None = None) -> Connector | None:
@@ -143,8 +136,8 @@ def pair_code(srv, by: str) -> tuple[Connector, str]:
 
 
 def _end(s, row: Connector, by: str, reason: str, via: str | None = None) -> None:
-    """Unpair (S18.4.4), or a replaced pairing: every Connection stops and every account's sync
-    turns off."""
+    """Unpair (S18.4.4), or a replaced pairing: every Connection is removed, as Remove removes
+    one (S18.6.4), so its name is free for a new one, and every account's sync turns off."""
     row.state = "ended"
     row.endedAt = clock.now()
     row.endedById = by
@@ -163,6 +156,7 @@ def _end(s, row: Connector, by: str, reason: str, via: str | None = None) -> Non
         for a in s.scalars(ordered(select(Account).where(Account.connectionId == c.id), "default")):
             a.connectionId = None
             a.syncAccount = None
+        c.mark_deleted(by)
     activity.record(s, f"connector.{reason}", actor=by, via=via, for_admins=True)
 
 

@@ -42,8 +42,9 @@ URL) and this server's key fingerprint; the connector then introduces itself, an
 both sides show its fingerprint for you to compare. One connector is paired at a time: pairing
 another replaces it, as Unpair does. While a replacement code is out, the card still shows the
 connector paired now, with **code out** and when the code expires beside it, until the code is
-used, expires or is withdrawn by Unpair or another Pair. Needs your password again when it was
-given over 10 minutes ago.
+used, expires or is withdrawn by Unpair or another Pair. A first code, with no connector paired,
+shows until it expires; from then no connector shows, and Pair makes a new code. Needs your
+password again when it was given over 10 minutes ago.
 
 ## Confirm {#confirm}
 
@@ -63,12 +64,12 @@ copy can report as the connector.
 
 ## Unpair {#unpair}
 
-Refuses the connector's key from then on, stops every Connection, and turns every account's
-sync off. The connector deletes the credentials it held for this server. Needs your password
-again when it was given over 10 minutes ago. Unpair at once when the connector's host or its
-volume is lost or stolen. The copy holds only its status key, which can say no more than that
-the connector is locked; the vault, with the sign-ins and the keys that act as the connector
-and open sealed credentials, stays closed without the words.
+Refuses the connector's key from then on, removes every Connection (their names are free for new
+ones), and turns every account's sync off. The connector deletes the credentials it held for this
+server. Needs your password again when it was given over 10 minutes ago. Unpair at once when the
+connector's host or its volume is lost or stolen. The copy holds only its status key, which can say
+no more than that the connector is locked; the vault, with the sign-ins and the keys that act as the
+connector and open sealed credentials, stays closed without the words.
 
 ## Connections {#connections}
 

@@ -73,17 +73,25 @@ def _text(raw: str) -> str:
 def _splits(root) -> None:
     """A split whose ratio has a 0 or a blank in it is no split that can be: the file is
     refused at it, naming its security and the ratio it gave, never kept without a ratio
-    (R3.11). Read as written, since ofxtools refuses a blank without saying where."""
-    names = {
-        _text(el.findtext("SECID/UNIQUEID") or ""): (el.findtext("TICKER") or "").strip().upper()
-        or (el.findtext("SECNAME") or "").strip()
-        for el in root.iter("SECINFO")
-    }
+    (R3.11); so is a security, or a split, that names no security's id. Read as written, since
+    ofxtools refuses a blank without saying where."""
+    names = {}
+    for el in root.iter("SECINFO"):
+        key = (el.findtext("SECID/UNIQUEID") or "").strip()
+        if not key:
+            raise ReadError("A security in the file has no id. Fix the file.")
+        ticker = (el.findtext("TICKER") or "").strip().upper()
+        names[_text(key)] = ticker or (el.findtext("SECNAME") or "").strip()
     for el in root.iter("SPLIT"):
+        key = (el.findtext("SECID/UNIQUEID") or "").strip()
+        if not key:
+            raise ReadError(
+                "A split in the file names no security. Record it on Positions, or fix the file."
+            )
+        key = _text(key)
         figures = [(el.findtext(tag) or "").strip() for tag in ("NUMERATOR", "DENOMINATOR")]
         if all(f and not _zero(f) for f in figures):
             continue
-        key = _text(el.findtext("SECID/UNIQUEID") or "")
         ratio = ":".join(f or "blank" for f in figures)
         raise ReadError(
             f"{names.get(key) or key}'s split gives {ratio}. Record it on Positions, or fix "
@@ -291,7 +299,7 @@ def _whole_contracts(out: ParsedFile) -> None:
     """Contracts are whole (S3.9.1): a row trading, ending or moving part of one refuses the
     file, naming its option and day, never rounded."""
     for r in out.rows:
-        sec = out.securities.get(r.security) if r.security else None
+        sec = out.securities.get(r.security)
         if sec is None or sec.instrumentClass != "option" or r.quantity is None:
             continue
         if r.quantity != r.quantity.to_integral_value():

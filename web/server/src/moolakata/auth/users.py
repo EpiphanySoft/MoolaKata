@@ -174,7 +174,7 @@ def make_first_admin(
 
     if has_users(s):
         raise Problem(409, "admin-exists", "This server's admin is set up already: sign in.")
-    errors = _setup_problems(s, password, email, None, sex)
+    errors = _setup_problems(s, password, email, sex)
     name = (display_name or "").strip()
     if not name or len(name) > 80:
         errors.insert(
@@ -211,7 +211,7 @@ def make_first_admin(
 
 
 def _setup_problems(
-    s: Db, password: passwords.Chosen, email: str, user_id: str | None, sex: str | None
+    s: Db, password: passwords.Chosen, email: str, sex: str | None
 ) -> list[FieldError]:
     from .. import people
 
@@ -220,7 +220,8 @@ def _setup_problems(
         errors.append(FieldError("sex", "sex-invalid", "Female or male."))
     if password.problem:
         errors.append(FieldError("password", *password.problem))
-    return errors + _email_problems(s, email, user_id)
+    # The first admin is made with no user yet to leave out of the email check.
+    return errors + _email_problems(s, email, None)
 
 
 def new_password(db, password: str, setup: bool = False) -> passwords.Chosen:
