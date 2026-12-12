@@ -288,3 +288,48 @@ Proof: `EpiphanySoft/MoolaKata:48902729299` (one run for batches 6 to 8, doubt 2
 Proof pending: memory (2): `moolakata.store.maintenance.x_open_store__mutmut_9`, `moolakata.store.maintenance.x_open_store__mutmut_12`.
 
 Doubts: see the closing doubts (2, 3).
+
+## Batch 7
+
+Files: `web/server/tests/test_store_edges.py` (a journal whose keyring step is done needs `keyring.old` whatever key it names), `test_repos_ledger_match_transfer.py` (the other half four days after, not five; a trade is no transfer's half), `test_repos_ledger_replay.py` (an all-cash merger without its own method sells by the account's average cost, on the whole replay and a day's), `test_repos_ledger_latest_activity.py` (a transaction changed after the newest import), `test_repos_ledger_apply_import.py` (a typed transfer half is one file line's; the next line of its amount is added), `test_sortings.py` (§9's table read from its own section alone; every table with sortings checked past one without, one without a default named; every sorting checked past one naming no column; a sorting ends on the shortest key its last columns make). No stubs; records by hand in the `unscoped` session.
+
+Counts (43): killed 20 (9 proven, 11 killed (local)), standing 0, queued 23, bug 0, still left 0.
+
+Killed (9, proof): `_apply_import` 179; `default_rows` 10; `_check_defaults_written` 16, 20, 22, 25; `check_sortings` 17, 24, 26.
+
+Killed (local) (11), proof pending: memory (every-test functions): `x_run__mutmut_52`, `x_run__mutmut_53`, `x_run__mutmut_54`; `x_match_transfer__mutmut_1`, `x_match_transfer__mutmut_44`; `xǁLedgerǁreplay__mutmut_2`, `xǁLedgerǁreplay__mutmut_26`; `x__load__mutmut_148`, `x__load__mutmut_149`, `x__load__mutmut_150`; `x_latest_activity__mutmut_21`.
+
+Also queued beside a kill (notes 3), not counted again:
+- `x_run__mutmut_52/53/54`: second guard (notes 22): with the keyring step done, the keyring is the one the journal names as new, so `steps.get("keyring")` in `in_place` only matters for a journal whose named key isn't the keyring's, which no run writes; the test hands it one.
+- `xǁLedgerǁreplay__mutmut_2/26`, `x__load__mutmut_148/149/150`: shape: the account's method reaches the replay only for a sale or an all-cash merger without one of its own; a sale always carries one (the `sale_method` CHECK, #887) and corporate.py writes it on an all-cash merger, so only a hand-made row reaches it. A CHECK can't tell an all-cash merger's row from a paired one's; the owner may prefer the replay to refuse a row without a method (R3.11) over falling back to the account's.
+
+Queued (23):
+- `x_run__mutmut_73`: equivalent: with the keyring step already journaled, writing it again writes the same journal.
+- `x_run__mutmut_74`: equivalent: as 73.
+- `x_run__mutmut_75`: equivalent: as 73.
+- `x_match_transfer__mutmut_25`: equivalent: `transfers.best` takes only `transfers.candidates`, which repeats `o.accountId != t.accountId` (as lane 24's 21 on the code before).
+- `x_match_transfer__mutmut_28`: equivalent: as 25 (`candidates` repeats `o.amount == -t.amount`).
+- `x_match_transfer__mutmut_29`: equivalent: as 25 (`candidates` repeats the window's first day, `abs(days) <= DAYS`).
+- `x_match_transfer__mutmut_30`: equivalent: as 29, its last day.
+- `x_match_transfer__mutmut_32`: equivalent: `.join(Account, None)` is joined on the one foreign key from Transaction to Account, `accountId`, the same condition.
+- `x_match_transfer__mutmut_34`: equivalent: as 32 (`.join(Account)`).
+- `x_load__mutmut_5`: equivalent: the session's store of ledgers read is kept under another name (`None`) that nothing else uses, and found again under it.
+- `x__load__mutmut_55`: equivalent: a ledger's picks are read only by its own sales' ids (`lots.replay` groups them by sale, `Ledger.replay` and `lot_choices` filter by them), so other sales' picks loaded beside them change nothing.
+- `x__load__mutmut_152`: equivalent: every ledger with lots to sell has a transaction without a method (its buy, a transfer in), so `any(x.lotMethod != "average")` is true wherever average cost could apply; it differs only for a ledger of nothing but average sales, which holds no lots.
+- `x__carried_in__mutmut_17`: equivalent: a deleted transfer out is not in its account's ledger (`_load` leaves deleted transactions out), so it moved nothing and carries nothing.
+- `x__carried_in__mutmut_18`: equivalent: only a transfer out's lots are in its account's `moved` (`_consume` records them when not realized, a sale's never), so the kind's filter is repeated.
+- `x_apply_import__mutmut_6`: equivalent: unread text (an `as_server` reason, notes 4). The proof shows it killed, by `test_import_corpus.py::test_every_import_keeps[bayside-one-day.csv-reversed]`, which can't read the reason's case: a catch I can't explain but by that reversed-order case being flaky (doubt 7).
+- `x__apply_import__mutmut_156`: equivalent: `by_fit` holds only rows with an id, so a row without one finds nothing in it either way.
+- `x__apply_import__mutmut_291`: equivalent: `adjust.with_split` does nothing for a trade without a ratio, and a ratio without an instrument names no options, so `or` finds the same splits to apply.
+- `x__loose_key__mutmut_3`: equivalent: differs only for a payee equal to the tool's placeholder, "XXXX" (notes 13b).
+- `xǁRulesǁ__init____mutmut_19`: equivalent: a rule's category is in `_cats` whether all live categories are read or only the rules' (the filter narrows the read, never the answer).
+- `x_default_rows__mutmut_9`: equivalent: `split` with no limit gives the same first part.
+- `x_default_rows__mutmut_18`: equivalent: as 9 (a limit of 2).
+- `x__check_who__mutmut_6`: equivalent: a constraint without SQL text adds "None" to the texts looked in, which no `done_by` CHECK's text equals.
+- `x__check_who__mutmut_12`: equivalent: as 6, "XXXX" (notes 13b).
+
+Proof: `EpiphanySoft/MoolaKata:48902729299` (one run for batches 6 to 8, doubt 2), success: every one of this batch's 9 counted killed shows killed; of the 8 queued in the run, 7 show survived and `x_apply_import__mutmut_6` killed (above). Left out of it (every-test): `reencrypt.run`, `match_transfer`, `Ledger.replay`, `load`, `_load`, `_carried_in`, `latest_activity`, `Rules.__init__`.
+
+Proof pending: memory (11): `moolakata.store.reencrypt.x_run__mutmut_52`, `moolakata.store.reencrypt.x_run__mutmut_53`, `moolakata.store.reencrypt.x_run__mutmut_54`, `moolakata.store.repos.ledger.x_match_transfer__mutmut_1`, `moolakata.store.repos.ledger.x_match_transfer__mutmut_44`, `moolakata.store.repos.ledger.xǁLedgerǁreplay__mutmut_2`, `moolakata.store.repos.ledger.xǁLedgerǁreplay__mutmut_26`, `moolakata.store.repos.ledger.x__load__mutmut_148`, `moolakata.store.repos.ledger.x__load__mutmut_149`, `moolakata.store.repos.ledger.x__load__mutmut_150`, `moolakata.store.repos.ledger.x_latest_activity__mutmut_21`.
+
+Doubts: see the closing doubts (3, 4, 7).
