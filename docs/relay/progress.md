@@ -195,3 +195,57 @@ Queued (41):
 No proof: nothing counted killed in CI (notes 20); a scratch-copy trial of every change against `test_access.py` showed each surviving, as the run did.
 
 Doubts: none beyond the closing summary's.
+
+## Batch 5
+
+Files: none. `moolakata/store/access_views.py`, every function every-test: `_relationship`, `_wash_sale`, `_alert`, `_learned`, `_import_mapping`, `_tax_book_filer`, `_child_body`, `_activity`, `_user`, `_share`, `_admins_and_readers`, `_link`.
+
+Counts (41): killed 1 (killed (local)), standing 0, queued 40, bug 0, still left 0.
+
+Killed (local) (1), proof pending: memory: `x__activity__mutmut_65` (`'$.granteeid'`): a JSON path is read in its exact case, so a removed group share's members lose its entry (S10.8). Caught by the test already there, lane 24's `test_leaks.py::test_a_removed_share_shows_to_who_it_reached_directly_or_through_an_active_group` (unchanged; its round test), in a scratch-copy trial. It survived the closing run only because no test ran it there: line 647 is a continuation line inside the `removed = (...)` expression, which the run's line map doesn't have (`closing-testmap/lines/.../access_views.py.json` has no line from 645 to 650), so the job chose no test (doubt 1).
+
+Queued (40):
+- `x__relationship__mutmut_3`: equivalent: SQL reads its words and names in any case (`'u."personid" in (r."person1id", r."person2id") '`).
+- `x__relationship__mutmut_4`: equivalent: SQL reads its words and names in any case (`'U."PERSONID" IN (R."PERSON1ID", R."PERSON2ID") '`).
+- `x__relationship__mutmut_7`: equivalent: SQL reads its words and names in any case (`'OR U."USERID" IN (SELECT "USERID" FROM "ACCESSADMIN")'`).
+- `x__relationship__mutmut_11`: equivalent: SQL reads its words and names in any case (`own = 'U."PERSONID" IN (R."PERSON1ID", R."PERSON2ID")'`).
+- `x__relationship__mutmut_29`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('r.id', 'a."userid"', mine, mine, '0', '0', own)}\n"`).
+- `x__relationship__mutmut_30`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('r.id', 'A."USERID"', mine, mine, '0', '0', own)}\n"`).
+- `x__relationship__mutmut_43`: equivalent: SQL reads its words and names in any case (`'join "accessuser" as u on u."userid" = a."userid"\n'`).
+- `x__wash_sale__mutmut_25`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('w.id', 't."userId"', '0', '0', '0', '0', 'T.MINE')}\n`).
+- `x__wash_sale__mutmut_27`: equivalent: SQL reads its words and names in any case (`'from "washsale" as w\njoin "transactionaccess" as t on t."targetid" =`).
+- `x__wash_sale__mutmut_28`: equivalent: SQL reads its words and names in any case (`'FROM "WASHSALE" AS W\nJOIN "TRANSACTIONACCESS" AS T ON T."TARGETID" =`).
+- `x__alert__mutmut_17`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('A.ID', 'a."userId"', '0', '0', '0', '0', '1')}\n"`).
+- `x__alert__mutmut_19`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('a.id', 'a."userid"', '0', '0', '0', '0', '1')}\n"`).
+- `x__alert__mutmut_27`: equivalent: SQL reads its words and names in any case (`'from "alert" as a\njoin "accessuser" as u on u."userid" = a."userid"`).
+- `x__alert__mutmut_45`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('A.ID', 'm."userId"', '0', '0', '0', '0', '0')}\n"`).
+- `x__learned__mutmut_17`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('M.ID', 'm."ownerId"', '1', '1', '0', '0', '1')}\n"`).
+- `x__learned__mutmut_27`: equivalent: SQL reads its words and names in any case (`'join "accessuser" as u on u."userid" = m."ownerid" and u.local\n'`).
+- `x__learned__mutmut_58`: equivalent: SQL reads its words and names in any case (`'join "accounteffective" as t on t."ownerid" = m."ownerid" and not t."`).
+- `x__learned__mutmut_64`: equivalent: SQL reads its words and names in any case (`'and a."userid" <> m."ownerid"\n'`).
+- `x__learned__mutmut_65`: equivalent: SQL reads its words and names in any case (`'AND A."USERID" <> M."OWNERID"\n'`).
+- `x__import_mapping__mutmut_4`: equivalent: SQL reads names in any case (`return _learned("IMPORTMAPPING")` names the same `ImportMappingEffective` view).
+- `x__tax_book_filer__mutmut_9`: equivalent: SQL reads names in any case (`book = _child_body("taxbookfiler", "TaxBook", "bookId")` names the same `TaxBookFilerEffective` and `TaxBookAccess` views).
+- `x__tax_book_filer__mutmut_12`: equivalent: SQL reads names in any case (`book = _child_body("TaxBookFiler", "taxbook", "bookId")` names the same `TaxBookFilerEffective` and `TaxBookAccess` views).
+- `x__tax_book_filer__mutmut_44`: equivalent: SQL reads its words and names in any case (`'FROM "TAXBOOKFILEREFFECTIVE" AS F\n'`).
+- `x__tax_book_filer__mutmut_50`: equivalent: SQL reads its words and names in any case (`'WHERE NOT F."EFFECTIVEDELETED" AND F."ACCEPTEDAT" IS NULL'`).
+- `x__child_body__mutmut_9`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('c.id', 'p."userid"', *_INHERITED)}"`).
+- `x__child_body__mutmut_15`: equivalent: SQL reads its words and names in any case (`'WHERE NOT C."EFFECTIVEDELETED"'`).
+- `x__activity__mutmut_56`: equivalent: SQL reads its words and names in any case (`f'SELECT {_cols("e.id", 'u."userid"', *zero)}\nFROM "Activity" AS e\n'`).
+- `x__activity__mutmut_85`: equivalent: SQL reads its words and names in any case (`'cross join "accessadmin" as m\n'`).
+- `x__user__mutmut_18`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('x."userId"', 'U."USERID"', *zero)}\n"`).
+- `x__user__mutmut_53`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('X.ID', 'm."userId"', '1', '1', '0', '0', '0')}\n"`).
+- `x__user__mutmut_85`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('u."userId"', 'U."USERID"', 'u.local', '0', '0', '0',`).
+- `x__user__mutmut_94`: equivalent: SQL reads its words and names in any case (`'FROM "ACCESSUSER" AS U'`).
+- `x__user__mutmut_98`: equivalent: SQL reads its words and names in any case (`return _collapse("\nunion all\n".join((local, remote, admins, own)))`).
+- `x__share__mutmut_54`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('s.id', 'U."USERID"', '0', '0', '0', '0', '0')}\nFROM`).
+- `x__share__mutmut_76`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('S.ID', 'm."userId"', '0', '0', '0', '0', '0')}\nFROM`).
+- `x__share__mutmut_88`: equivalent: SQL reads its words and names in any case (`return _collapse("\nunion all\n".join((holders, direct, grouped)))`).
+- `x__admins_and_readers__mutmut_19`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('t.id', 'u."userid"', '0', '0', '0', '0', '0')}\n"`).
+- `x__admins_and_readers__mutmut_20`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('t.id', 'U."USERID"', '0', '0', '0', '0', '0')}\n"`).
+- `x__link__mutmut_3`: equivalent: SQL reads names in any case (`return _admins_and_readers("link")` names the same `LinkEffective` view).
+- `x__link__mutmut_4`: equivalent: SQL reads names in any case (`return _admins_and_readers("LINK")` names the same `LinkEffective` view).
+
+No proof: nothing counted killed in CI (notes 20); a scratch-copy trial of every change against `test_access.py` showed each surviving, as the run did. The one kill is every-test: proof pending: memory.
+
+Doubts: none beyond the closing summary's.
