@@ -131,3 +131,78 @@ killed; the rest survived.
 Doubts:
 - `_simulate_148` pins the code's half-cent bound ("to the cent", S6.4.2.1) as a rule; if the
   owner reads it as a tuning value, it becomes `mark:`.
+
+## Batch 3
+
+Files: `tests/test_receipts_edges.py`, `tests/test_reading_edges.py`,
+`tests/test_receipts_retention.py`, `tests/test_budgets.py`.
+
+Counts (38): killed 8, killed (local) 5, standing 6, queued 19, bug 0, still left 0.
+
+Killed (trial, then proof): `receipts.x_of_item__mutmut_13` (a hand-made link of another kind
+naming an item's id, note 22), `receipts.reading.xǁReaderǁread_one__mutmut_62` (a receipt the
+upload couldn't draw whose file is lost stays undrawn), `receipts.reading.x__payees__mutmut_11`,
+`_26` (a blank or missing payee is none), `receipts.retention.x__link__mutmut_67` (lane 10's
+test, which the receipts area PR didn't carry, restated: a gift with no purchase is never
+looked up by a null key), `receipts.retention.x_retention__mutmut_108` (links kept as long and
+ending on one day are named by category, the later id first), `receipts.retention.x_storage__mutmut_50`
+(Storage reads the newest first now, so the round's pruned receipt came last; a pruned newest
+one leaves the rest counted), `ui.budgets.x__names__mutmut_8` (a direct test: the names of the
+accounts asked for, no others).
+
+Killed (local), every-test functions, left out of the proof names (notes 28, 38):
+`receipts.x_receipts_of__mutmut_9`, `_34` (501 transactions asked about, the 501st with a
+receipt: listed once), `_19` (a hand-made link of another kind naming a transaction's id),
+`receipts.reading.xǁWorkerǁstop__mutmut_3`, `_10` (a worker whose process won't end in the
+wait is let go, nothing of its answer kept; the process stood in, note 6).
+
+Standing:
+- `receipts.x_of_item__mutmut_15`, `_16`: standing: filter. `ReceiptLink.deleted`,
+  `Receipt.deleted`; every caller (`ui/items`, `ui/gifts`, `ui/giving`, `ui/education`) reads in
+  the user's session.
+- `receipts.x_receipts_of__mutmut_21`, `_22`: standing: filter. The same two; its callers
+  (`ui/transactions.shape`, `ui/receipts`) read in the user's session.
+- `receipts.x_matches__mutmut_28`: standing: filter. `Transaction.deleted`; read only in the
+  receipt's detail, in the user's session.
+- `ui.budgets.x__moves_out__mutmut_14`: standing: filter. `BudgetMove.deleted`; both callers (the
+  month's view, a move's read) read in the user's session.
+
+Queued:
+- `receipts.x_of_item__mutmut_18`, `_20`, `receipts.x_receipts_of__mutmut_24`, `_26`,
+  `receipts.reading.x__payees__mutmut_13`, `_15`: equivalent: the join's ON inferred from the one
+  foreign key is the same.
+- `receipts.reading.x__payees__mutmut_20`: equivalent: `count(None)` is SQLAlchemy's `count(*)`,
+  and a transaction's id is never null.
+- `receipts.reading.x__payees__mutmut_34`: equivalent: ties by count, not name, keep the rows'
+  order, and SQLite returns a GROUP BY's groups in the payee's order (binary, as Python's): the
+  same list. Tried with the test above.
+- `receipts.reading.xǁWorkerǁ_start__mutmut_37`, `_38`: equivalent: unread text; `call` catches the
+  OSError and answers "the reader couldn't start".
+- `receipts.reading.xǁWorkerǁ_send__mutmut_3`: equivalent: `os.set_blocking(fd, None)` reads None
+  as false, as `False`.
+- `receipts.reading.xǁWorkerǁcall__mutmut_30`: equivalent: `to_bytes(4)`'s byte order is `"big"`
+  by default.
+- `receipts.reading.xǁWorkerǁstop__mutmut_4`: mark: the 5-second wait after a kill is a tuning
+  value no requirement names (note 14).
+- `receipts.retention.x_deleted_only__mutmut_17`: equivalent: a live receipt not pruned names a
+  file `needed` holds, so `not_in(needed)` already leaves every live one out.
+- `ui.budgets.x__user_names__mutmut_11`, `_12`, `_13`: equivalent: unread text (the `unscoped=`
+  reason).
+- `ui.budgets.x__give_landed__mutmut_39`, `_42`: equivalent: the viewer passed to `tree` sets only
+  the loans it sees, which change the reserves' balances; `_give_landed` reads only which
+  reserves are held where and what is unassigned of the money landed.
+
+Proof: EpiphanySoft:48917560159 (with batch 2's names), on `batch-3-proof.names`: the 24 not
+every-test; killed 8, the 8 counted killed; the rest survived. An earlier dispatch, 48904391208,
+was cancelled by the next.
+
+Proof pending: memory (every-test functions, notes 28, 38): `receipts.x_receipts_of__mutmut_9`,
+`_19`, `_34`, `receipts.reading.xǁWorkerǁstop__mutmut_3`, `_10` (killed (local)); the other
+every-test names here are queued or standing and were not proved.
+
+Doubts:
+- `_link_67` (group b): lane 10's test (`test_a_gift_with_no_purchase_is_kept_for_ever_…`) never
+  reached main with the receipts area PR (#761); restated here as it was.
+- `storage_50` and `_names_8` (group b): their round tests still exist; Storage now reads
+  receipts newest first (#888's sortings) and the budget views ask only for ids they look up,
+  so a new direct test states each rule.
