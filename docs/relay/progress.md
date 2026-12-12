@@ -333,3 +333,52 @@ Proof: `EpiphanySoft/MoolaKata:48902729299` (one run for batches 6 to 8, doubt 2
 Proof pending: memory (11): `moolakata.store.reencrypt.x_run__mutmut_52`, `moolakata.store.reencrypt.x_run__mutmut_53`, `moolakata.store.reencrypt.x_run__mutmut_54`, `moolakata.store.repos.ledger.x_match_transfer__mutmut_1`, `moolakata.store.repos.ledger.x_match_transfer__mutmut_44`, `moolakata.store.repos.ledger.xǁLedgerǁreplay__mutmut_2`, `moolakata.store.repos.ledger.xǁLedgerǁreplay__mutmut_26`, `moolakata.store.repos.ledger.x__load__mutmut_148`, `moolakata.store.repos.ledger.x__load__mutmut_149`, `moolakata.store.repos.ledger.x__load__mutmut_150`, `moolakata.store.repos.ledger.x_latest_activity__mutmut_21`.
 
 Doubts: see the closing doubts (3, 4, 7).
+
+## Batch 8
+
+Files: `web/server/tests/test_store.py` (a join nested on an outer join's optional side may be missing; a session with no user or reason reads what no access view guards, and is refused a guarded table; `done_by`'s CHECK under the name given, `ck_<table>_<name>` in the database), `test_sortings.py` (`unknown_last` keeps the column's direction; a grouping is its columns in order, each in its direction, and why). No stubs.
+
+Counts (28): killed 13 (11 proven, 2 killed (local)), standing 0, queued 15, bug 0, still left 0.
+
+Killed (11, proof): `_guarded_anywhere` 2; `unknown_last` 4, 7; `grouping` 1, 2, 3, 4, 5, 6; `done_by` 2, 4. `grouping` and `done_by` run at import too (the tables' declarations, a test module's parametrize), so a scratch copy fails at collection; mutmut changes only calls made in a test, which the direct tests make.
+
+Killed (local) (2), proof pending: memory (`_froms` is every-test): `x__froms__mutmut_14`, `x__froms__mutmut_16`.
+
+Queued (15):
+- `x_criteria__mutmut_24`: equivalent: on an inner join's side a row always has its id (a primary key), so "its id is null, or it is read" lets in nothing more.
+- `x_order_of__mutmut_10`: equivalent: an entity's attribute and its table's column are the same column in the ORDER BY (every attribute is named as its column; no caller sorts an alias).
+- `x_ordered__mutmut_14`: equivalent: unread text (a programmer's `ValueError`, notes 4; its test matches a part of it).
+- `xǁ_Reversedǁ__lt____mutmut_1`: equivalent: a key compares its parts by `==` first and calls `<` only on unequal ones, where `<=` and `<` agree.
+- `x__part__mutmut_12`: equivalent: an unknown value's (3,) sorts after every known value's (1, …) as (2,) does; only the order between them counts.
+- `x__part__mutmut_14`: equivalent: an unknown value's (1,) sorts before every known value's (1, v) as (0,) does (a shorter tuple first).
+- `x_creates_of__mutmut_43`: equivalent: `"relation"`'s entry is `"code"`, the `.get`'s own default, so the table's lookup gives `"code"` either way.
+- `x__share_table__mutmut_103`: equivalent: a column with a foreign key and no type takes its target's (`User.id`, Text): the table is made the same (its test reads `createdById` TEXT NOT NULL back).
+- `x__share_table__mutmut_105`: equivalent: `nullable=None` makes NOT NULL as False does, and nothing reads the attribute but as a truth.
+- `x__share_table__mutmut_107`: equivalent: as 103.
+- `xǁDayǁprocess_bind_param__mutmut_5`: equivalent: unread text (a programmer's `TypeError`, notes 4; its test matches a part of it).
+- `x_view_table__mutmut_22`: equivalent: `effectiveDeleted` is only compared, `== false()`, which SQLite is given as `= 0` whatever the column's type; nothing reads its value.
+- `x_view_sql__mutmut_6`: equivalent: SQL reads names in any case (`T.DELETED`).
+- `x_view_sql__mutmut_13`: equivalent: SQL reads names in any case (`t."deletedat"`).
+- `x_view_sql__mutmut_32`: equivalent: SQL reads its words in any case (` or `).
+
+Proof: `EpiphanySoft/MoolaKata:48902729299` (one run for batches 6 to 8, doubt 2), success: every one of this batch's 11 counted killed shows killed; the 4 queued in the run (`_Reversed.__lt__` 1, `_share_table` 103, 105, 107) show survived. Left out of it (every-test): `_froms`, `criteria`, `order_of`, `ordered`, `_part`, `creates_of`, `Day.process_bind_param`, `view_table`, `view_sql`.
+
+Proof pending: memory (2): `moolakata.store.scoping.x__froms__mutmut_14`, `moolakata.store.scoping.x__froms__mutmut_16`.
+
+Doubts: see the closing doubts (5).
+
+## Doubts for the coordinator (lane 31)
+
+1. The closing run's line map has no line for a string literal's continuation inside a bracketed expression: `access_views.py` lines 645 to 650 (`_activity`'s `removed`) have no tests in `closing-testmap/lines/moolakata/store/access_views.py.json`, so `x__activity__mutmut_65`'s job ran no test and called it survived (its catcher, lane 24's `test_leaks.py::test_a_removed_share_shows_to_who_it_reached_directly_or_through_an_active_group`, is unchanged and kills it in a scratch trial). A per_job=1 proof that picks tests by changed line will show it surviving again unless the map gives such lines their statement's tests. The other lane-31 kills sit on lines the map has.
+2. Batches 6 to 8 were proved by one run, EpiphanySoft/MoolaKata:48902729299: the mutate workflow's concurrency (`mutate-<ref>`, cancel-in-progress) cancelled batch 6's run (48900642700) when batch 7's was dispatched, and batch 7's (48902029510) when the combined one was. One proof run per branch at a time.
+3. The `round_test` of the c-older changes: none of those tests was removed; most of them (`test_import_corpus.py` cases, `test_small_edges.py`'s token test) can't tell a case-only SQL change apart, and the functions changed since the round, so mutmut's numbers named other changes then. `Ledger.replay` 2 and 26 and `_load` 150 (group b) are different: they were caught while a sale could lack its method; #887's `sale_method` CHECK makes every sale carry one, so the account's method now reaches only an all-cash merger row without one (killed by a hand-made row, with a `shape:` line).
+4. `match_transfer` 25, 28, 29, 30: queued `equivalent:` as lane 24 did with the same filters (its doubt 1): `transfers.candidates` repeats each; a spy on `transfers.best` would kill them if notes 22 is read to cover them.
+5. `grouping` and `done_by` also run at import, so a scratch copy with their change fails at collection; their kills rest on the proof (mutmut changes only calls a test makes, which the new direct tests are).
+6. Test files touched are all store's: `test_store_edges.py`, `test_store.py`, `test_sortings.py`, and lane 24's `test_repos_ledger_replay.py`, `_match_transfer.py`, `_latest_activity.py`, `_apply_import.py`.
+7. `x_apply_import__mutmut_6` (an `as_server` reason uppercased) shows killed in the proof by `test_import_corpus.py::test_every_import_keeps[bayside-one-day.csv-reversed]`, which reads no reason; I kept it `equivalent:` (notes 4). If that reversed-order case is flaky, other proofs' kills by it are suspect too.
+
+## Totals (lane 31)
+
+304 survivors: killed 57 (41 proven in CI, 16 killed (local), proof pending: memory), standing 0, queued 247 (245 `equivalent:`, 1 `mark:`, 1 `remove:`; plus a `shape:` line beside 5 kills and second-guard notes beside 3), bug 0, still left 0.
+
+Proof pending: memory (16): batch 5's `x__activity__mutmut_65`; batch 6's `x_open_store__mutmut_9`, `12`; batch 7's eleven; batch 8's `x__froms__mutmut_14`, `16`.
