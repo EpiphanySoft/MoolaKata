@@ -94,3 +94,51 @@ Queued (27):
 No proof: nothing counted killed in CI (notes 20); a scratch-copy trial of every change against `test_access.py` showed each surviving, as the run did.
 
 Doubts: none beyond the closing summary's.
+
+## Batch 3
+
+Files: none (every change in `_gift`, `_donation`, `_organisation` is a case-only change to SQL text, or to a table's name passed to a helper that builds SQL from it).
+
+Counts (36): killed 0, standing 0, queued 36, bug 0, still left 0.
+
+Queued (36):
+- `x__gift__mutmut_19`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('g.id', 'g."ownerid"', '1', '1', '0', '0', '1')}\n"`).
+- `x__gift__mutmut_30`: equivalent: SQL reads its words and names in any case (`'join "accessuser" as u on u."userid" = g."ownerid" and u.local\n'`).
+- `x__gift__mutmut_33`: equivalent: SQL reads its words and names in any case (`'where not g."effectivedeleted" and g."planid" is null\n'`).
+- `x__gift__mutmut_40`: equivalent: SQL reads its words and names in any case (`f"AND {_for_recipient('G', 'u')}"`).
+- `x__gift__mutmut_61`: equivalent: SQL reads its words and names in any case (`'a."userid"',`).
+- `x__gift__mutmut_64`: equivalent: SQL reads its words and names in any case (`'A.WRITABLE',`).
+- `x__gift__mutmut_66`: equivalent: SQL reads its words and names in any case (`'A.WRITABLE',`).
+- `x__gift__mutmut_70`: equivalent: SQL reads its words and names in any case (`'a."userid" = g."ownerid"',`).
+- `x__gift__mutmut_71`: equivalent: SQL reads its words and names in any case (`'A."USERID" = G."OWNERID"',`).
+- `x__gift__mutmut_77`: equivalent: SQL reads its words and names in any case (`'JOIN "GIFTPLANACCESS" AS A ON A."TARGETID" = G."PLANID"\n'`).
+- `x__gift__mutmut_80`: equivalent: SQL reads its words and names in any case (`'JOIN "ACCESSUSER" AS U ON U."USERID" = A."USERID"\n'`).
+- `x__gift__mutmut_105`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('G.ID', 'u."userId"', '0', '0', '0', '0', '0')}\n"`).
+- `x__gift__mutmut_107`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('g.id', 'u."userid"', '0', '0', '0', '0', '0')}\n"`).
+- `x__gift__mutmut_108`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('g.id', 'U."USERID"', '0', '0', '0', '0', '0')}\n"`).
+- `x__gift__mutmut_118`: equivalent: SQL reads its words and names in any case (`'join "giftreceiverseffective" as r on r."giftid" = g.id and not r."ef`).
+- `x__gift__mutmut_119`: equivalent: SQL reads its words and names in any case (`'JOIN "GIFTRECEIVERSEFFECTIVE" AS R ON R."GIFTID" = G.ID AND NOT R."EF`).
+- `x__gift__mutmut_121`: equivalent: SQL reads its words and names in any case (`'join "accessuser" as u on u."userid" = r."userid" and u.local\n'`).
+- `x__gift__mutmut_122`: equivalent: SQL reads its words and names in any case (`'JOIN "ACCESSUSER" AS U ON U."USERID" = R."USERID" AND U.LOCAL\n'`).
+- `x__gift__mutmut_124`: equivalent: SQL reads its words and names in any case (`"where not g.\"effectivedeleted\" and g.status = 'received'"`).
+- `x__gift__mutmut_129`: equivalent: SQL reads its words and names in any case (`return _collapse("\nunion all\n".join((maker, planned, received)))`).
+- `x__donation__mutmut_27`: equivalent: SQL reads its words and names in any case (`'from "donationeffective" as d\n'`).
+- `x__donation__mutmut_30`: equivalent: SQL reads its words and names in any case (`'join "accessuser" as u on u."userid" = d."ownerid" and u.local\n'`).
+- `x__donation__mutmut_37`: equivalent: SQL reads its words and names in any case (`writes = "MAX(A.WRITABLE)"`).
+- `x__donation__mutmut_54`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('D.ID', 'a."userId"', writes, writes, '0', '0', '0')}\`).
+- `x__donation__mutmut_78`: equivalent: SQL reads its words and names in any case (`'GROUP BY D.ID, A."USERID"'`).
+- `x__organisation__mutmut_31`: equivalent: SQL reads its words and names in any case (`'JOIN "ACCESSUSER" AS U ON U."USERID" = O."OWNERID" AND U.LOCAL\n'`).
+- `x__organisation__mutmut_34`: equivalent: SQL reads its words and names in any case (`'WHERE NOT O."EFFECTIVEDELETED"'`).
+- `x__organisation__mutmut_54`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('O.ID', 'a."userId"', writes, writes, '0', '0', '0')}\`).
+- `x__organisation__mutmut_56`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('o.id', 'a."userid"', writes, writes, '0', '0', '0')}\`).
+- `x__organisation__mutmut_57`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('o.id', 'A."USERID"', writes, writes, '0', '0', '0')}\`).
+- `x__organisation__mutmut_68`: equivalent: SQL reads its words and names in any case (`'and not p."effectivedeleted"\n'`).
+- `x__organisation__mutmut_69`: equivalent: SQL reads its words and names in any case (`'AND NOT P."EFFECTIVEDELETED"\n'`).
+- `x__organisation__mutmut_71`: equivalent: SQL reads its words and names in any case (`'join "givingplanaccess" as a on a."targetid" = p.id and a."userid" <>`).
+- `x__organisation__mutmut_72`: equivalent: SQL reads its words and names in any case (`'JOIN "GIVINGPLANACCESS" AS A ON A."TARGETID" = P.ID AND A."USERID" <>`).
+- `x__organisation__mutmut_75`: equivalent: SQL reads its words and names in any case (`'WHERE NOT O."EFFECTIVEDELETED"\n'`).
+- `x__organisation__mutmut_77`: equivalent: SQL reads its words and names in any case (`'group by o.id, a."userid"'`).
+
+No proof: nothing counted killed in CI (notes 20); a scratch-copy trial of every change against `test_access.py` showed each surviving, as the run did.
+
+Doubts: none beyond the closing summary's.
