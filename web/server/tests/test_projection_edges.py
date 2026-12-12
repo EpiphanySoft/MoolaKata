@@ -668,6 +668,21 @@ def test_a_figures_path_reads_a_groups_key_and_a_lists_place_never_past_its_end(
     ]
 
 
+def test_a_figure_left_blank_is_refused_only_where_it_is_read_as_it_is_or_asked_for():
+    """R3.11: a figure given is a number within its bounds; a blank one (null) is no figure
+    given, so it is refused only where the model reads it as it is (`required`) or its goal
+    asks for it, never otherwise."""
+    from moolakata.ui.projections import _num
+
+    e = []
+    _num({"a": None}, "a", 0, 10, e, "Ten or less.")
+    assert e == []
+    _num({"a": None}, "a", 0, 10, e, "Ten or less.", required=True)
+    _num({}, "a", 0, 10, e, "Ten or less.", asked=True)
+    _num({"a": 11}, "a", 0, 10, e, "Ten or less.")
+    assert [x.field for x in e] == ["inputs.a"] * 3
+
+
 def test_the_inputs_the_form_sends_are_taken(jane):
     r = _retire(jane, withdrawal={"method": "fixed", "amount": 60000},
                 overrides={"inflation": 3, "classes": {"bonds": {"return": 3.5}}},

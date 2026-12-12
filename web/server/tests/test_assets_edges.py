@@ -216,6 +216,41 @@ def test_a_givers_holding_is_refused_off_a_gift_and_after_the_day_given_in_its_w
     )  # fmt: skip
 
 
+def test_a_propertys_closing_costs_are_zero_or_more_in_its_words(frozen):
+    """S1.10.1, R3.7: a property's closing costs are refused below zero at their field, in
+    their words, with its insured value's."""
+    body = UI.ItemIn(name="Elm St", acquiredOn=d(2024, 1, 10), costBasis=D(1),
+                     insuredValue=D(-1), closingCosts=D("-0.01"))  # fmt: skip
+    assert _raised(lambda: UI._values(body, "real-estate")) == (
+        422, "amount-invalid", "Zero or more.",
+        [("insuredValue", "amount-invalid", "Zero or more."),
+         ("closingCosts", "amount-invalid", "Zero or more.")],
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("account_type", "fields", "stored"),
+    [
+        ("collectables", {"valuation": "spot", "metal": "gold", "unitWeight": D(1),
+                          "weightUnit": "ozt", "purity": ".9999"}, {"purity": D(".9999")}),
+        ("real-estate", {"valuation": "depreciation", "depreciationRate": D(3),
+                         "address": "1 Elm St", "closingCosts": D(900)}, {}),
+    ],
+    ids=["a-gift-of-gold-valued-at-spot", "a-gift-of-a-property-depreciated"],
+)  # fmt: skip
+def test_a_gift_keeps_its_givers_holding_whatever_else_its_kind_has(
+    frozen, account_type, fields, stored
+):
+    """S1.10.1, S1.10.2, R3.11: what an item has comes from each of its acquisition, its
+    valuation and its account, together: a gift valued at spot, or a property given and
+    depreciated, keeps its giver's holding and every other field of its kind."""
+    body = UI.ItemIn(name="Given", acquiredOn=d(2024, 1, 10), costBasis=D(1),
+                     acquiredHow="gift", heldFrom=d(2001, 5, 1), **fields)  # fmt: skip
+    got = UI._values(body, account_type)
+    want = {"heldFrom": d(2001, 5, 1), **fields, **stored}
+    assert {k: got[k] for k in want} == want
+
+
 def test_each_home_whose_dates_change_in_one_save_is_checked_against_its_own_periods(jane):
     """S1.10.4: two homes' dates changed in one save, each is checked against its own
     residence periods: the second's refused though the first's fit."""
