@@ -142,3 +142,56 @@ Queued (36):
 No proof: nothing counted killed in CI (notes 20); a scratch-copy trial of every change against `test_access.py` showed each surviving, as the run did.
 
 Doubts: none beyond the closing summary's.
+
+## Batch 4
+
+Files: none (every change in `_receipt_target`, `_receipt`, `_receipt_link`, `_reimbursement`, `_transfer_match` is a case-only change to SQL text, or to a table's name passed to a helper that builds SQL from it).
+
+Counts (41): killed 0, standing 0, queued 41, bug 0, still left 0.
+
+Queued (41):
+- `x__receipt_target__mutmut_6`: equivalent: SQL reads its words and names in any case (`account = 'ln."itemid"' if key is None else f'x."{key}"'`).
+- `x__receipt_target__mutmut_19`: equivalent: SQL reads its words and names in any case (`"t.writable as writable,\n"`).
+- `x__receipt_target__mutmut_29`: equivalent: SQL reads its words and names in any case (`'FROM "RECEIPTLINKEFFECTIVE" AS LN\n'`).
+- `x__receipt_target__mutmut_40`: equivalent: SQL reads its words and names in any case (`'  U.LOCAL OR EXISTS (SELECT 1 FROM "GIFTPLANEFFECTIVE" AS PL\n'`).
+- `x__receipt_target__mutmut_43`: equivalent: SQL reads its words and names in any case (`'    WHERE PL.ID = G."PLANID" AND PL."INCLUDERECEIPTS" AND NOT PL."EFF`).
+- `x__receipt_target__mutmut_46`: equivalent: SQL reads its words and names in any case (`'FROM "RECEIPTLINKEFFECTIVE" AS LN\nJOIN "GIFTEFFECTIVE" AS G ON G.ID`).
+- `x__receipt_target__mutmut_48`: equivalent: SQL reads its words and names in any case (`'join "giftaccess" as t on t."targetid" = ln."itemid"\n'`).
+- `x__receipt_target__mutmut_49`: equivalent: SQL reads its words and names in any case (`'JOIN "GIFTACCESS" AS T ON T."TARGETID" = LN."ITEMID"\n'`).
+- `x__receipt_target__mutmut_61`: equivalent: SQL reads its words and names in any case (`'  u.local or exists (select 1 from "givingplaneffective" as pl\n'`).
+- `x__receipt_target__mutmut_65`: equivalent: SQL reads its words and names in any case (`'    JOIN "GIVINGPLANSHAREEFFECTIVE" AS S ON S."TARGETID" = PL.ID '`).
+- `x__receipt_target__mutmut_71`: equivalent: SQL reads its words and names in any case (`'    WHERE PL."OWNERID" = D."OWNERID" '`).
+- `x__receipt_target__mutmut_79`: equivalent: SQL reads its words and names in any case (`'join "donationaccess" as t on t."targetid" = ln."itemid"\n'`).
+- `x__receipt_target__mutmut_85`: equivalent: SQL reads its words and names in any case (`"where not ln.\"effectivedeleted\" and ln.kind = 'donation'"`).
+- `x__receipt_target__mutmut_89`: equivalent: SQL reads its words and names in any case (`return "\nunion all\n".join(parts)`).
+- `x__receipt__mutmut_17`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('R.ID', 'r."ownerId"', '1', '1', '0', '0', '1')}\n"`).
+- `x__receipt__mutmut_27`: equivalent: SQL reads its words and names in any case (`'from "receipteffective" as r\n'`).
+- `x__receipt__mutmut_30`: equivalent: SQL reads its words and names in any case (`'join "accessuser" as u on u."userid" = r."ownerid" and u.local\n'`).
+- `x__receipt__mutmut_34`: equivalent: SQL reads its words and names in any case (`'WHERE NOT R."EFFECTIVEDELETED"'`).
+- `x__receipt__mutmut_65`: equivalent: SQL reads its words and names in any case (`'join "receipttarget" as t on t."receiptid" = r.id and t.carried\n'`).
+- `x__receipt__mutmut_69`: equivalent: SQL reads its words and names in any case (`'WHERE NOT R."EFFECTIVEDELETED"'`).
+- `x__receipt__mutmut_88`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('r.id', 'a."userid"', 'a.writable', '0', '0', '0', '0'`).
+- `x__receipt__mutmut_89`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('r.id', 'A."USERID"', 'a.writable', '0', '0', '0', '0'`).
+- `x__receipt__mutmut_97`: equivalent: SQL reads its words and names in any case (`'from "receipteffective" as r\n'`).
+- `x__receipt__mutmut_101`: equivalent: SQL reads its words and names in any case (`'JOIN "TAXDOCUMENTEFFECTIVE" AS D ON D."RECEIPTID" = R.ID AND NOT D."E`).
+- `x__receipt__mutmut_103`: equivalent: SQL reads its words and names in any case (`'join "taxdocumentaccess" as a on a."targetid" = d.id\n'`).
+- `x__receipt__mutmut_110`: equivalent: SQL reads its words and names in any case (`'WHERE NOT R."EFFECTIVEDELETED" AND (U.LOCAL OR EXISTS (SELECT 1 FROM`).
+- `x__receipt__mutmut_115`: equivalent: SQL reads its words and names in any case (`'and s."includereceipts" and not s."effectivedeleted"))'`).
+- `x__receipt_link__mutmut_18`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('T."LINKID"', 't."userId"', 't.writable', 't.writable'`).
+- `x__receipt_link__mutmut_20`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('t."linkId"', 't."userid"', 't.writable', 't.writable'`).
+- `x__receipt_link__mutmut_23`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('t."linkId"', 't."userId"', 'T.WRITABLE', 't.writable'`).
+- `x__receipt_link__mutmut_31`: equivalent: SQL reads its words and names in any case (`'FROM "RECEIPTTARGET" AS T\n'`).
+- `x__reimbursement__mutmut_7`: equivalent: SQL reads its words and names in any case (`'FROM "REIMBURSEMENTEFFECTIVE" AS R\n'`).
+- `x__reimbursement__mutmut_9`: equivalent: SQL reads its words and names in any case (`'join "transactionaccess" as t on t."targetid" = r."spendingid"\n'`).
+- `x__reimbursement__mutmut_15`: equivalent: SQL reads its words and names in any case (`"union all\n"`).
+- `x__reimbursement__mutmut_17`: equivalent: SQL reads its words and names in any case (`'select r.id, t."userid", t.writable, t.mine\nfrom "reimbursementeffec`).
+- `x__reimbursement__mutmut_50`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('rid', '"userid"', both, both, '0', '0', mine)}\nFROM`).
+- `x__reimbursement__mutmut_55`: equivalent: SQL reads its words and names in any case (`'group by rid, "userid"'`).
+- `x__reimbursement__mutmut_56`: equivalent: SQL reads its words and names in any case (`'GROUP BY RID, "USERID"'`).
+- `x__transfer_match__mutmut_4`: equivalent: SQL reads its words and names in any case (`both = "O.WRITABLE AND I.WRITABLE"`).
+- `x__transfer_match__mutmut_22`: equivalent: SQL reads its words and names in any case (`f"SELECT {_cols('m.id', 'm."ownerid"', both, both, '0', '0', '1')}\n"`).
+- `x__transfer_match__mutmut_28`: equivalent: SQL reads its words and names in any case (`'from "transfermatcheffective" as m\n'`).
+
+No proof: nothing counted killed in CI (notes 20); a scratch-copy trial of every change against `test_access.py` showed each surviving, as the run did.
+
+Doubts: none beyond the closing summary's.
