@@ -80,3 +80,54 @@ Doubts:
   alerts), "standing: filter" where every caller reads in the user's session.
 - `_kept_deductible_10`, and batch 2's `_gone_40`, batch 3's `of_item_13` / `receipts_of_19`:
   second guards killed with a hand-made row (note 22).
+
+## Batch 2
+
+Files: `tests/test_loans_history_edges.py`, `tests/test_projection_edges.py`,
+`tests/test_projections.py`.
+
+Counts (37): killed 14, killed (local) 0, standing 2, queued 21, bug 0, still left 0.
+
+Killed (trial, then proof): `loans.x_servicer_check__mutmut_11` (read as the server, as the
+alerts' reconcile check is, a deleted typed balance is no servicer check),
+`projections.x__gone__mutmut_7`, `_8`, `_11`, `_12`, `_18`, `_24`, `_26`, `_39`, `_40` (a direct
+test of who is told a deleted portfolio's name, every path one row; `_40` a live portfolio
+named deleted, note 22), `projections.x_base_of__mutmut_47` (one shared a projection and its
+portfolio is told the deleted portfolio's name), `projections.assumptions.x_defaults__mutmut_13`
+(S6.3 names education inflation's 5%), `projections.engine.x__simulate__mutmut_85` (the round's
+test, a school costing nothing, can't tell `&=` from `=`; a run short one school year and paid
+the next has failed), `projections.engine.x__simulate__mutmut_148` (a retirement short by half a
+cent still paid its year, a tenth of a cent more is short: the code's "to the cent").
+
+Standing:
+- `receipts.x_links__mutmut_10`: standing: filter. `ReceiptLink.deleted == false()`; its callers
+  (`delete`, `matches`, `ui/receipts`) read in the user's session, whose view hides it.
+- `receipts.x_on_tax_documents__mutmut_10`: standing: filter. `TaxDocument.deleted == false()`;
+  read only in the user's session (`delete`, `ui/receipts`).
+
+Queued:
+- `loans.x_history__mutmut_28`: equivalent: without the `transactionId IN` filter every live
+  split is read, but only `splits.get(t.id)` of the loan's own is used.
+- `projections.x_asset_class__mutmut_4`, `_6`: equivalent: `or "XXXX"` for a missing name or
+  symbol; no class's pattern matches the placeholder (note 13b).
+- `projections.x__gone__mutmut_14`, `_16`: equivalent: `.join(Group, None)` / `.join(Group)` infer
+  the same ON from UserGroup's one foreign key to Group.
+- `projections.x__gone__mutmut_27`: equivalent: `select(None)` inside `exists(...)`: the same rows
+  exist whatever is selected.
+- `projections.x__gone__mutmut_58`, `_59`, `projections.x_education_school__mutmut_29`, `_30`:
+  equivalent: unread text (the `unscoped=` reason, note 4).
+- `projections.x_built_on__mutmut_63`, `_64`, `_67`, `_76`, `_77`, `_78`, `_79`, `_87`:
+  equivalent: an unchosen base's value, mix and bitcoin are never read: `prepare` refuses it
+  (Unready) and `compute` reads only its label; tracking reads only its (empty) accounts. A
+  `shape:` could give an unchosen base no figures at all.
+- `projections.x_prepare__mutmut_5`, `_8`, `_9`: mark: `as_server(..., expire=False)` →
+  `None` / default / `True`; expiring the user's session after reading the owner's assumptions
+  only reloads what it holds. `base_of`'s same line is marked `# pragma: no mutate`.
+
+Proof: EpiphanySoft:48917560159, with batch 3's names in one run (the coordinator's ruling
+after per-branch concurrency cancelled 48904331149): killed 14 of this batch's, the 14 counted
+killed; the rest survived.
+
+Doubts:
+- `_simulate_148` pins the code's half-cent bound ("to the cent", S6.4.2.1) as a rule; if the
+  owner reads it as a tuning value, it becomes `mark:`.
