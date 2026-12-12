@@ -249,3 +249,42 @@ Queued (40):
 No proof: nothing counted killed in CI (notes 20); a scratch-copy trial of every change against `test_access.py` showed each surviving, as the run did. The one kill is every-test: proof pending: memory.
 
 Doubts: none beyond the closing summary's.
+
+## Batch 6
+
+Files: `web/server/tests/test_store_edges.py` (six tests: a restore onto a re-encryption left past its re-keying, its receipts rewrapped from `keyring.old`; `_keyring_its_database_is_under` on five hand-made folders, each file holding its own name; opening the store moves the progress it is given; a cut-off backup and a cut-off pre-upgrade copy cleared together; a cut-off pre-upgrade copy that can't be removed stops nothing). No stubs.
+
+Counts (44): killed 23 (21 proven, 2 killed (local)), standing 0, queued 21, bug 0, still left 0.
+
+Killed (21, proof): `clear_parts` 10 (the pre-upgrade parts no longer replace the backup's), 20 (`suppress(None)` turns the unremovable file's `PermissionError` into a `TypeError`); `_pending_steps` 9 (a journal whose steps are a list); `_keyring_its_database_is_under` 7, 15, 16, 17 (a second guard, note 22: a keyring step done, or no `keyring.next`, moves nothing), 19, 21, 22, 31, 32 (`keyring.old` made from the keyring, or one already there kept); `_rewrap_restored` 27, 28, 35, 36, 37, and the no-tests 38, 39, 40, 41 (line 497, reached now by the restore test: the receipt under the earlier run's key comes back from `keyring.old`).
+
+Killed (local) (2), proof pending: memory (`open_store` is every-test, notes 32): `x_open_store__mutmut_9`, `x_open_store__mutmut_12` (the progress given is the run's).
+
+Queued (21):
+- `x__connection__mutmut_9`: equivalent: SQL reads names in any case (`_per_user_body("connection", …)` names the same `ConnectionEffective` view).
+- `x__connection__mutmut_10`: equivalent: as 9 (`"CONNECTION"`).
+- `x__connection__mutmut_13`: equivalent: SQL reads names in any case (`t."OWNERID"`, in its join and its column; the AS name stays).
+- `x__connection__mutmut_31`: equivalent: SQL reads its words and names in any case (`T.ID`).
+- `x__connection__mutmut_33`: equivalent: SQL reads its words and names in any case (`m."userid"`).
+- `x__linked_item__mutmut_27`: equivalent: SQL reads its words and names in any case (the FROM, `json_each` too).
+- `x__linked_item__mutmut_28`: equivalent: as 27, uppercased.
+- `x__refresh_manifest__mutmut_32`: equivalent: `hashlib` takes a digest's name in any case (`"SHA256"` is sha256).
+- `x__sha256__mutmut_12`: equivalent: as `_refresh_manifest` 32.
+- `x_reencrypt_with__mutmut_19`: equivalent: the keyring written aside takes any name no file of a copy takes, and `keyringXX.rewrapXX` is one as `keyring.rewrap` is; nothing else reads it.
+- `x_reencrypt_with__mutmut_20`: equivalent: as 19 (`.REWRAP`).
+- `x_connect__mutmut_25`: equivalent: SQL reads its words in any case (`pragma foreign_keys = on`).
+- `x_connect__mutmut_26`: equivalent: as 25, uppercased.
+- `x_connect__mutmut_38`: equivalent: `casefold` is only ever an ORDER BY's (`sortings.order_of`), where a function not declared deterministic gives the same order; no index, view or CHECK uses it.
+- `x_connect__mutmut_44`: equivalent: SQLite takes a function's name in any case (`CASEFOLD` is `casefold`).
+- `x_make_engine__mutmut_25`: mark: a pool's overflow (32, so 48 connections for 40 threads) is a tuning value no requirement names (notes 14), as `POOL_SIZE` beside it is marked.
+- `x_open_store__mutmut_52`: remove: `open_store`'s `migrate_copies` is never passed (runtime and the CLI take the default, True), so its False branch is never reached.
+- `x_clear_parts__mutmut_21`: equivalent: `suppress(OSError)` around the unlink already passes a file gone meanwhile (`FileNotFoundError` is an `OSError`), so `missing_ok` changes nothing.
+- `x_clear_parts__mutmut_22`: equivalent: as 21.
+- `x_alembic_config__mutmut_7`: equivalent: alembic's config is a `ConfigParser`, which lowercases option names (`PATH_SEPARATOR` is `path_separator`).
+- `x_alembic_config__mutmut_15`: equivalent: as 7 (`SCRIPT_LOCATION`).
+
+Proof: `EpiphanySoft/MoolaKata:48902729299` (one run for batches 6 to 8, doubt 2), success: every one of this batch's 21 counted killed shows killed; the 6 queued in the run (`_refresh_manifest` 32, `reencrypt_with` 19, 20, `_sha256` 12, `clear_parts` 21, 22) show survived. Left out of it (every-test, notes 28): `_connection`, `_linked_item`, `connect`, `make_engine`, `open_store`, `alembic_config`.
+
+Proof pending: memory (2): `moolakata.store.maintenance.x_open_store__mutmut_9`, `moolakata.store.maintenance.x_open_store__mutmut_12`.
+
+Doubts: see the closing doubts (2, 3).
