@@ -70,7 +70,8 @@
    7. A move between instruments is a pair of transactions, one on each; deleting either
       deletes both, after asking. Options on the shares are adjusted as S3.10 says. An
       action's transactions keep the figures it made them with: only their memo, category,
-      tags and cleared mark change.
+      tags and cleared mark change, and a move's two are never let go of each other nor paired
+      with another.
    8. **The action is kept** as typed, its transactions made from it: deleting the action, or
       one of its transactions, undoes it whole. One read from a broker's file is its
       transaction alone.
@@ -84,8 +85,8 @@
       Typed, a **Reinvested dividend** is one entry that saves both, the income coming in and
       the buy going out, so its cash nets to none. They are kept as one action, as S2.4.8
       keeps a corporate action: the income's figures are the reinvestment's, changing it
-      changes them, and deleting either deletes both. One read from a broker's file is its
-      transactions as the file gives them.
+      changes them, the income is never paired as a transfer, and deleting either deletes
+      both. One read from a broker's file is its transactions as the file gives them.
 6. **Bank transactions** have a payee (normalised by **payee rules**), a category (S7.2), an
    optional split across categories (its parts listed in the order they were added), a memo,
    tags, receipts, and a reimbursable mark (S2.9).

@@ -1683,6 +1683,26 @@ def test_a_reinvestment_typed_as_money_in_is_refused(server):
     assert [x[1] for x in _rows(c, a)] == ["deposit"]
 
 
+def test_a_reinvestments_income_is_never_paired_as_a_transfer(server):
+    """S2.5.1: a typed reinvestment's income row keeps the reinvestment's figures: pairing it
+    with another account's cash as a transfer is refused at `transferWithId`, in the words its
+    figures are kept in."""
+    c, a = _reinvesting(server)
+    add(c, a, "-50.00", "2026-09-04", kind="reinvest", symbol="VXUS", quantity="1",
+        price="50", fees="0")  # fmt: skip
+    bank = new_account(c, name="Bank", type="checking")["id"]
+    cash = add(c, bank, "-50.00", "2026-09-04", payee="To brokerage")
+    items = c.get(f"/ui/api/transactions?account={a}").json()["items"]
+    income = next(x for x in items if x["reinvestmentId"])
+    r = change(c, "Txn", income, transferWithId=cash["id"])
+    assert r.status_code == 422, r.text
+    assert [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]] == [
+        ("transferWithId", "made-by-an-action",
+         "This came with the reinvestment of VXUS on Sep 4, 2026: change that, and this changes "
+         "with it.")
+    ]  # fmt: skip
+
+
 def test_a_typed_reinvestment_changed_changes_its_dividend_which_keeps_its_figures(server):
     """S2.4.7, S2.4.8: the reinvestment is changed and its dividend follows; the dividend's
     figures are the reinvestment's, its notes its own; typed as a buy, the dividend goes, and
@@ -2247,3 +2267,34 @@ def test_a_save_changing_only_a_wallets_keys_moves_its_version_whatever_the_cloc
     saved(wallet(jane, w["id"], ZPUB))
     got = jane.get(f"/ui/api/accounts/{w['id']}").json()
     assert (got["walletKeys"], got["version"]) == (ZPUB, before + 2)
+
+
+def test_an_accounts_imports_are_its_live_ones_alone(server):
+    """S1.3: the imports the account's statement interval is proposed from are its own live
+    ones: a deleted import, or another account's, is none of them. Read in a session that
+    doesn't scope, so the query alone decides."""
+    import datetime as dt
+
+    from moolakata import ids
+    from moolakata.store.entities.accounts import Account, Import
+    from moolakata.ui.accounts import imports_of
+
+    jane = make_user(server, "jane").id
+    with server.db.tx(unscoped="test") as s:
+        mine, other = (
+            Account(id=ids.new_id("Acct"), ownerId=jane, name=n, type="checking")
+            for n in ("Mine", "Other")
+        )
+        s.add_all([mine, other])
+        s.flush()
+        made = []
+        july = {"coveredFrom": dt.date(2026, 7, 1), "coveredTo": dt.date(2026, 7, 31)}
+        for acct, name in ((mine, "live.ofx"), (mine, "gone.ofx"), (other, "other.ofx")):
+            made.append(Import(id=ids.new_id("Imprt"), accountId=acct.id, userId=jane,
+                               format="ofx", fileName=name, fileHash=name, **july))  # fmt: skip
+        s.add_all(made)
+        s.flush()
+        made[1].mark_deleted(SYSTEM)
+        mine_id = mine.id
+    with server.db.read(unscoped="test: the account's imports") as s:
+        assert [i.fileName for i in imports_of(s, mine_id)] == ["live.ofx"]

@@ -764,8 +764,8 @@ def _reward_basis(s: Session, body, inst_id: str, owner: str) -> Decimal | None:
 def _match(s: Session, t: Transaction, owner_id: str) -> None:
     """A free transaction paired as it now stands (S1.7): cash linked with its other half in
     another of the owner's accounts; shares or coins moved, offered as a pair (S1.7.1).
-    Run whenever one is made, or comes to match: its amount, day or kind changed, or its
-    other half gone."""
+    Run whenever one is made, or comes to match: its amount, day, kind or quantity changed, or
+    its other half gone."""
     if t.transferId or t.deleted:
         return
     if t.instrumentId and t.kind in ("transfer-in", "transfer-out"):
@@ -939,9 +939,9 @@ def _change(ctx, t: Transaction, a: Account, body: TxnRecord, sent: set[str]) ->
         freed = s.get(Transaction, t.transferId) if t.transferId else None
         repo.unlink_transfer(s, t)
         t.amountWas = None
-    if {"amount", "date", "kind"} & set(changed):
-        # Changed to match another half, it is paired as one made so is (S1.7); the half it
-        # leaves, free again, too.
+    if {"amount", "date", "kind", "quantity"} & set(changed):
+        # Changed to match another half, it is paired as one made so is (S1.7), shares moved by
+        # their quantity (S1.7.1); the half it leaves, free again, too.
         _match(s, t, a.ownerId)
         if freed is not None:
             _match(s, freed, s.get(Account, freed.accountId).ownerId)
@@ -1520,6 +1520,12 @@ def _txn_update(ctx, t: Transaction, body: TxnRecord) -> None:
         if fixed in sent:
             raise refuse(fixed, "transaction-fixed", "A transaction keeps its account and holding.")
     if "transferWithId" in sent:
+        # What an action made keeps its pairing as it keeps its figures: a corporate action's
+        # legs are never let go of each other, and none of it is paired with another (S2.4.7,
+        # S2.5.1, S3.4).
+        fixed = _fixed_by_action(ctx.s, t)
+        if fixed is not None:
+            raise refuse("transferWithId", "made-by-an-action", fixed)
         access.account(ctx.s, ctx.caller.id, t.accountId, "write")
         # Paired or let go, each half counts as a transfer or not: a reconciled period of
         # either asks first (S1.11.6).

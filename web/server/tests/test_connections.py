@@ -536,9 +536,10 @@ def test_a_blank_number_of_days_is_refused_not_read_as_the_default(server, paire
 
 
 def test_a_connection_is_its_callers_own_only_while_it_is_live(server, paired):
-    """S18.6: a user changes, seals to or removes only a Connection of their own that is
-    neither removed nor deleted. The routes read in the caller's own scope, which hides
-    another's (schema.md §7, per-user); the check holds by itself in a session that doesn't."""
+    """S18.6: a user changes, seals to or removes only a Connection of their own that isn't
+    deleted (a removed one is deleted with it, ck_Connection_removed). The routes read in the
+    caller's own scope, which hides another's (schema.md §7, per-user); the check holds by
+    itself in a session that doesn't."""
     from moolakata.store.entities.connector import Connection
     from moolakata.store.entities.users import User
     from moolakata.ui.connections import _mine
@@ -565,9 +566,7 @@ def test_a_connection_is_its_callers_own_only_while_it_is_live(server, paired):
                 row.mark_deleted(jane)
 
     assert (mine(jane), mine(john)) == (True, False)
-    # Removed but not deleted, and deleted but not removed: Remove does both, each refused.
-    setting("removed")
-    assert mine(jane) is False
+    # Deleted, whatever its state: refused.
     setting("new", deleted=True)
     assert mine(jane) is False
 
@@ -631,6 +630,24 @@ def test_a_connections_name_is_taken_only_by_its_owners_live_connection(server, 
         assert r.status_code == 200, (label, r.text)
     r = make(c, "Conn", driver="schwab", label="Live", settings=schwab)
     assert r.status_code == 422 and r.json()["errors"][0]["code"] == "label-taken", r.text
+
+
+def test_a_removed_connection_is_named_by_no_account(server, paired):
+    """S18.6.2, S18.6.4: a removed Connection, deleted with it as Remove does, is no longer its
+    owner's to sync an account with."""
+    from moolakata.store.entities.connector import Connection
+
+    jane = make_user(server, "jane").id
+    c = sign_in(server, "jane")
+    gone = connection(server, jane, label="Removed")
+    with server.db.tx(unscoped="test") as s:
+        s.get(Connection, gone).state = "removed"
+        s.get(Connection, gone).mark_deleted(jane)
+    aid = account(server, jane)
+    r = edit(c, "Acct", f"/ui/api/accounts/{aid}", connectionId=gone, syncAccount="Checking")
+    assert [(e["field"], e["code"], e["message"]) for e in r.json()["errors"]] == [
+        ("connectionId", "not-found", "One of your own connections.")
+    ]
 
 
 def test_a_connection_named_as_one_an_unpair_ended_can_be_made(server, admin, client, paired):
