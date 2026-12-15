@@ -1,0 +1,148 @@
+{
+  "name": "projections",
+  "first": {
+    "killed": 4887,
+    "timeout": 4,
+    "survived": 1038,
+    "no tests": 0,
+    "crashed": 0,
+    "not run": 0,
+    "files": {
+      "moolakata/projections/__init__.py": {
+        "killed": 1779,
+        "timeout": 1,
+        "survived": 382,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/projections/assumptions.py": {
+        "killed": 176,
+        "timeout": 0,
+        "survived": 24,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/projections/bitcoin.py": {
+        "killed": 217,
+        "timeout": 0,
+        "survived": 21,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/projections/engine.py": {
+        "killed": 433,
+        "timeout": 3,
+        "survived": 101,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/projections/taxtables.py": {
+        "killed": 125,
+        "timeout": 0,
+        "survived": 28,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/projections.py": {
+        "killed": 2157,
+        "timeout": 0,
+        "survived": 482,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      }
+    }
+  },
+  "modules": [
+    "moolakata/projections/__init__.py",
+    "moolakata/projections/assumptions.py",
+    "moolakata/projections/bitcoin.py",
+    "moolakata/projections/engine.py",
+    "moolakata/projections/taxtables.py",
+    "moolakata/ui/projections.py"
+  ],
+  "first_content": {
+    "moolakata/projections/__init__.py": "6cd0272f11bb574d86e4b0a02e280751aa737476",
+    "moolakata/projections/assumptions.py": "69f93a33851f6b8a1c15e318d7a6d4ab0b1b99cb",
+    "moolakata/projections/bitcoin.py": "ad0115b08720654676c10819d23ae18539c56263",
+    "moolakata/projections/engine.py": "d2c8dc67e62857797e28fc05380780cb628c5398",
+    "moolakata/projections/taxtables.py": "af44bfc26a1b3eabb1d5498ac97d75e4e48f4b61",
+    "moolakata/ui/projections.py": "4267f46b106451d9cfab932eb1133f2571198c18"
+  },
+  "dropped": [],
+  "crashed": [],
+  "last": {
+    "killed": 5855,
+    "timeout": 4,
+    "survived": 87,
+    "no tests": 0,
+    "crashed": 0,
+    "not run": 0,
+    "files": {
+      "moolakata/projections/__init__.py": {
+        "killed": 2151,
+        "timeout": 1,
+        "survived": 34,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/projections/assumptions.py": {
+        "killed": 152,
+        "timeout": 0,
+        "survived": 2,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/projections/bitcoin.py": {
+        "killed": 235,
+        "timeout": 0,
+        "survived": 3,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/projections/engine.py": {
+        "killed": 470,
+        "timeout": 3,
+        "survived": 10,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/projections/taxtables.py": {
+        "killed": 148,
+        "timeout": 0,
+        "survived": 4,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/projections.py": {
+        "killed": 2699,
+        "timeout": 0,
+        "survived": 34,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      }
+    }
+  },
+  "pr": 908,
+  "found": [],
+  "equivalent": 82,
+  "content": {
+    "moolakata/projections/__init__.py": "fd86b927e4b073e54ad23bddbec7bed7d4579163",
+    "moolakata/projections/assumptions.py": "d66e65d6922a16ae30e6fe3e5ed0ec8fff5792a1",
+    "moolakata/projections/bitcoin.py": "ad0115b08720654676c10819d23ae18539c56263",
+    "moolakata/projections/engine.py": "3ae9ad7080396855793cc4031dc2316ad1378d56",
+    "moolakata/projections/taxtables.py": "809ae46718d77c5f5b4d09476d6387d43016b945",
+    "moolakata/ui/projections.py": "df8d2f209c02c911091fe91759bee3252296610d"
+  }
+}

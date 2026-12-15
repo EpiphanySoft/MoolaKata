@@ -1,0 +1,124 @@
+{
+  "name": "people",
+  "first": {
+    "killed": 1689,
+    "timeout": 2,
+    "survived": 343,
+    "no tests": 0,
+    "crashed": 0,
+    "not run": 1,
+    "files": {
+      "moolakata/people/__init__.py": {
+        "killed": 682,
+        "timeout": 1,
+        "survived": 159,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/people/order.py": {
+        "killed": 9,
+        "timeout": 0,
+        "survived": 5,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/people/owners.py": {
+        "killed": 12,
+        "timeout": 0,
+        "survived": 0,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/people/tree.py": {
+        "killed": 466,
+        "timeout": 1,
+        "survived": 82,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 1
+      },
+      "moolakata/ui/people.py": {
+        "killed": 520,
+        "timeout": 0,
+        "survived": 97,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      }
+    }
+  },
+  "modules": [
+    "moolakata/people/__init__.py",
+    "moolakata/people/owners.py",
+    "moolakata/people/tree.py",
+    "moolakata/ui/people.py"
+  ],
+  "first_content": {
+    "moolakata/people/__init__.py": "3fcc8b17a80ed102c9f3d6eca8aee4800f3882fd",
+    "moolakata/people/owners.py": "4c44e9ece079c7bc5ef4d3eff2550fdce48e6296",
+    "moolakata/people/tree.py": "223e8f1f43d4808bc45f254838bcf09c8da6de67",
+    "moolakata/ui/people.py": "41191d0223c74794bfa379b3d22335bdd33c29ea"
+  },
+  "dropped": [],
+  "crashed": [],
+  "last": {
+    "killed": 2075,
+    "timeout": 2,
+    "survived": 38,
+    "no tests": 0,
+    "crashed": 0,
+    "not run": 1,
+    "files": {
+      "moolakata/people/__init__.py": {
+        "killed": 867,
+        "timeout": 1,
+        "survived": 12,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/people/owners.py": {
+        "killed": 22,
+        "timeout": 0,
+        "survived": 0,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/people/tree.py": {
+        "killed": 568,
+        "timeout": 1,
+        "survived": 14,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 1
+      },
+      "moolakata/ui/people.py": {
+        "killed": 618,
+        "timeout": 0,
+        "survived": 12,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      }
+    }
+  },
+  "pr": 908,
+  "found": [],
+  "equivalent": 37,
+  "content": {
+    "moolakata/people/__init__.py": "376298dfbb2ebc24863b83ed09c504e7b121171f",
+    "moolakata/people/owners.py": "64f55cfef90498e98f0faac4918d32072eb1d165",
+    "moolakata/people/tree.py": "c1f2197a4c19145e0296d0f1d0fd49ee475710b2",
+    "moolakata/ui/people.py": "c70b1b3e07bd2ed7b3a8c51813f68fee8b835b61"
+  },
+  "not_run": [
+    {
+      "name": "moolakata.people.tree.xǁGraphǁ_joined__mutmut_14",
+      "why": "stopped past its memory limit with a worker alone"
+    }
+  ]
+}

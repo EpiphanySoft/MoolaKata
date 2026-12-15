@@ -1,0 +1,291 @@
+{
+  "name": "ui",
+  "first": {
+    "killed": 4885,
+    "timeout": 4,
+    "survived": 1400,
+    "no tests": 0,
+    "crashed": 0,
+    "not run": 0,
+    "files": {
+      "moolakata/ui/activity.py": {
+        "killed": 243,
+        "timeout": 0,
+        "survived": 179,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/categories.py": {
+        "killed": 786,
+        "timeout": 0,
+        "survived": 0,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/conventions.py": {
+        "killed": 234,
+        "timeout": 0,
+        "survived": 92,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/dashboard.py": {
+        "killed": 466,
+        "timeout": 0,
+        "survived": 108,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/deps.py": {
+        "killed": 143,
+        "timeout": 0,
+        "survived": 34,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/portfolios.py": {
+        "killed": 381,
+        "timeout": 0,
+        "survived": 98,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/reimbursements.py": {
+        "killed": 200,
+        "timeout": 0,
+        "survived": 84,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/save.py": {
+        "killed": 635,
+        "timeout": 0,
+        "survived": 94,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/settings.py": {
+        "killed": 716,
+        "timeout": 0,
+        "survived": 228,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/sharing.py": {
+        "killed": 584,
+        "timeout": 1,
+        "survived": 416,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/stream.py": {
+        "killed": 37,
+        "timeout": 3,
+        "survived": 9,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/tags.py": {
+        "killed": 129,
+        "timeout": 0,
+        "survived": 10,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/watchlist.py": {
+        "killed": 331,
+        "timeout": 0,
+        "survived": 48,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      }
+    }
+  },
+  "modules": [
+    "moolakata/ui/activity.py",
+    "moolakata/ui/categories.py",
+    "moolakata/ui/conventions.py",
+    "moolakata/ui/dashboard.py",
+    "moolakata/ui/deps.py",
+    "moolakata/ui/portfolios.py",
+    "moolakata/ui/reimbursements.py",
+    "moolakata/ui/save.py",
+    "moolakata/ui/settings.py",
+    "moolakata/ui/sharing.py",
+    "moolakata/ui/stream.py",
+    "moolakata/ui/tags.py",
+    "moolakata/ui/watchlist.py"
+  ],
+  "first_content": {
+    "moolakata/ui/__init__.py": "0de02e59fe5a165ae0d0fd86959ba4c140d1041c",
+    "moolakata/ui/activity.py": "232157009d978f4f0d1c4ac250c1388e689f467e",
+    "moolakata/ui/alerts.py": "d50faab43f88c3ba0fcc14018ed61485fcbb96bf",
+    "moolakata/ui/categories.py": "713ab9831e11e4cbc2d8d8468db35e695ce69006",
+    "moolakata/ui/conventions.py": "ac03f3f5a0fa07d756a6889a88244981029f62dd",
+    "moolakata/ui/dashboard.py": "11df25501fe9ce78cfce0da22be3cd60ba61a55c",
+    "moolakata/ui/deps.py": "9409f47deb7b708c3086a939a118530f4c12cf15",
+    "moolakata/ui/portfolios.py": "f62f17cd042467de7035067621c6ff1bdc41e5d1",
+    "moolakata/ui/reimbursements.py": "5e86b3cf299a33c6871d42789ac4b28cafd4d1e5",
+    "moolakata/ui/save.py": "1363ce907442076abbeb7c4ecaf70ef8f7f5941d",
+    "moolakata/ui/settings.py": "4cc35a43bcd7820c614f96f2f611c87651092e0f",
+    "moolakata/ui/sharing.py": "8424505e5dc528286fb71329da8e84cd08d0f4b7",
+    "moolakata/ui/stream.py": "5b441f07b651365d005211f6bbbe58e5b0100b2e",
+    "moolakata/ui/tags.py": "f3b9a73e0bc62e5e01ddaa8b6f173e333782e091",
+    "moolakata/ui/watchlist.py": "402b172e72c634dc4588f21cbd0df2c4136450b6"
+  },
+  "dropped": [],
+  "crashed": [],
+  "last": {
+    "killed": 6360,
+    "timeout": 1,
+    "survived": 123,
+    "no tests": 0,
+    "crashed": 0,
+    "not run": 0,
+    "files": {
+      "moolakata/ui/activity.py": {
+        "killed": 424,
+        "timeout": 0,
+        "survived": 6,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/categories.py": {
+        "killed": 808,
+        "timeout": 0,
+        "survived": 2,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/conventions.py": {
+        "killed": 309,
+        "timeout": 0,
+        "survived": 20,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/dashboard.py": {
+        "killed": 543,
+        "timeout": 0,
+        "survived": 11,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/deps.py": {
+        "killed": 175,
+        "timeout": 0,
+        "survived": 2,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/portfolios.py": {
+        "killed": 521,
+        "timeout": 0,
+        "survived": 1,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/reimbursements.py": {
+        "killed": 289,
+        "timeout": 0,
+        "survived": 1,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/save.py": {
+        "killed": 686,
+        "timeout": 0,
+        "survived": 19,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/settings.py": {
+        "killed": 991,
+        "timeout": 0,
+        "survived": 33,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/sharing.py": {
+        "killed": 1046,
+        "timeout": 0,
+        "survived": 11,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/stream.py": {
+        "killed": 43,
+        "timeout": 1,
+        "survived": 5,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/tags.py": {
+        "killed": 148,
+        "timeout": 0,
+        "survived": 4,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      },
+      "moolakata/ui/watchlist.py": {
+        "killed": 377,
+        "timeout": 0,
+        "survived": 8,
+        "no tests": 0,
+        "crashed": 0,
+        "not run": 0
+      }
+    }
+  },
+  "pr": 908,
+  "found": [],
+  "equivalent": 121,
+  "content": {
+    "moolakata/ui/activity.py": "9dc9197232f99490ea4f395b60c2368813ce36ed",
+    "moolakata/ui/categories.py": "eb0375b2717b0d62625dcd24a0c66aaf0807f74e",
+    "moolakata/ui/conventions.py": "17fae8f7502d8dfd672cd2aa5d9c5522bb2782b2",
+    "moolakata/ui/dashboard.py": "6f11ee008b47dd85b7e362ab98a2f7a29c67ba54",
+    "moolakata/ui/deps.py": "9409f47deb7b708c3086a939a118530f4c12cf15",
+    "moolakata/ui/portfolios.py": "64bd13b528d8384bda11ed39cd00b84779c0731f",
+    "moolakata/ui/reimbursements.py": "e4e7bc597a93b6e3ca8378503ad4ce1e6e2d87ed",
+    "moolakata/ui/save.py": "ca3248d22674206ccc905b6485e213c432ab2410",
+    "moolakata/ui/settings.py": "ba1f853be4d9be8dfa65eefe37e1dbf855d96222",
+    "moolakata/ui/sharing.py": "e3550fb21789fc45ad2b4b95227a0be72a69e660",
+    "moolakata/ui/stream.py": "5b441f07b651365d005211f6bbbe58e5b0100b2e",
+    "moolakata/ui/tags.py": "482236dc0e13c3e89eb2df8f8832b6be5d4ff6fb",
+    "moolakata/ui/watchlist.py": "60ad6522e210d7625742c6c9b0e9e0f5bd289be9"
+  },
+  "left": [
+    {
+      "name": "moolakata.ui.conventions.xǁExactRouteǁget_route_handler__mutmut_34",
+      "function": "ExactRoute.get_route_handler",
+      "line": 173,
+      "why": "no settlement: in code no lane batched (written since the round's lanes) (lines by #2)"
+    }
+  ]
+}
